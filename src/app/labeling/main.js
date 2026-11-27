@@ -6802,6 +6802,9 @@ async function openLabelModal(id, selection = []) {
   const { LabelModal } = await import('../../ui/components/label-modal/label-modal.ts');
   const { selectedSamples } = await import('../../shared/channels.ts');
   const { ravenClock } = await import('../../domain/recordingTime.ts');
+  // the window's spectrograms are dB patches from aw-dsp (otherwise only loaded by Snap / Compare)
+  const { loadWasmMain } = await import('../../infrastructure/wasm-dsp/WasmSpectrogramService.ts');
+  await loadWasmMain().catch(() => {});
   labelModal?.close();
   const start = player.recordingStart;
   const ab = () => player._state?.audioBuffer;
