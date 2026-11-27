@@ -163,6 +163,8 @@ pub fn run() {
             catalog::catalog_map,
             catalog::catalog_thumbs,
             catalog::catalog_ids_for_paths,
+            catalog::catalog_labels_put,
+            catalog::catalog_labels_get,
             catalog::catalog_thumbs_clear,
             catalog::catalog_datasets,
             catalog::catalog_create_dataset,

@@ -12,6 +12,10 @@ import { normalizeProjectPath } from '../../domain/project/IProjectStore.ts';
 import type { WorkspaceProject } from '../../domain/project/workspaceProject.ts';
 import { parseProject, stringifyProject, PROJECT_FILE_NAME } from '../../domain/project/workspaceProject.ts';
 import { ProjectConflictError } from './DirectoryProjectStore.ts';
+import {
+    CATALOG_LABEL_SET, CATALOG_LABEL_SET_NAME, changedItems, fromRow, isOwnLabel, mergeOwn, ownKey, recRef, stripOwn,
+    type LabelRow,
+} from '../../domain/project/catalogLabels.ts';
 
 type Invoke = <T>(cmd: string, args?: unknown, options?: { headers: Record<string, string> }) => Promise<T>;
 
@@ -39,12 +43,20 @@ export class NativeProjectStore implements IProjectStore {
     #guard: boolean;
     #knownModified: number | null = null;
     #invoke: Promise<Invoke>;
+    /** Keep own labels in the project catalog when the project has one (Lite 2.0). */
+    #catalogLabels: boolean;
+    /** Recording id → fingerprint of the own labels the catalog holds for it. */
+    #known = new Map<string, string>();
+    /** Recordings the catalog could not take (labels stay in the file). */
+    #notInCatalog = new Set<string>();
+    #backedUp = false;
 
-    constructor(rootPath: string, { label, guardConflicts = false, invoke }:
-        { label?: string; guardConflicts?: boolean; invoke?: Invoke } = {}) {
+    constructor(rootPath: string, { label, guardConflicts = false, invoke, catalogLabels = false }:
+        { label?: string; guardConflicts?: boolean; invoke?: Invoke; catalogLabels?: boolean } = {}) {
         this.rootPath = rootPath;
         this.label = label ?? folderName(rootPath);
         this.#guard = guardConflicts;
+        this.#catalogLabels = catalogLabels;
         this.#invoke = invoke ? Promise.resolve(invoke) : tauriInvoke();
     }
 
@@ -78,7 +90,17 @@ export class NativeProjectStore implements IProjectStore {
         const bytes = stat ? await this.#read(PROJECT_FILE_NAME) : null;
         if (!stat || !bytes) { this.#knownModified = null; return null; }
         this.#knownModified = stat.lastModified;
-        return parseProject(new TextDecoder().decode(bytes));
+        const project = parseProject(new TextDecoder().decode(bytes));
+        if (!(await this.#hasCatalog())) return project;
+        const rows = await this.#call<LabelRow[][]>('catalog_labels_get', {
+            projectRoot: this.rootPath, setUid: CATALOG_LABEL_SET, recs: project.recordings.map((r) => recRef(r, this.rootPath)),
+        });
+        this.#known.clear();
+        project.recordings.forEach((r, i) => { if (rows[i]?.length) this.#known.set(r.id, ownKey(rows[i].map(fromRow))); });
+        const { project: merged, fromFile } = mergeOwn(project, rows);
+        // own labels still in the file (first open with a catalog, older app version): move them now
+        if (fromFile.length) await this.saveProject(merged);
+        return merged;
     }
 
     async saveProject(project: WorkspaceProject) {
@@ -86,8 +108,42 @@ export class NativeProjectStore implements IProjectStore {
             const current = await this.projectModifiedAt();
             if (current !== null && current !== this.#knownModified) throw new ProjectConflictError();
         }
-        await this.#write(PROJECT_FILE_NAME, stringifyProject(project));
+        let file = project;
+        if (await this.#hasCatalog()) {
+            const items = changedItems(project, this.rootPath, this.#known);
+            if (items.length) {
+                if (!this.#backedUp && project.recordings.some((r) => (r.annotations || []).some(isOwnLabel) && !this.#known.has(r.id))) {
+                    await this.#backup();
+                }
+                const stored = await this.#call<boolean[]>('catalog_labels_put', {
+                    projectRoot: this.rootPath, setUid: CATALOG_LABEL_SET, setName: CATALOG_LABEL_SET_NAME,
+                    items: items.map(({ rec, labels }) => ({ rec, labels })),
+                });
+                items.forEach((it, i) => {
+                    if (stored[i]) { this.#known.set(it.recordingId, ownKey(it.own)); this.#notInCatalog.delete(it.recordingId); }
+                    else this.#notInCatalog.add(it.recordingId);
+                });
+            }
+            file = stripOwn(project, (id) => !this.#notInCatalog.has(id) && this.#known.has(id));
+        }
+        await this.#write(PROJECT_FILE_NAME, stringifyProject(file));
         this.#knownModified = await this.projectModifiedAt();
+    }
+
+    #catalogSeen = false;
+    async #hasCatalog() {
+        if (!this.#catalogLabels) return false;
+        if (!this.#catalogSeen) this.#catalogSeen = await this.#call<boolean>('catalog_exists', { projectRoot: this.rootPath });
+        return this.#catalogSeen;
+    }
+
+    /** Copy of the project file before own labels first move into the catalog (once per day). */
+    async #backup() {
+        this.#backedUp = true;
+        const name = `${PROJECT_FILE_NAME}.bak-${new Date().toISOString().slice(0, 10)}`;
+        if (await this.#stat(name)) return;
+        const bytes = await this.#read(PROJECT_FILE_NAME);
+        if (bytes) await this.#write(name, bytes);
     }
 
     /** Accept the file on disk as known (user chose "overwrite"). */
@@ -126,5 +182,5 @@ export class NativeProjectStore implements IProjectStore {
 export async function openDefaultNativeStore(invoke?: Invoke): Promise<NativeProjectStore> {
     const call = invoke ?? await tauriInvoke();
     const dir = await call<string>('default_project_dir');
-    return new NativeProjectStore(dir, { label: 'Default project', invoke: call });
+    return new NativeProjectStore(dir, { label: 'Default project', invoke: call, catalogLabels: true });
 }

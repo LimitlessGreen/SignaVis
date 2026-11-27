@@ -7,6 +7,7 @@ pub mod datasets;
 pub mod entities;
 pub mod geo;
 pub mod hash;
+pub mod labels;
 pub mod header;
 pub mod pattern;
 pub mod preview;
@@ -49,6 +50,7 @@ const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
     ("thumb", "shown_hz", "REAL"),
     ("recording", "review", "TEXT"),
     ("recording", "review_ms", "INTEGER"),
+    ("label", "layer", "TEXT"),
 ];
 
 /// Recorder wall time of a recording (ms, as if UTC): stored since `wall_ms` exists; for older rows

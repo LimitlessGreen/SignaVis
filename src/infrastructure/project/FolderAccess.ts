@@ -25,7 +25,7 @@ export const isFolderAccessSupported = () =>
     isLite() || typeof (globalThis as any).showDirectoryPicker === 'function';
 
 export function folderStore(handle: DirHandle) {
-    if (isNativeHandle(handle)) return new NativeProjectStore(handle.path, { label: handle.name, guardConflicts: true });
+    if (isNativeHandle(handle)) return new NativeProjectStore(handle.path, { label: handle.name, guardConflicts: true, catalogLabels: true });
     return new DirectoryProjectStore(handle, { label: handle.name, userVisible: true, guardConflicts: true });
 }
 

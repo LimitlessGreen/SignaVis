@@ -588,3 +588,22 @@ pub async fn catalog_ids_for_paths(state: tauri::State<'_, CatalogState>, projec
     let cat = state.get(&project_root)?;
     blocking(move || aw_catalog::recordings_by_paths(&*cat.lock().map_err(err)?, &paths, &machine_name()).map_err(err)).await
 }
+
+/// Replace the own labels of each given recording (see aw_catalog::labels). Per item: stored or not.
+#[tauri::command]
+pub async fn catalog_labels_put(
+    state: tauri::State<'_, CatalogState>, project_root: String, set_uid: String, set_name: String,
+    items: Vec<aw_catalog::labels::PutItem>,
+) -> Result<Vec<bool>, String> {
+    let cat = state.get(&project_root)?;
+    blocking(move || aw_catalog::labels::put_labels(&mut *cat.lock().map_err(err)?, &set_uid, &set_name, &items, &machine_name()).map_err(err)).await
+}
+
+/// Labels of set `set_uid` per recording reference (empty for recordings the catalog does not know).
+#[tauri::command]
+pub async fn catalog_labels_get(
+    state: tauri::State<'_, CatalogState>, project_root: String, set_uid: String, recs: Vec<aw_catalog::labels::RecRef>,
+) -> Result<Vec<Vec<aw_catalog::labels::LabelRow>>, String> {
+    let cat = state.get(&project_root)?;
+    blocking(move || aw_catalog::labels::get_labels(&*cat.lock().map_err(err)?, &set_uid, &recs, &machine_name()).map_err(err)).await
+}

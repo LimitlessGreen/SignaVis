@@ -173,7 +173,7 @@ CREATE TABLE IF NOT EXISTS label (
     polarity TEXT NOT NULL DEFAULT 'present' CHECK (polarity IN ('present', 'absent', 'unsure')),
     source TEXT NOT NULL DEFAULT 'manual',          -- manual / accepted / agile
     run_id INTEGER REFERENCES run(id), detection_id INTEGER REFERENCES detection(id),
-    annotator TEXT, extra_json TEXT,
+    annotator TEXT, extra_json TEXT, layer TEXT,
     created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS label_recording ON label(recording_id);
