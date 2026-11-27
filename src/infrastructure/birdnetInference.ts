@@ -13,6 +13,7 @@
  * Runtimes (TF.js / onnxruntime-web) are loaded from CDN at runtime (vendored in Lite).
  */
 
+import { resamplePoly } from '../shared/resamplePoly.ts';
 import { vendorUrl } from './tauri/runtime.ts';
 import { patchWebglComplexCast } from './tfjsComplexCastFix.ts';
 const TFJS_CDN = 'https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4';
@@ -629,7 +630,9 @@ export class BirdNETInference {
     const CHUNK_SAMPLES = TARGET_SR * CHUNK_SECONDS;
     const sampleRate = opts.sampleRate || TARGET_SR;
 
-    const pcm = await resampleTo(channelData, sampleRate, TARGET_SR);
+    // polyphase, as the native runs (aw-birdnet): OfflineAudioContext moved scores by up to 0.23
+    const mono = channelData instanceof Float32Array ? channelData : Float32Array.from(channelData);
+    const pcm = resamplePoly(mono, TARGET_SR, sampleRate);
 
     const overlapSamples = Math.round(overlap * TARGET_SR);
     const step = CHUNK_SAMPLES - overlapSamples;
