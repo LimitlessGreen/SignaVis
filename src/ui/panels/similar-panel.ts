@@ -250,6 +250,28 @@ export class SimilarPanel {
         await this.#search(q);
     }
 
+    /**
+     * "Similar to these": the clips become positive examples of `className` (created if new),
+     * the class is trained and its ranking shown. Clips outside the store count as missing.
+     */
+    async similarToThese(className: string, clips: SimilarQuery[]) {
+        await this.refresh();
+        const root = this.#opts.getRoot();
+        const name = className.trim();
+        if (!root || !name || !clips.length) return;
+        if (!this.#info?.windows) {
+            this.#status = 'Embed the project first (Start), then try again.';
+            this.#render();
+            return;
+        }
+        const items = clips.map((q) => ({ path: q.path, start: this.#windowStart(q) }));
+        await this.#run('Adding examples…', async () => {
+            this.#labels = await this.#call<LabelsFile>('agile_label_set_many', { root, class: name, items, label: 'pos' });
+        });
+        if (this.#cls !== name) this.#selectClass(name);
+        await this.#trainNow();
+    }
+
     async #search(query: SimilarQuery | null = null) {
         const root = this.#opts.getRoot();
         const q = query || this.#opts.getQuery();

@@ -11,6 +11,39 @@
 
 import type { CatalogRow } from '../../domain/catalog/catalog-types.ts';
 import { positionText, reviewText } from './library/view-list.ts';
+import { crossing, dayOfYear, daysInYear, SUN_ALT } from '../../../packages/sun-charts/src/sun.ts';
+
+export interface SunHint { text: string; night: boolean }
+
+/**
+ * Start of a recording relative to the sun at [lat, lon]: "1 h 52 after sunset", "20 min before sunrise".
+ * Counts from the last sunrise/sunset before the start; within an hour before the next one, counts to that.
+ * Null without a start or position, or in polar day/night.
+ */
+export function sunHint(startMs: number | null | undefined, lat: number | null | undefined, lon: number | null | undefined): SunHint | null {
+    if (startMs == null || lat == null || lon == null || !Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+    const events: { ms: number; kind: 'sunrise' | 'sunset' }[] = [];
+    const day0 = Math.floor(startMs / 86_400_000) * 86_400_000;
+    for (const d of [-1, 0, 1]) {
+        const ms = day0 + d * 86_400_000;
+        const date = new Date(ms).toISOString().slice(0, 10);
+        const c = crossing(lat, lon, dayOfYear(date), SUN_ALT.horizon, 0, daysInYear(Number(date.slice(0, 4))));
+        if (typeof c === 'string') return null;
+        events.push({ ms: ms + c.rise * 60_000, kind: 'sunrise' }, { ms: ms + c.set * 60_000, kind: 'sunset' });
+    }
+    events.sort((a, b) => a.ms - b.ms);
+    const next = events.find((e) => e.ms > startMs);
+    const last = [...events].reverse().find((e) => e.ms <= startMs);
+    if (!next || !last) return null;
+    const fmt = (min: number) => {
+        const m = Math.round(min);
+        return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')}`;
+    };
+    const night = last.kind === 'sunset';
+    const toNext = (next.ms - startMs) / 60_000;
+    if (toNext <= 60) return { text: `${fmt(toNext)} before ${next.kind}`, night };
+    return { text: `${fmt((startMs - last.ms) / 60_000)} after ${last.kind}`, night };
+}
 
 /** "1:00", "30:00", "1:02:03" for a length in seconds. */
 export function durationText(s: number): string {
@@ -116,6 +149,7 @@ export class EditorHead {
     #name: HTMLElement;
     #meta: HTMLElement;
     #state: HTMLElement;
+    #sun: HTMLElement;
     #pos: HTMLElement;
     #prev: HTMLButtonElement;
     #next: HTMLButtonElement;
@@ -126,6 +160,7 @@ export class EditorHead {
         this.el.innerHTML = `
           <span class="eh-name"></span>
           <span class="eh-meta"></span>
+          <span class="eh-sun" hidden></span>
           <span class="eh-spacer"></span>
           <span class="eh-state" hidden></span>
           <span class="eh-nav" hidden>
@@ -136,6 +171,7 @@ export class EditorHead {
         this.#name = this.el.querySelector('.eh-name')!;
         this.#meta = this.el.querySelector('.eh-meta')!;
         this.#state = this.el.querySelector('.eh-state')!;
+        this.#sun = this.el.querySelector('.eh-sun')!;
         this.#pos = this.el.querySelector('.eh-pos')!;
         this.#prev = this.el.querySelector('[data-act="prev"]')!;
         this.#next = this.el.querySelector('[data-act="next"]')!;
@@ -161,6 +197,13 @@ export class EditorHead {
         this.#pos.textContent = positionText(row ? index : -1, total);
         this.#prev.disabled = !row || index <= 0;
         this.#next.disabled = !row || index >= total - 1;
+    }
+
+    /** Start relative to the sun (null: unknown start or position). */
+    setSun(h: SunHint | null) {
+        this.#sun.hidden = !h;
+        this.#sun.textContent = h ? `${h.night ? '☾' : '☀'} ${h.text}` : '';
+        this.#sun.title = h ? 'Start of the recording relative to the sun at the project position' : '';
     }
 }
 

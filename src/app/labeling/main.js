@@ -48,7 +48,7 @@ import { openLabelNameEditor } from '../../domain/annotations.ts';
 import { SimilarReview } from '../../ui/components/similar-review/similar-review.ts';
 import { keyScope } from '../../shared/keymap.ts';
 import { installOverlayPeekKey } from '../../ui/components/similar-review/overlay-peek.ts';
-import { isOwnSet, normalizeSet, setStatusFromValidation, adoptLabels, labelsToAdopt, adoptedSourceIds, withoutAdopted, applyPlayerRestore, migrateSessionState, setDisplayName, removeSetLabels, soloHidden, isSoloSet } from '../../app/annotation-sets.ts';
+import { isOwnSet, normalizeSet, setStatusFromValidation, adoptLabels, labelsToAdopt, adoptedSourceIds, withoutAdopted, labelsInBox, applyPlayerRestore, migrateSessionState, setDisplayName, removeSetLabels, soloHidden, isSoloSet } from '../../app/annotation-sets.ts';
 import { OWN_SOURCE_ID, DEFAULT_LAYER_ID, migrateToOwnSource, activeLayerId, asOwnLabel, ownLayers, addLayer, renameLayer, setActiveLayer, removeLayer, setLayerAnnotator } from '../../app/label-sources.ts';
 import { XenoCantoPanel, defaultSetInfo, SET_LICENSES } from '../../ui/panels/xc-panel.ts';
 import { AnnotatorProfile, onboardingPending } from '../../app/annotator-profile.ts';
@@ -1176,7 +1176,7 @@ const labelViews = new RenderScheduler([
     if (pending.has('list')) return;                   // already drawn with the list
     try { labelTable?.render(state.labels); } catch (e) { /* table not ready */ }
   }],
-  ['badge', () => sidebar.setBadge('labels', state.labels.length || '')],
+  ['badge', () => sidebar.setBadge('labels', _shownLabels().length || '')],   // same count as the list
   ['explore', () => explorePanel.notifyLabelsChanged()],
   ['suggestions', () => { void refreshSuggestions(); }],
   ['props', () => {
@@ -3513,6 +3513,16 @@ async function carrySimilarExemplar(lbl, { perch = false } = {}) {
   }
 }
 
+/** M3 "Similar to these": the labels become Perch examples of their species, trained and ranked in Similar. */
+async function similarToThese(ids) {
+  const ls = state.labels.filter((l) => ids.includes(l.id) && l.end > l.start);
+  const path = recordingManager.getActive()?.path;
+  if (!ls.length || !similarPanel) return;
+  if (!path) { selectionMeta.textContent = 'Similar to these: only for recordings of the project folder'; return; }
+  sidebar.setActive('similar');
+  await similarPanel.similarToThese(ls[0].label, ls.map((l) => ({ path, start: l.start, end: l.end })));
+}
+
 function stopCarrying() {
   if (_carried) selectionMeta.textContent = `Stopped looking for ${_carried.exemplar.label}`;
   _carried = null;
@@ -3741,6 +3751,7 @@ function renderRecordingContext() {
   let durationSec = 0;
   try { durationSec = player.duration || 0; } catch { /* player not ready */ }
   recordingContextBlock.render(ctx, durationSec);
+  void refreshEditorSun();
   const line = document.getElementById('birdnetLocationLine');
   if (ctx?.coords.value) {
     const date = ctx.date.value ? ` · ${ctx.date.value}` : '';
@@ -5121,8 +5132,11 @@ propsPanel.onChange = (id, updates) => {
 // Shift-drag inside a selected label without frequency bounds: the box becomes its bounds
 // (no new label, no species picker). Selection read at the press, before the layer changes it.
 let _pressBoundsTarget = null;
+// Lite: Ctrl-drag in the spectrogram selects the labels in the box for the label window (M3)
+let _pressSelectBox = false;
 document.addEventListener('pointerdown', (e) => {
   _pressBoundsTarget = null;
+  _pressSelectBox = isLite() && e.button === 0 && (e.ctrlKey || e.metaKey) && !e.shiftKey;
   if (!e.shiftKey || e.button !== 0) return;
   const layer = player.spectrogramLabels;
   if (!layer?.overlay || !layer._getRoot?.()?.contains?.(e.target)) return;
@@ -5132,6 +5146,14 @@ document.addEventListener('pointerdown', (e) => {
 
 player.on('spectrogramlabeldrawn', (e) => {
   const d = e.detail || {};
+  if (_pressSelectBox) {
+    _pressSelectBox = false;
+    d.handled = true;   // no new label
+    const hit = labelsInBox(_visibleLabels(), d.box);
+    if (!hit.length) { selectionMeta.textContent = 'No labels in the box'; return; }
+    void openLabelModal(hit[0].id, hit.map((l) => l.id));
+    return;
+  }
   const target = d.shift && _pressBoundsTarget ? state.labels.find((l) => l.id === _pressBoundsTarget) : null;
   _pressBoundsTarget = null;
   if (!target || !boxSetsBoundsOf({ ...target, fullBand: true }, d.box)) return;
@@ -6355,6 +6377,16 @@ async function refreshEditorPlace() {
   editorLabelBar.setPlace(place);
   propsPanel.setCatalogRow(row, () => openSitesEditor?.());
   _refRow = row;
+  void refreshEditorSun();
+}
+/** Sun chip in the editor head: start of the view row at the recording's position (follows location edits). */
+async function refreshEditorSun() {
+  const { sunHint } = await import('../../ui/panels/editor-chrome.ts');
+  try {
+    if (!editorHead) return;
+    const c = refCoords();
+    editorHead.setSun(sunHint(_refRow?.startMs, c?.lat, c?.lon));
+  } catch { /* during startup, before the editor chrome exists */ }
 }
 // ── Lite: BirdNET suggestions to review (Annotate v2, mockup B4/B6) ──
 let suggPanel = null, reviewStrip = null, _suggCurrent = null, _suggGroups = [], _suggEntry = null;
@@ -6819,6 +6851,7 @@ async function openLabelModal(id, selection = []) {
     canFit: (l) => isFullBandOwn(l),
     fitToCall: (lid) => { fitLabelToCall(lid, { undo: () => {}, toast: false }); },
     similar: (lid) => { const l = state.labels.find((x) => x.id === lid); if (l && canFindSimilar(l)) findSimilarCalls(l); },
+    similarMany: isLite() ? (ids) => void similarToThese(ids) : undefined,
     openInEditor: (lid) => {
       const l = state.labels.find((x) => x.id === lid);
       if (!l) return;

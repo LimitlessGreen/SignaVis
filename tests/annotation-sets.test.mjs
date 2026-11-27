@@ -131,3 +131,16 @@ test('an absent copy (rejected suggestion) keeps the detection visible and is no
     assert.deepEqual([...adoptedSourceIds(all, 'own')], []);
     assert.deepEqual(withoutAdopted(all, 'own').map((l) => l.id), ['d1', 'm1']);
 });
+
+test('labelsInBox: time and frequency overlap, full band by time, time order', async () => {
+    const { labelsInBox } = await import('../src/app/annotation-sets.ts');
+    const ls = [
+        { id: 'b', start: 5, end: 6, freqMin: 2000, freqMax: 4000 },
+        { id: 'a', start: 1, end: 2, freqMin: 2000, freqMax: 4000 },
+        { id: 'hi', start: 1, end: 2, freqMin: 8000, freqMax: 9000 },
+        { id: 'full', start: 3, end: 4, fullBand: true, freqMin: 0, freqMax: 24000 },
+        { id: 'late', start: 9, end: 10, freqMin: 2000, freqMax: 4000 },
+    ];
+    assert.deepEqual(labelsInBox(ls, { start: 0.5, end: 7, freqMin: 1000, freqMax: 5000 }).map((l) => l.id), ['a', 'full', 'b']);
+    assert.deepEqual(labelsInBox(ls, { start: 2, end: 3, freqMin: 0, freqMax: 24000 }).map((l) => l.id), []);
+});
