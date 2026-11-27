@@ -7,7 +7,7 @@
 // removes parts of it. Hidden while the project has no catalog.
 // ═══════════════════════════════════════════════════════════════════════
 
-import { Filter, Save } from 'lucide-static';
+import { Filter, Play, Save } from 'lucide-static';
 import type { CatalogView, ViewChange } from '../../../domain/catalog/catalog-view.ts';
 import { viewChips, type ChipKind } from '../../../domain/catalog/view-chips.ts';
 import { valueColor } from './library-view.ts';
@@ -19,6 +19,8 @@ export interface ViewBarOptions {
     onAddFilter: () => void;
     /** "Save as dataset": the dataset dialog; the host reads filter and picks from the shared view (picks win, saved as a static dataset). */
     onSaveDataset: () => void;
+    /** "Run BirdNET" on the view (task queue); absent: no button. */
+    onRun?: () => void;
     /** Readable name of a detection class (chip "Detected …"). */
     className?: (cls: string) => string;
 }
@@ -40,6 +42,7 @@ export class ViewBar {
           <span class="view-bar-title">${Filter}<span>View</span></span>
           <div class="view-bar-chips"></div>
           <span class="view-bar-count" aria-live="polite"></span>
+          ${o.onRun ? `<button type="button" class="btn btn--sm view-bar-run" data-act="run" title="Run BirdNET on every recording of the view (in the background, only what is missing)">${Play}<span>Run BirdNET</span></button>` : ''}
           <button type="button" class="btn btn--sm view-bar-save" data-act="save">${Save}<span>Save as dataset</span></button>`;
         this.el.addEventListener('click', (e) => {
             const b = (e.target as HTMLElement).closest<HTMLElement>('[data-act]');
@@ -50,6 +53,7 @@ export class ViewBar {
                 void this.#v.clearChip(chip.dataset.k as ChipKind | 'all', chip.dataset.id != null ? Number(chip.dataset.id) : null);
             } else if (act === 'add') o.onAddFilter();
             else if (act === 'save') o.onSaveDataset();
+            else if (act === 'run') o.onRun?.();
             else if (act === 'pick-none') this.#v.selectNone();
         });
         this.#unsubscribe = view.subscribe((c) => this.#onView(c));

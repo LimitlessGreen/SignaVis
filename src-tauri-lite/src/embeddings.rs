@@ -325,7 +325,7 @@ pub(crate) fn open_embedder(model: &Path) -> Result<(aw_embed::Embedder, &'stati
 // ── Dekodieren ────────────────────────────────────────────────────────
 
 /// Beliebiges Audioformat (Symphonia) -> Mono f32 + Abtastrate.
-fn decode_mono(path: &Path) -> Result<(Vec<f32>, u32), String> {
+pub(crate) fn decode_mono(path: &Path) -> Result<(Vec<f32>, u32), String> {
     use symphonia::core::{audio::SampleBuffer, codecs::DecoderOptions, errors::Error as SErr, formats::FormatOptions,
                           io::MediaSourceStream, meta::MetadataOptions, probe::Hint};
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;

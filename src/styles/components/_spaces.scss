@@ -151,7 +151,7 @@
   margin-left: 8px; color: var(--color-accent);
   button { border: 0; background: none; color: inherit; cursor: pointer; padding: 0 2px; font-size: 14px; }
 }
-.view-bar-save { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.view-bar-save, .view-bar-run { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 // The recordings panel shows no chips of its own then; in table mode its bar row would be empty.
 .lib-part--recordings:not(.lib--tiles) .lib-tilebar { display: none; }
 

@@ -13,6 +13,7 @@ pub mod preview;
 pub mod profile_spec;
 pub mod query;
 pub mod review;
+pub mod runs;
 pub mod scan;
 pub mod stats;
 pub mod suggest;

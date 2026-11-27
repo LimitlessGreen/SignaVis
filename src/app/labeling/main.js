@@ -5960,10 +5960,58 @@ async function installTopMenus(shell) {
   settingsBtn.addEventListener('click', () => {
     show(below(settingsBtn), settingsMenu(settingsContext()), (id, at) => settingsActions[id]?.(at));
   });
+  if (catalogView) void installJobs(settingsBtn).catch((e) => console.warn('[jobs] not available:', e));
   void installCommandPalette(shell, settingsBtn, { projectMenu: () => projectMenu(projectContext()), settingsMenu: () => settingsMenu(settingsContext()),
     projectActions, settingsActions, menuAt: () => below(settingsBtn) })
     .then((palette) => installAssistantTools(shell, palette))
     .catch((e) => console.warn('[assistant] not available:', e));
+}
+
+// ── Lite: task queue ("Run BirdNET on view", phase 4) ──
+let runBirdnetOnView = null;
+async function installJobs(beforeEl) {
+  const [{ JobsChip, openRunDialog }, { endText }, { invoke }, { listen }] = await Promise.all([
+    import('../../ui/components/jobs/jobs-chip.ts'), import('../lite/jobs.ts'),
+    import('@tauri-apps/api/core'), import('@tauri-apps/api/event'),
+  ]);
+  const root = () => catalogView?.projectRoot;
+  const chip = new JobsChip({
+    list: () => invoke('jobs_list', { projectRoot: root() }),
+    cancel: (id) => invoke('jobs_cancel', { projectRoot: root(), id }),
+    errors: (id) => invoke('jobs_errors', { projectRoot: root(), id }),
+  });
+  beforeEl.parentElement?.insertBefore(chip.el, beforeEl);
+  await listen('lite-jobs', ({ payload }) => {
+    if (payload.projectRoot !== root()) return;
+    chip.update(payload);
+    const msg = endText(payload);
+    if (msg) {
+      selectionMeta.textContent = msg;
+      // new detections: facets ("Detected …"), suggestions
+      catalogView?.catalogChanged();
+      void catalogView?.reload();
+    }
+  });
+  runBirdnetOnView = async () => {
+    const r = root();
+    if (!r || !catalogView) return;
+    const status = await invoke('birdnet_model_status');
+    const label = catalogView.active?.name || (Object.keys(catalogView.filter || {}).length ? 'filtered view' : 'all recordings');
+    const params = await openRunDialog({
+      count: catalogView.total, label, modelPresent: status.present,
+      download: async (progress) => {
+        const un = await listen('lite-birdnet-model', ({ payload }) => progress(payload.file, payload.total ? payload.bytes / payload.total : null));
+        try { await invoke('birdnet_model_download'); } finally { un(); }
+      },
+    });
+    if (!params) return;
+    try {
+      await invoke('jobs_birdnet_start', { projectRoot: r, filter: catalogView.filter, label, params });
+      selectionMeta.textContent = `BirdNET queued for ${catalogView.total} recordings`;
+    } catch (e) { selectionMeta.textContent = `BirdNET: ${e?.message || e}`; }
+  };
+  // jobs a quit interrupted continue
+  invoke('jobs_resume', { projectRoot: root() }).catch(() => {});
 }
 
 // ── Lite: Ctrl K search for species, recordings, actions and panels (Annotate v2, mockup B3) ──
@@ -6917,6 +6965,7 @@ async function makeViewBar(view) {
   return new ViewBar(view, {
     onAddFilter: () => void spaces?.reveal('lib-fields'),
     onSaveDataset: () => void spaces?.reveal('lib-recordings').then(() => librarySaveAsDataset()),
+    onRun: () => void runBirdnetOnView?.(),
     // Detection classes may be eBird codes or "Scientific_Common": show the label-language name.
     className: (cls) => {
       if (!taxonomy.data) return '';

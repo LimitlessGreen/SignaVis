@@ -1,0 +1,62 @@
+// app/lite/jobs.ts — task queue in the Lite UI: texts and state from the runner's events (phase 4)
+
+export type JobStatus = 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
+
+export interface JobEvent {
+    projectRoot: string; jobId: number; status: JobStatus;
+    done: number; total: number; skipped: number; detections: number; errors: number;
+    current: string | null; error: string | null;
+}
+
+export interface JobRow {
+    id: number; kind: string; status: JobStatus; progress: number; label: string; total: number;
+    createdAt: number; startedAt: number | null; finishedAt: number | null; errors: number;
+}
+
+export interface BirdnetParams { minConfidence: number; overlap: number; useGeo: boolean; geoThreshold: number }
+export const BIRDNET_DEFAULTS: BirdnetParams = { minConfidence: 0.25, overlap: 0, useGeo: true, geoThreshold: 0.03 };
+
+const n = (x: number) => x.toLocaleString('en-US').replace(/,/g, ' ');
+
+/** Chip text while a job runs: "BirdNET 34 / 160", with errors; null when nothing runs. */
+export function chipText(e: JobEvent | null): string | null {
+    if (!e || e.status !== 'running') return null;
+    const err = e.errors ? ` · ${e.errors} error${e.errors === 1 ? '' : 's'}` : '';
+    return `BirdNET ${n(e.done)} / ${n(e.total)}${err}`;
+}
+
+/** One line for the job list. */
+export function jobLine(j: JobRow, live?: JobEvent | null): string {
+    const what = `BirdNET on ${j.label || 'view'} (${n(j.total)})`;
+    switch (j.status) {
+        case 'running': return live ? `${what} · ${n(live.done)} / ${n(live.total)}${live.skipped ? ` (${n(live.skipped)} already done)` : ''}` : `${what} · running`;
+        case 'queued': return `${what} · waiting`;
+        case 'done': return `${what} · done${j.errors ? ` · ${j.errors} errors` : ''}`;
+        case 'cancelled': return `${what} · cancelled at ${Math.round(j.progress * 100)} %`;
+        case 'failed': return `${what} · failed`;
+    }
+}
+
+/** Message when a job ends (toast). */
+export function endText(e: JobEvent): string | null {
+    if (e.status === 'done') {
+        const fresh = e.total - e.skipped;
+        return `BirdNET: ${n(fresh)} recording${fresh === 1 ? '' : 's'} analysed, ${n(e.detections)} detection${e.detections === 1 ? '' : 's'}`
+            + (e.skipped ? `, ${n(e.skipped)} already done` : '') + (e.errors ? `, ${e.errors} failed` : '');
+    }
+    if (e.status === 'failed') return `BirdNET stopped: ${e.error || 'unknown error'}`;
+    if (e.status === 'cancelled') return `BirdNET cancelled after ${n(e.done)} of ${n(e.total)}`;
+    return null;
+}
+
+/** Dialog input → parameters (clamped as the runner expects). */
+export function parseParams(minConfidence: string, overlap: string, useGeo: boolean): BirdnetParams {
+    const mc = Number(minConfidence);
+    const ov = Number(overlap);
+    return {
+        minConfidence: Number.isFinite(mc) ? Math.min(1, Math.max(0.01, mc)) : BIRDNET_DEFAULTS.minConfidence,
+        overlap: Number.isFinite(ov) ? Math.min(2.5, Math.max(0, ov)) : 0,
+        useGeo,
+        geoThreshold: BIRDNET_DEFAULTS.geoThreshold,
+    };
+}

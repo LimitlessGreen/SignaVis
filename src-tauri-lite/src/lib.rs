@@ -14,6 +14,7 @@ mod catalog;
 mod data_cache;
 mod embed_map;
 mod hdbscan;
+mod jobs;
 mod embeddings;
 mod guano;
 mod launch;
@@ -116,6 +117,14 @@ pub fn run() {
             catalog::catalog_preview,
             catalog::catalog_suggest,
             catalog::catalog_import,
+            jobs::birdnet_model_status,
+            jobs::birdnet_model_download,
+            jobs::jobs_birdnet_start,
+            jobs::jobs_list,
+            jobs::jobs_errors,
+            jobs::jobs_cancel,
+            jobs::jobs_resume,
+            jobs::runs_list,
             catalog::catalog_profiles,
             catalog::catalog_roots,
             catalog::catalog_exists,
@@ -184,6 +193,7 @@ pub fn run() {
         .manage(updater::PendingUpdate::default())
         .manage(embeddings::EmbedState::default())
         .manage(catalog::CatalogState::default())
+        .manage(jobs::JobsState::default())
         .manage(mcp::McpState::default())
         .setup(|app| {
             // Installers register signavis:// ; an AppImage, and a dev build on

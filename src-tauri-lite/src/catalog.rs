@@ -38,7 +38,7 @@ pub struct CatalogState {
 fn err(e: impl std::fmt::Display) -> String { e.to_string() }
 
 impl CatalogState {
-    fn get(&self, project_root: &str) -> Result<Arc<Mutex<Catalog>>, String> {
+    pub(crate) fn get(&self, project_root: &str) -> Result<Arc<Mutex<Catalog>>, String> {
         let mut open = self.open.lock().map_err(err)?;
         if let Some(c) = open.get(project_root) { return Ok(c.clone()); }
         let cat = Catalog::open(&Path::new(project_root).join(CATALOG_FILE)).map_err(err)?;
