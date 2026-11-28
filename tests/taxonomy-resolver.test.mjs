@@ -137,3 +137,13 @@ test('resolve finds a record by a synonym / older name', () => {
     assert.equal(t.resolve('Dryobates villosus')?.s, 'Leuconotopicus villosus');
     assert.equal(t.resolve('Picoides villosus')?.s, 'Leuconotopicus villosus');
 });
+
+test('byCommonName: any language, case-insensitive; a name two species share is no match', () => {
+    const t = new TaxonomyResolver();
+    t.load({ ...MOCK_TAXONOMY, records: [...MOCK_TAXONOMY.records,
+        { s: 'Aa bb', n: { en_uk: 'Twin' } }, { s: 'Cc dd', n: { de: 'twin' } }] });
+    assert.equal(t.byCommonName('european robin').s, 'Erithacus rubecula');
+    assert.equal(t.byCommonName('Kohlmeise').s, 'Parus major');
+    assert.equal(t.byCommonName('Twin'), null);
+    assert.equal(t.byCommonName('Noise'), null);
+});

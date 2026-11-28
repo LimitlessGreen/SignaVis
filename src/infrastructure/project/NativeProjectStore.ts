@@ -16,7 +16,7 @@ import {
     CATALOG_LABEL_SET, CATALOG_LABEL_SET_NAME, changedItems, fromRow, isOwnLabel, mergeOwn, ownKey, recRef, stripOwn,
     mergeRuns, runReviews, reviewChanges, stripRuns, toDet, detLabel, runSet, legacyBirdnetSets, legacyRunSpec,
     detLabelId,
-    type LabelRow, type RecRun,
+    type LabelRow, type RecRun, type ClassResolver,
 } from '../../domain/project/catalogLabels.ts';
 import type { ProjectRecording } from '../../domain/project/workspaceProject.ts';
 
@@ -55,6 +55,9 @@ export class NativeProjectStore implements IProjectStore {
     #backedUp = false;
     /** Detection id → review state the catalog holds. */
     #reviews = new Map<number, string | null>();
+    #resolveClass: ClassResolver | null = null;
+    /** Recordings whose stored labels name a class by its display name (re-sent once a resolver is set). */
+    #unresolved = new Set<string>();
 
     constructor(rootPath: string, { label, guardConflicts = false, invoke, catalogLabels = false }:
         { label?: string; guardConflicts?: boolean; invoke?: Invoke; catalogLabels?: boolean } = {}) {
@@ -101,7 +104,12 @@ export class NativeProjectStore implements IProjectStore {
             projectRoot: this.rootPath, setUid: CATALOG_LABEL_SET, recs: project.recordings.map((r) => recRef(r, this.rootPath)),
         });
         this.#known.clear();
-        project.recordings.forEach((r, i) => { if (rows[i]?.length) this.#known.set(r.id, ownKey(rows[i].map(fromRow))); });
+        this.#unresolved.clear();
+        project.recordings.forEach((r, i) => {
+            if (!rows[i]?.length) return;
+            this.#known.set(r.id, ownKey(rows[i].map(fromRow)));
+            if (rows[i].some((row) => { const l = fromRow(row); return !l.scientificName && row.class === l.label; })) this.#unresolved.add(r.id);
+        });
         const { project: withOwn, fromFile } = mergeOwn(project, rows);
         const runs = await this.#call<(RecRun | null)[]>('catalog_recording_runs', {
             projectRoot: this.rootPath, recs: project.recordings.map((r) => recRef(r, this.rootPath)),
@@ -120,7 +128,11 @@ export class NativeProjectStore implements IProjectStore {
         }
         let file = project;
         if (await this.#hasCatalog()) {
-            const items = changedItems(project, this.rootPath, this.#known);
+            if (this.#resolveClass && this.#unresolved.size) {
+                for (const id of this.#unresolved) this.#known.delete(id);   // send again with resolved classes
+                this.#unresolved.clear();
+            }
+            const items = changedItems(project, this.rootPath, this.#known, this.#resolveClass);
             if (items.length) {
                 if (!this.#backedUp && project.recordings.some((r) => (r.annotations || []).some(isOwnLabel) && !this.#known.has(r.id))) {
                     await this.#backup();
@@ -146,6 +158,15 @@ export class NativeProjectStore implements IProjectStore {
         this.#knownModified = await this.projectModifiedAt();
     }
 
+    /**
+     * How a label's display name maps to a scientific name (the taxonomy). Returns whether stored
+     * labels wait for it: then the next save corrects their class.
+     */
+    setClassResolver(resolve: ClassResolver | null) {
+        this.#resolveClass = resolve;
+        return !!resolve && this.#unresolved.size > 0;
+    }
+
     /** Own labels and runs are kept in the project catalog (Lite with a catalog). */
     async catalogActive() { return this.#hasCatalog(); }
 
@@ -168,6 +189,22 @@ export class NativeProjectStore implements IProjectStore {
         // the app's own fields (common name, channel, author) stay on the labels
         const shown = run.dets.map((d, i) => ({ ...labels[i], ...detLabel(d, run, rec.id), label: labels[i].label ?? d.class }));
         return { set: runSet(run), labels: shown };
+    }
+
+    /**
+     * The newest run of each recording, as shown in the editor (e.g. after a queue run finished):
+     * per recording its run set and labels, null where no run covers it.
+     */
+    async runsFor(recs: ProjectRecording[]) {
+        if (!(await this.#hasCatalog())) return recs.map(() => null);
+        const runs = await this.#call<(RecRun | null)[]>('catalog_recording_runs', {
+            projectRoot: this.rootPath, recs: recs.map((r) => recRef(r, this.rootPath)),
+        });
+        return runs.map((run, i) => {
+            if (!run) return null;
+            for (const d of run.dets) this.#reviews.set(d.id, d.review === 'rejected' || d.review === 'unsure' ? d.review : null);
+            return { set: runSet(run), labels: run.dets.map((d) => detLabel(d, run, recs[i].id)) };
+        });
     }
 
     /** BirdNET sets still kept in the project file (see migrateBirdnetSets). */

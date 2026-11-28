@@ -1473,6 +1473,7 @@ async function openProject() {
   recordingManager.disableSessionPersistence();   // sessionStorage was only the migration source
   recordingManager.addEventListener('change', () => { projectAutosaver.schedule(); renderProjectLocation(); });
   recordingManager.addEventListener('activechange', () => projectAutosaver.schedule());
+  watchRunsOnOpen();
   if (!owner) {
     projectAutosaver.setReadOnly(true);
     showReadOnlyBanner();
@@ -1495,6 +1496,7 @@ async function openProject() {
     return false;
   }
   applyWorkspaceProject(project);
+  for (const r of project.recordings) _runsChecked.add(r.id);   // loadProject brought their runs
   void countLegacyBirdnet(project);
   return true;
 }
@@ -1526,6 +1528,44 @@ async function migrateBirdnetSets() {
   }
   await spaces?.flush?.();
   window.location.reload();
+}
+
+// recordings whose runs were looked up (at load, after a queue run, or when first opened)
+const _runsChecked = new Set();
+function watchRunsOnOpen() {
+  recordingManager.addEventListener('activechange', () => {
+    const entry = recordingManager.getActive();
+    if (entry && !_runsChecked.has(entry.id) && !(entry.annotations || []).some((l) => String(l?.setId || '').startsWith('run:'))) {
+      void refreshRunsFromCatalog([entry]);
+    }
+  });
+}
+
+/**
+ * Show the newest run of every project recording again (a queue run finished). Run labels of
+ * a recording are replaced only when its run changed, so reviews in progress are not touched.
+ */
+async function refreshRunsFromCatalog(only = null) {
+  if (!projectStore?.runsFor) return;
+  saveCurrentAnnotationsIfNeeded();
+  const entries = only ? only.filter(Boolean) : recordingManager.getAll();
+  for (const e of entries) _runsChecked.add(e.id);
+  let fresh;
+  try { fresh = await projectStore.runsFor(entries.map(toProjectRecording)); } catch (e) { console.warn('[runs] refresh failed', e); return; }
+  const isRun = (l) => String(l?.setId || '').startsWith('run:');
+  entries.forEach((entry, i) => {
+    const run = fresh[i];
+    if (!run) return;
+    if (!state.labelSets.has(run.set.id)) state.labelSets.set(run.set.id, run.set);
+    const active = entry.id === recordingManager.activeId;
+    const list = active ? state.labels : (entry.annotations || []);
+    if (list.some((l) => l.setId === run.set.id)) return;   // already the shown run
+    const next = [...list.filter((l) => !isRun(l)), ...run.labels];
+    if (active) labelStore.replaceAll(next);
+    else recordingManager.update(entry.id, { annotations: next });
+  });
+  syncToPlayer();
+  relocalizeAllLabels();
 }
 
 /** Editor BirdNET results of a catalog project become a run; null when they stay a project set. */
@@ -4804,6 +4844,10 @@ async function loadBirdnetTaxonomy() {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
     taxonomy.load(data);
+    // catalog labels name species by scientific name, also when a label only has a display name
+    if (projectStore?.setClassResolver?.((name) => taxonomy.resolve(name)?.s || taxonomy.byCommonName(name)?.s || null)) {
+      projectAutosaver?.schedule();
+    }
     state.taxonomyLang = populateLanguageSelect(taxonomyLangSelect, taxonomy, getLangParam());
     taxonomyMeta.textContent = formatTaxonomyMeta(taxonomy, state.taxonomyLang);
     // Re-resolve any labels that were loaded before taxonomy was ready,
@@ -6049,6 +6093,7 @@ async function installJobs(beforeEl) {
       // new detections: facets ("Detected …"), suggestions
       catalogView?.catalogChanged();
       void catalogView?.reload();
+      void refreshRunsFromCatalog();
     }
   });
   runBirdnetOnView = async () => {

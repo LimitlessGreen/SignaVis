@@ -207,3 +207,22 @@ test('run helpers', () => {
     assert.deepEqual(toDet({ start: 1, end: 4, fullBand: true, scientificName: 'A b', confidence: 0.5, review: 'open' }),
         { t0: 1, t1: 4, f0: null, f1: null, class: 'A b', score: 0.5, review: null });
 });
+
+test('class: display names resolve to the scientific name, stored ones are corrected once', async () => {
+    const resolve = (n) => ({ 'European Robin': 'Erithacus rubecula' })[n] || null;
+    const robin = { id: 'r', start: 0, end: 1, label: 'European Robin', origin: 'manual', setId: 'own' };
+    assert.equal(toRow(robin, resolve).class, 'Erithacus rubecula');
+    assert.equal(toRow({ ...robin, label: 'Noise' }, resolve).class, 'Noise', 'unknown names stay');
+
+    const shell = fakeShell();
+    const first = new NativeProjectStore('/p', { invoke: shell.invoke, catalogLabels: true });
+    await first.saveProject(project([['r1', 'a.wav', [robin]]]));   // no taxonomy yet
+    assert.equal(shell.labels.get('/p/a.wav')[0].class, 'European Robin');
+
+    const store = new NativeProjectStore('/p', { invoke: shell.invoke, catalogLabels: true });
+    const p = await store.loadProject();
+    assert.equal(store.setClassResolver(resolve), true, 'asks for a save');
+    await store.saveProject(p);
+    assert.equal(shell.labels.get('/p/a.wav')[0].class, 'Erithacus rubecula');
+    assert.equal(store.setClassResolver(resolve), false);
+});

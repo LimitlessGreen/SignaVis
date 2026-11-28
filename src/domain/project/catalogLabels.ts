@@ -43,7 +43,10 @@ export function recRef(rec: ProjectRecording, root: string): RecRef {
 
 const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 
-export function toRow(l: any): LabelRow {
+/** Scientific name for a label that only has a display name (set by the app once the taxonomy is loaded). */
+export type ClassResolver = (name: string) => string | null;
+
+export function toRow(l: any, resolveClass?: ClassResolver | null): LabelRow {
     const full = !!l.fullBand;
     const origin = l.adoptedFrom?.origin;
     const source = l.adoptedFrom?.id ? 'accepted' : origin === 'Similar' ? 'agile' : 'manual';
@@ -53,7 +56,7 @@ export function toRow(l: any): LabelRow {
         t1: num(l.end) ?? num(l.start) ?? 0,
         f0: full ? null : num(l.freqMin),
         f1: full ? null : num(l.freqMax),
-        class: String(l.scientificName || l.label || ''),
+        class: String(l.scientificName || (l.label && resolveClass?.(String(l.label))) || l.label || ''),
         polarity: l.polarity === 'absent' ? 'absent' : 'present',
         source,
         layer: typeof l.layer === 'string' ? l.layer : null,
@@ -83,14 +86,15 @@ export interface SplitItem { recordingId: string; rec: RecRef; labels: LabelRow[
  * Own labels per recording that differ from `known` (recording id → fingerprint of what the
  * catalog holds). A recording whose own labels all went away is sent with an empty list.
  */
-export function changedItems(project: WorkspaceProject, root: string, known: Map<string, string>): SplitItem[] {
+export function changedItems(project: WorkspaceProject, root: string, known: Map<string, string>,
+    resolveClass?: ClassResolver | null): SplitItem[] {
     const out: SplitItem[] = [];
     for (const rec of project.recordings) {
         const own = (rec.annotations || []).filter(isOwnLabel);
         const key = ownKey(own);
         const before = known.get(rec.id) ?? ownKey([]);
         if (key === before) continue;
-        out.push({ recordingId: rec.id, rec: recRef(rec, root), labels: own.map(toRow), own });
+        out.push({ recordingId: rec.id, rec: recRef(rec, root), labels: own.map((l) => toRow(l, resolveClass)), own });
     }
     return out;
 }
