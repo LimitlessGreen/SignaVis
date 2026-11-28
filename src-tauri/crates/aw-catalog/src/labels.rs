@@ -191,6 +191,56 @@ pub fn put_labels(cat: &mut Catalog, set_uid: &str, set_name: &str, items: &[Put
     Ok(out)
 }
 
+/// Add labels to recordings given by catalog id (Review space: accepted / absent labels), one transaction.
+pub fn add_labels(cat: &mut Catalog, set_uid: &str, set_name: &str, items: &[(i64, LabelRow)]) -> Result<usize> {
+    let tx = cat.conn.transaction()?;
+    let set_id = ensure_set(&tx, set_uid, set_name)?;
+    let now = now_ms();
+    {
+        let mut ins = tx.prepare(
+            "INSERT INTO label(uid, label_set_id, recording_id, t0, t1, f0, f1, class, polarity, source, run_id, detection_id,
+                               annotator, extra_json, layer, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
+                     COALESCE(?11, (SELECT run_id FROM detection WHERE id = ?12)), (SELECT id FROM detection WHERE id = ?12),
+                     ?13, ?14, ?15, ?16, ?16)")?;
+        for (rec, l) in items {
+            let polarity = match l.polarity.as_str() { "absent" | "unsure" => l.polarity.as_str(), _ => "present" };
+            ins.execute(params![l.uid, set_id, rec, l.t0, l.t1, l.f0, l.f1, l.class, polarity, l.source,
+                l.run_id, l.detection_id, l.annotator, l.extra_json, l.layer, now])?;
+        }
+    }
+    tx.commit()?;
+    Ok(items.len())
+}
+
+/// Labels (any set) that point at these detections, with their recording id.
+pub fn for_detections(cat: &Catalog, ids: &[i64]) -> Result<Vec<(i64, LabelRow)>> {
+    let mut st = cat.conn.prepare(
+        "SELECT recording_id, uid, t0, t1, f0, f1, class, polarity, source, layer, annotator, run_id, detection_id, COALESCE(extra_json, '{}')
+         FROM label WHERE detection_id = ?1")?;
+    let mut out = Vec::new();
+    for id in ids {
+        let rows = st.query_map([id], |x| Ok((x.get(0)?, LabelRow {
+            uid: x.get(1)?, t0: x.get(2)?, t1: x.get(3)?, f0: x.get(4)?, f1: x.get(5)?, class: x.get(6)?, polarity: x.get(7)?,
+            source: x.get(8)?, layer: x.get(9)?, annotator: x.get(10)?, run_id: x.get(11)?, detection_id: x.get(12)?, extra_json: x.get(13)?,
+        })))?;
+        for r in rows { out.push(r?); }
+    }
+    Ok(out)
+}
+
+/// Delete labels by uid (undo of add_labels).
+pub fn remove_labels(cat: &mut Catalog, uids: &[String]) -> Result<usize> {
+    let tx = cat.conn.transaction()?;
+    let mut n = 0;
+    {
+        let mut st = tx.prepare("DELETE FROM label WHERE uid = ?1")?;
+        for u in uids { n += st.execute([u])?; }
+    }
+    tx.commit()?;
+    Ok(n)
+}
+
 /// Labels of set `set_uid` for each recording reference (empty for unknown recordings), in creation order.
 pub fn get_labels(cat: &Catalog, set_uid: &str, recs: &[RecRef], machine: &str) -> Result<Vec<Vec<LabelRow>>> {
     let set_id: Option<i64> = cat.conn.query_row("SELECT id FROM label_set WHERE uid = ?1", [set_uid], |x| x.get(0)).optional()?;
@@ -249,6 +299,19 @@ mod tests {
         put_labels(&mut cat, "own", "Mine", &[item(vec![row("a", 0.5, "Strix aluco")])], "m").unwrap();
         assert_eq!(crate::count(&cat, "SELECT COUNT(*) FROM label").unwrap(), 1);
         assert_eq!(crate::count(&cat, "SELECT COUNT(*) FROM recording").unwrap(), 1);
+    }
+
+    #[test]
+    fn add_and_remove_by_recording_id() {
+        let mut cat = Catalog::open_in_memory().unwrap();
+        let rec = RecRef { source: "xc".into(), xc_id: Some("XC9".into()), ..Default::default() };
+        put_labels(&mut cat, "own", "Mine", &[PutItem { rec: rec.clone(), labels: vec![row("a", 0.0, "x")] }], "m").unwrap();
+        let id = find_recording(&cat, &rec, "m").unwrap().unwrap();
+        add_labels(&mut cat, "own", "Mine", &[(id, row("b", 1.0, "y"))]).unwrap();
+        assert_eq!(get_labels(&cat, "own", &[rec.clone()], "m").unwrap()[0].len(), 2);
+        assert!(for_detections(&cat, &[1]).unwrap().is_empty());
+        assert_eq!(remove_labels(&mut cat, &["b".into(), "zz".into()]).unwrap(), 1);
+        assert_eq!(get_labels(&cat, "own", &[rec], "m").unwrap()[0].len(), 1);
     }
 
     #[test]

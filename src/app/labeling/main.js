@@ -49,7 +49,7 @@ import { SimilarReview } from '../../ui/components/similar-review/similar-review
 import { keyScope } from '../../shared/keymap.ts';
 import { installOverlayPeekKey } from '../../ui/components/similar-review/overlay-peek.ts';
 import { isOwnSet, normalizeSet, setStatusFromValidation, adoptLabels, labelsToAdopt, adoptedSourceIds, withoutAdopted, labelsInBox, applyPlayerRestore, migrateSessionState, setDisplayName, removeSetLabels, soloHidden, isSoloSet } from '../../app/annotation-sets.ts';
-import { OWN_SOURCE_ID, DEFAULT_LAYER_ID, migrateToOwnSource, activeLayerId, asOwnLabel, ownLayers, addLayer, renameLayer, setActiveLayer, removeLayer, setLayerAnnotator } from '../../app/label-sources.ts';
+import { OWN_SOURCE_ID, DEFAULT_LAYER_ID, migrateToOwnSource, activeLayerId, asOwnLabel, isOwnLabel, ownLayers, addLayer, renameLayer, setActiveLayer, removeLayer, setLayerAnnotator } from '../../app/label-sources.ts';
 import { XenoCantoPanel, defaultSetInfo, SET_LICENSES } from '../../ui/panels/xc-panel.ts';
 import { AnnotatorProfile, onboardingPending } from '../../app/annotator-profile.ts';
 import { openOnboardingWizard } from '../../ui/components/onboarding/onboarding-wizard.ts';
@@ -1322,6 +1322,7 @@ const PROJECT_LOCATION_KEY = 'signavis.project.location.v1';   // 'browser' | 'f
 const XC_TO_FOLDER_KEY = 'signavis.project.xc-to-folder.v1';
 let projectAutosaver = null;
 let projectStore = null;
+let openCatalogRecordingById = null;   // set once the library is there (Review: open a tile's recording)
 let projectKind = 'none';            // 'browser' | 'folder' | 'none'
 let projectStatus = '';
 // Lite keeps its default project in the app data folder — "browser" would be wrong there
@@ -1535,10 +1536,29 @@ const _runsChecked = new Set();
 function watchRunsOnOpen() {
   recordingManager.addEventListener('activechange', () => {
     const entry = recordingManager.getActive();
-    if (entry && !_runsChecked.has(entry.id) && !(entry.annotations || []).some((l) => String(l?.setId || '').startsWith('run:'))) {
-      void refreshRunsFromCatalog([entry]);
-    }
+    if (entry && !_runsChecked.has(entry.id)) void loadFromCatalogOnOpen(entry);
   });
+}
+
+/**
+ * First open of a recording (e.g. from the view list or the Review space): its own labels and newest
+ * run as the catalog holds them. Own labels already in the editor (made before this) stay.
+ */
+async function loadFromCatalogOnOpen(entry) {
+  _runsChecked.add(entry.id);
+  if (!projectStore?.reloadFromCatalog) return;
+  const [got] = await projectStore.reloadFromCatalog([toProjectRecording(entry)]).catch(() => [null]);
+  if (!got || (!got.own.length && !got.run)) return;
+  if (got.run && !state.labelSets.has(got.run.set.id)) state.labelSets.set(got.run.set.id, got.run.set);
+  const isRun = (l) => String(l?.setId || '').startsWith('run:');
+  const active = entry.id === recordingManager.activeId;
+  const list = active ? state.labels : (entry.annotations || []);
+  const hasOwn = list.some(isOwnLabel);
+  const next = [...list.filter((l) => !isRun(l) && (hasOwn || !isOwnLabel(l))), ...(hasOwn ? [] : got.own), ...(got.run ? got.run.labels : list.filter(isRun))];
+  if (active) labelStore.replaceAll(next);
+  else recordingManager.update(entry.id, { annotations: next });
+  syncToPlayer();
+  relocalizeAllLabels();
 }
 
 /**
@@ -4154,6 +4174,7 @@ if (isLite()) {
       mountViewList();
     }
   };
+  openCatalogRecordingById = async (id) => openCatalogRecording(catalogRowPath(libRoot(), id));
   /** Opening a catalog recording marks it "open" in the review (never undoes "done"). */
   function noteOpened(row, entry) {
     const root = libRoot();
@@ -5915,6 +5936,12 @@ async function installLiteSpaces() {
         // The lower right group folds to its tabs (B6); a click on a tab opens it.
         collapsible: ['analyse'], startCollapsed: ['analyse'] },
         { id: 'embeddings', title: 'Embeddings', icon: ChartScatter, panels: ['embeddings'], optional: true },
+        // B5: a run's detections over the whole view, species by species (appears once a run covers the view)
+        { id: 'review', title: 'Review', icon: ListChecks, panels: ['review-grid', 'review-species', 'review-check'], optional: true,
+          arrange: {
+            'review-species': { ref: 'review-grid', dir: 'left', size: 280 },
+            'review-check': { ref: 'review-grid', dir: 'right', size: 320 },
+          } },
       ],
       panels: [
         { id: 'editor', title: 'Editor', mount: (host) => { host.appendChild(workspace); } },
@@ -5940,6 +5967,11 @@ async function installLiteSpaces() {
           ...(k === 'recordings' ? { onShow: () => focusLibrarySoon() }
             : k === 'map' || k === 'stats' ? { onShow: () => libraryPartShown(k) } : {}),
         })),
+        ...[['review-grid', 'Suggestions', 'gridEl'], ['review-species', 'Species', 'speciesEl'], ['review-check', 'Check & accept', 'checkEl']].map(([id, title, part]) => ({
+          id, title,
+          mount: (host) => { void reviewSpace().then((rv) => rv && host.appendChild(rv[part])); },
+          ...(id === 'review-grid' ? { onShow: () => { void reviewSpace().then((rv) => rv?.shown()); } } : {}),
+        })),
         { id: 'embeddings', title: 'Embedding map', mount: (host) => { host.appendChild(embedMapHost); },
           onShow: () => {
             if (_embedMapOpened) return;
@@ -5963,6 +5995,119 @@ async function installLiteSpaces() {
   pendingBadges.clear();
   installTopMenus(shell).catch((e) => console.warn('[spaces] top-bar menus', e));
   return shell;
+}
+
+// ── Lite: space "Review" (Annotate v2 mockup B5) ──
+let _reviewView = null;
+let _reviewViewP = null;
+function reviewSpace() {
+  if (_reviewView) return Promise.resolve(_reviewView);
+  if (!catalogView) return Promise.resolve(null);
+  _reviewViewP ??= (async () => {
+    const [{ ReviewView }, logic, { invoke }] = await Promise.all([
+      import('../../ui/panels/review/review-view.ts'), import('../review-logic.ts'), import('@tauri-apps/api/core'),
+    ]);
+    const root = () => catalogView.projectRoot;
+    const f = () => catalogView.filter || {};
+    const name = (cls) => localizeSpeciesName(cls, cls) || cls;
+    _reviewView = new ReviewView({
+      runs: () => invoke('review_runs', { projectRoot: root(), filter: f() }),
+      species: (runId, minScore) => invoke('review_species', { projectRoot: root(), filter: f(), runId, minScore }),
+      tiles: (runId, cls, band, offset, limit) => invoke('review_tiles', { projectRoot: root(), filter: f(), runId, class: cls, band, offset, limit }),
+      histogram: (runId, cls, bins) => invoke('review_histogram', { projectRoot: root(), filter: f(), runId, class: cls, bins }),
+      sample: (runId, cls, band, n, seed) => invoke('review_sample', { projectRoot: root(), filter: f(), runId, class: cls, band, n, seed }),
+      openIds: (runId, cls, band) => invoke('review_open_ids', { projectRoot: root(), filter: f(), runId, class: cls, band }),
+      images: (ids) => invoke('review_tile_images', { projectRoot: root(), ids, padS: 0, spec: { w: 240, h: 80, maxHz: 12_000 } }),
+      decide: (dets, d, note) => decideInReview(logic, invoke, dets, d, note),
+      name,
+      open: (t) => void openFromReview(t),
+      viewCount: () => catalogView.total ?? 0,
+      viewKey: () => JSON.stringify(f()),
+      badge: (open) => spaces?.setSpaceBadge?.('review', open ? (open > 999 ? `${Math.round(open / 1000)} k` : String(open)) : ''),
+    });
+    return _reviewView;
+  })();
+  return _reviewViewP;
+}
+
+/** The Review tab shows once a run has detections in the project (badge: open ones of the newest run in the view). */
+async function checkReviewAvailable() {
+  if (!catalogView || !spaces) return;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    const runs = await invoke('review_runs', { projectRoot: catalogView.projectRoot, filter: catalogView.filter || {} });
+    if (!runs.length) return;
+    spaces.setAvailable('review');
+    const open = runs[0].open;
+    spaces.setSpaceBadge?.('review', open ? (open > 999 ? `${Math.round(open / 1000)} k` : String(open)) : '');
+  } catch (e) { console.warn('[review] runs', e); }
+}
+
+/** Write a Review decision to the catalog, offer Undo, bring open project recordings up to date. */
+async function decideInReview(logic, invoke, dets, d, note) {
+  const root = catalogView?.projectRoot;
+  if (!root || !dets.length) return 0;
+  await projectAutosaver?.flush();   // edits in the editor go first; the reload below starts from them
+  const info = await invoke('review_detections', { projectRoot: root, ids: dets.map((x) => x.id) });
+  const recOf = new Map(info.map((x) => [x.tile.id, x.tile.recordingId]));
+  const reviewOf = new Map(info.map((x) => [x.tile.id, null]));
+  const existing = await invoke('catalog_labels_for_detections', { projectRoot: root, ids: dets.map((x) => x.id) });
+  // the current review state is in the tiles' state (open / rejected / unsure / accepted)
+  const full = dets.map((x) => ({ ...x, recordingId: recOf.get(x.id), review: x.review ?? reviewOf.get(x.id) ?? null }))
+    .filter((x) => x.recordingId != null);
+  const plan = logic.planDecision(full, d, existing, {
+    name: localizeSpeciesName(dets[0].cls, dets[0].cls) || dets[0].cls,
+    layer: activeLayerId(state.labelSets), author: annotatorProfile.name || '', note,
+  });
+  const apply = async (p) => {
+    if (p.remove.length) await invoke('catalog_labels_remove', { projectRoot: root, uids: p.remove });
+    if (p.add.length) await invoke('catalog_labels_add', { projectRoot: root, setUid: 'own', setName: 'Mine', items: p.add });
+    if (p.reviews.length) await invoke('catalog_detection_reviews', { projectRoot: root, changes: p.reviews });
+  };
+  await apply(plan);
+  const touched = [...new Set(full.map((x) => x.recordingId))];
+  await reloadProjectRecordings();
+  const n = full.length;
+  const what = { accepted: 'Accepted', rejected: 'Rejected', unsure: 'Marked unsure', open: 'Reopened' }[d];
+  showUndoToast(`${what} ${n} suggestion${n === 1 ? '' : 's'}`, async () => {
+    await apply(plan.undo);
+    await reloadProjectRecordings();
+    await _reviewView?.reload();
+  });
+  catalogView?.catalogChanged?.();
+  return touched.length;
+}
+
+/** Project recordings whose labels may have changed in the catalog: take its state into the editor. */
+async function reloadProjectRecordings() {
+  if (!projectStore?.reloadFromCatalog) return;
+  saveCurrentAnnotationsIfNeeded();
+  const entries = recordingManager.getAll();
+  const fresh = await projectStore.reloadFromCatalog(entries.map(toProjectRecording)).catch(() => []);
+  const isRun = (l) => String(l?.setId || '').startsWith('run:');
+  entries.forEach((entry, i) => {
+    const got = fresh[i];
+    if (!got) return;
+    if (got.run && !state.labelSets.has(got.run.set.id)) state.labelSets.set(got.run.set.id, got.run.set);
+    const active = entry.id === recordingManager.activeId;
+    const list = active ? state.labels : (entry.annotations || []);
+    const others = list.filter((l) => !isOwnLabel(l) && !isRun(l));
+    const next = [...others, ...got.own, ...(got.run ? got.run.labels : list.filter(isRun))];
+    if (active) labelStore.replaceAll(next);
+    else recordingManager.update(entry.id, { annotations: next });
+  });
+  syncToPlayer();
+  relocalizeAllLabels();
+}
+
+/** Double-click on a Review tile: the recording in Annotate, at the detection. */
+async function openFromReview(t) {
+  const root = catalogView?.projectRoot;
+  if (!root) return;
+  await spaces?.reveal?.('editor');
+  const entry = await openCatalogRecordingById?.(t.recordingId);
+  if (!entry) return;
+  try { player.zoomToTimeRange?.(Math.max(0, t.t0 - 1), t.t1 + 1); player.seekTo?.(t.t0); } catch { /* keep the view */ }
 }
 
 // ── Lite: "Project ▾" and "⚙" in the top bar (Annotate v2, mockup B3) ──
@@ -6094,6 +6239,7 @@ async function installJobs(beforeEl) {
       catalogView?.catalogChanged();
       void catalogView?.reload();
       void refreshRunsFromCatalog();
+      void checkReviewAvailable().then(() => _reviewView?.refresh());
     }
   });
   runBirdnetOnView = async () => {
@@ -6116,6 +6262,7 @@ async function installJobs(beforeEl) {
   };
   // jobs a quit interrupted continue
   invoke('jobs_resume', { projectRoot: root() }).catch(() => {});
+  void checkReviewAvailable();
 }
 
 // ── Lite: Ctrl K search for species, recordings, actions and panels (Annotate v2, mockup B3) ──

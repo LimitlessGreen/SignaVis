@@ -1,0 +1,595 @@
+// review-view.ts — Space "Review" (Lite, Annotate v2 mockup B5): one species across the whole view
+//
+// Three panels (one shared state):
+// - species:  run of the view, species with counts and progress (open %)
+// - grid:     confidence histogram with a draggable threshold, tiles of the species sorted by score,
+//             selection (click / Shift / Ctrl, Ctrl A), A / X / U on the selection, double-click opens the recording
+// - check:    1 · check a random sample per band → estimated hit rate; 2 · decide by band
+// Data and decisions come through `ReviewApi` (main.js: catalog commands, labels, undo).
+
+import { bands, hitRate, inBand, pct, tileTime, verdict, type Band, type ReviewDet } from '../../../app/review-logic.ts';
+import { heatLut, thumbPixels } from '../../../domain/catalog/thumb-grid.ts';
+
+export interface ViewRun { id: number; uid: string; kind: string; model: string; paramsJson: string | null; recordings: number; detections: number; open: number }
+export interface SpeciesRow { class: string; detections: number; recordings: number; open: number; accepted: number; rejected: number; unsure: number; maxScore: number }
+export interface Tile { id: number; recordingId: number; t0: number; t1: number; f0: number | null; f1: number | null; score: number; state: string;
+    startMs: number | null; localOffsetMin: number | null; site: string | null; path: string | null }
+export interface TileImage { w: number; h: number; maxHz: number; data: number[]; error: string | null }
+export type Decision = 'accepted' | 'rejected' | 'unsure' | 'open';
+
+export interface ReviewApi {
+    runs(): Promise<ViewRun[]>;
+    species(runId: number, minScore: number): Promise<SpeciesRow[]>;
+    tiles(runId: number, cls: string, band: Band, offset: number, limit: number): Promise<Tile[]>;
+    histogram(runId: number, cls: string, bins: number): Promise<number[][]>;
+    sample(runId: number, cls: string, band: Band, n: number, seed: number): Promise<Tile[]>;
+    openIds(runId: number, cls: string, band: Band): Promise<number[]>;
+    images(ids: number[]): Promise<TileImage[]>;
+    /** Store a decision for detections; returns how many changed. Undo is offered by the caller. */
+    decide(dets: ReviewDet[], d: Decision, note?: string): Promise<number>;
+    /** Display name of a species (label language). */
+    name(cls: string): string;
+    /** Open a detection's recording in Annotate. */
+    open(t: Tile, cls: string): void;
+    /** The view changed elsewhere (count shown in the species panel). */
+    viewCount(): number;
+    /** Identity of the current view (filter): the space reloads only when it changed. */
+    viewKey(): string;
+    /** Open count of the shown run changed (tab badge). */
+    badge?(open: number): void;
+}
+
+const PAGE = 120;
+const BINS = 30;
+const TILE_SPEC = { w: 240, h: 80, maxHz: 12_000 };
+const SAMPLE_N = { accept: 50, byHand: 30 };
+const COLORS = ['#5cc98a', '#ee8c3b', '#d9c23f', '#e8618c', '#9b7bf0', '#4cb5e8', '#8892a4', '#e5534b', '#3fb2a5', '#c27bd6'];
+const MARK: Record<string, string> = { accepted: '✓', rejected: '✕', unsure: '?' };
+
+const h = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = '') => {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text) e.textContent = text;
+    return e;
+};
+const fmt = (n: number) => n.toLocaleString('en').replace(/,/g, ' ');
+const runLabel = (r: ViewRun) => {
+    let p: any = {};
+    try { p = JSON.parse(r.paramsJson || '{}') || {}; } catch { /* plain */ }
+    return `${r.model.replace(/ Global.*$/, '')}${typeof p.minConfidence === 'number' ? ` ≥ ${p.minConfidence}` : ''}${p.set ? ' · from project' : ''}`;
+};
+
+interface SampleState { seed: number; ids: number[] }
+
+export class ReviewView {
+    readonly speciesEl = h('div', 'rv5 rv5-species');
+    readonly gridEl = h('div', 'rv5 rv5-grid');
+    readonly checkEl = h('div', 'rv5 rv5-check');
+    #api: ReviewApi;
+    #runs: ViewRun[] = [];
+    #run: ViewRun | null = null;
+    #species: SpeciesRow[] = [];
+    #cls: string | null = null;
+    #hist: number[][] = [];
+    #hi = 0.85;
+    #lo = 0.6;
+    #tiles: Tile[] = [];
+    #done = false;          // all tiles of the current list loaded
+    #loading = false;
+    #mode: { kind: 'all' } | { kind: 'band'; band: Band; label: string } | { kind: 'sample'; which: 'accept' | 'byHand' } = { kind: 'all' };
+    #sel = new Set<number>();
+    #anchor: number | null = null;
+    #focus: number | null = null;
+    #images = new Map<number, ImageData | null>();
+    #lut = heatLut();
+    #samples: Record<'accept' | 'byHand', SampleState | null> = { accept: null, byHand: null };
+    #gen = 0;
+    #shown = false;
+
+    constructor(api: ReviewApi) {
+        this.#api = api;
+        this.gridEl.tabIndex = 0;
+        this.gridEl.addEventListener('keydown', (e) => this.#key(e));
+        this.#renderEmpty('Loading…');
+    }
+
+    /** The space became visible, or the view / runs changed. */
+    async refresh({ keepSpecies = true } = {}) {
+        const gen = ++this.#gen;
+        this.#runs = await this.#api.runs().catch(() => []);
+        if (gen !== this.#gen) return;
+        if (!this.#runs.length) { this.#renderEmpty('No BirdNET run covers recordings of this view yet. Start one with “Run BirdNET” in the view bar.'); return; }
+        this.#run = this.#runs.find((r) => r.id === this.#run?.id) || this.#runs[0];
+        this.#api.badge?.(this.#run.open);
+        await this.#loadSpecies(keepSpecies);
+    }
+
+    #viewKey = '';
+    /** The space became visible: a new view starts over, the same view keeps species, sample and selection. */
+    shown() {
+        const key = this.#api.viewKey();
+        if (!this.#shown || key !== this.#viewKey) {
+            this.#shown = true;
+            this.#viewKey = key;
+            void this.refresh({ keepSpecies: true });
+        } else if (this.#run) {
+            void this.#afterDecision();   // counts may have changed in Annotate
+        }
+    }
+
+    /** Show this species (entry from Suggestions / Ctrl K). */
+    async showSpecies(cls: string) {
+        this.#cls = cls;
+        await this.refresh();
+        this.gridEl.focus();
+    }
+
+    async #loadSpecies(keep: boolean) {
+        const run = this.#run!;
+        const gen = this.#gen;
+        this.#species = await this.#api.species(run.id, 0).catch(() => []);
+        if (gen !== this.#gen) return;
+        if (!keep || !this.#species.some((s) => s.class === this.#cls)) this.#cls = this.#species[0]?.class ?? null;
+        this.#renderSpecies();
+        await this.#loadSpeciesData();
+    }
+
+    async #loadSpeciesData() {
+        this.#sel.clear(); this.#anchor = null; this.#focus = null;
+        this.#samples = { accept: null, byHand: null };
+        this.#mode = { kind: 'all' };
+        if (!this.#cls || !this.#run) { this.#renderGrid(); this.#renderCheck(); return; }
+        this.#hist = await this.#api.histogram(this.#run.id, this.#cls, BINS).catch(() => []);
+        await this.#loadTiles(true);
+        this.#renderCheck();
+    }
+
+    #band(): Band {
+        const m = this.#mode;
+        return m.kind === 'band' ? m.band : { min: null, max: null };
+    }
+
+    async #loadTiles(reset: boolean) {
+        if (!this.#run || !this.#cls) return;
+        if (reset) { this.#tiles = []; this.#done = false; }
+        const gen = this.#gen;
+        const m = this.#mode;
+        if (m.kind === 'sample') {
+            const s = this.#samples[m.which];
+            const band = this.#bandOf(m.which);
+            const n = s ? s.ids.length : SAMPLE_N[m.which];
+            const seed = s?.seed ?? Math.floor(Math.random() * 1e6);
+            // same seed = same order: "check 20 more" extends the sample, decided tiles stay in it
+            const got = await this.#api.sample(this.#run.id, this.#cls, band, n, seed).catch(() => []);
+            if (gen !== this.#gen) return;
+            this.#tiles = got;
+            this.#samples[m.which] = { seed, ids: this.#tiles.map((t) => t.id) };
+            this.#done = true;
+        } else {
+            if (this.#loading || this.#done) return;
+            this.#loading = true;
+            const got = await this.#api.tiles(this.#run.id, this.#cls, this.#band(), this.#tiles.length, PAGE).catch(() => []);
+            this.#loading = false;
+            if (gen !== this.#gen) return;
+            this.#tiles.push(...got);
+            this.#done = got.length < PAGE;
+        }
+        this.#renderGrid();
+        void this.#loadImages();
+    }
+
+    async #loadImages() {
+        const missing = this.#tiles.filter((t) => !this.#images.has(t.id)).map((t) => t.id).slice(0, 60);
+        if (!missing.length) return;
+        for (const id of missing) this.#images.set(id, null);
+        try {
+            const res = await this.#api.images(missing);
+            missing.forEach((id, i) => {
+                const t = res[i];
+                this.#images.set(id, t && !t.error && t.w ? new ImageData(thumbPixels(t as any, this.#lut), t.w, t.h) : null);
+            });
+        } catch { /* tiles stay plain */ }
+        this.#paintImages();
+        if (this.#tiles.some((t) => !this.#images.has(t.id))) void this.#loadImages();
+    }
+
+    #paintImages() {
+        for (const c of this.gridEl.querySelectorAll<HTMLCanvasElement>('canvas[data-id]')) {
+            const img = this.#images.get(Number(c.dataset.id));
+            if (!img || c.dataset.painted) continue;
+            c.width = img.width; c.height = img.height;
+            c.getContext('2d')?.putImageData(img, 0, 0);
+            c.dataset.painted = '1';
+        }
+    }
+
+    // ── rendering ─────────────────────────────────────────────────
+
+    #renderEmpty(text: string) {
+        for (const e of [this.speciesEl, this.gridEl, this.checkEl]) e.replaceChildren();
+        this.gridEl.appendChild(h('p', 'rv5-empty', text));
+    }
+
+    #renderSpecies() {
+        const el = this.speciesEl;
+        el.replaceChildren();
+        const tool = h('div', 'rv5-tool');
+        tool.appendChild(h('span', 'rv5-viewn', `View · ${fmt(this.#api.viewCount())}`));
+        const sel = h('select', 'rv5-run') as HTMLSelectElement;
+        sel.title = 'Run whose detections are reviewed';
+        for (const r of this.#runs) {
+            const o = h('option', '', `${runLabel(r)} · ${fmt(r.recordings)} rec.`) as HTMLOptionElement;
+            o.value = String(r.id);
+            o.selected = r.id === this.#run?.id;
+            sel.appendChild(o);
+        }
+        sel.addEventListener('change', () => {
+            this.#run = this.#runs.find((r) => r.id === Number(sel.value)) || this.#run;
+            if (this.#run) this.#api.badge?.(this.#run.open);
+            void this.#loadSpecies(true);
+        });
+        tool.appendChild(sel);
+        el.appendChild(tool);
+        const list = h('div', 'rv5-splist');
+        this.#species.forEach((s, i) => {
+            const row = h('button', `rv5-sprow${s.class === this.#cls ? ' on' : ''}`) as HTMLButtonElement;
+            row.type = 'button';
+            const sw = h('span', 'rv5-sw'); sw.style.background = COLORS[i % COLORS.length];
+            const mid = h('span', 'rv5-spmid');
+            mid.appendChild(h('b', '', this.#api.name(s.class)));
+            mid.appendChild(h('small', '', `${fmt(s.detections)} in ${fmt(s.recordings)} recording${s.recordings === 1 ? '' : 's'}`));
+            const pr = h('span', 'rv5-pr');
+            const a = h('i'); a.style.width = `${(s.accepted / s.detections) * 100}%`; a.style.background = 'var(--rv-ok)';
+            const r = h('i'); r.style.width = `${(s.rejected / s.detections) * 100}%`; r.style.background = 'var(--rv-no)';
+            pr.append(a, r);
+            mid.appendChild(pr);
+            const open = Math.round((s.open / s.detections) * 100);
+            const cnt = h('span', `rv5-cnt${open === 100 ? ' full' : open === 0 ? ' none' : ''}`, `${open}% open`);
+            row.append(sw, mid, cnt);
+            row.title = s.class;
+            row.addEventListener('click', () => {
+                if (this.#cls === s.class) return;
+                this.#cls = s.class;
+                this.#renderSpecies();
+                void this.#loadSpeciesData();
+            });
+            list.appendChild(row);
+        });
+        if (!this.#species.length) list.appendChild(h('p', 'rv5-empty', 'No detections of this run in the view.'));
+        el.appendChild(list);
+    }
+
+    #bandOf(which: 'accept' | 'byHand'): Band {
+        const b = bands(this.#hi, this.#lo);
+        return which === 'accept' ? b.accept : b.byHand;
+    }
+
+    #renderGrid() {
+        const el = this.gridEl;
+        el.replaceChildren();
+        const sp = this.#species.find((s) => s.class === this.#cls);
+        if (!sp) { el.appendChild(h('p', 'rv5-empty', this.#runs.length ? 'Choose a species.' : '')); return; }
+        const head = h('div', 'rv5-head');
+        head.appendChild(h('b', '', `${this.#api.name(sp.class)} · ${fmt(sp.detections)} suggestions`));
+        const m = this.#mode;
+        if (m.kind !== 'all') {
+            const chip = h('button', 'rv5-chip', m.kind === 'band' ? `${m.label} ✕` : `Sample ${m.which === 'accept' ? `≥ ${this.#hi.toFixed(2)}` : `${this.#lo.toFixed(2)}–${this.#hi.toFixed(2)}`} ✕`);
+            chip.title = 'Show all suggestions of the species again';
+            chip.addEventListener('click', () => { this.#mode = { kind: 'all' }; this.#sel.clear(); void this.#loadTiles(true); });
+            head.appendChild(chip);
+        }
+        head.appendChild(h('span', 'rv5-sort', 'Sort confidence ↓'));
+        el.appendChild(head);
+
+        // histogram + threshold
+        const hist = h('div', 'rv5-histrow');
+        hist.appendChild(h('span', 'rv5-hl', 'Confidence'));
+        const bars = h('div', 'rv5-hist');
+        const max = Math.max(1, ...this.#hist.map((b) => b.reduce((x, y) => x + y, 0)));
+        this.#hist.forEach((b, i) => {
+            const tot = b.reduce((x, y) => x + y, 0);
+            const bar = h('i');
+            bar.style.height = `${tot ? 8 + (tot / max) * 92 : 0}%`;
+            if ((i + 0.5) / BINS >= this.#hi) bar.classList.add('on');
+            bar.title = `${(i / BINS).toFixed(2)}–${((i + 1) / BINS).toFixed(2)}: ${tot} (${b[0]} open, ${b[1]} ✓, ${b[2]} ✕, ${b[3]} ?)`;
+            bars.appendChild(bar);
+        });
+        const th = h('span', 'rv5-th'); th.style.left = `${this.#hi * 100}%`;
+        bars.appendChild(th);
+        const n = this.#hist.reduce((acc, b, i) => acc + ((i + 0.5) / BINS >= this.#hi ? b.reduce((x, y) => x + y, 0) : 0), 0);
+        const val = h('span', 'rv5-hv'); val.innerHTML = `<b>≥ ${this.#hi.toFixed(2)}</b> · ${fmt(n)}`;
+        const drag = (e: PointerEvent) => {
+            const r = bars.getBoundingClientRect();
+            this.#hi = Math.round(Math.min(0.99, Math.max(this.#lo + 0.01, (e.clientX - r.left) / r.width)) * 100) / 100;
+            th.style.left = `${this.#hi * 100}%`;
+            [...bars.querySelectorAll('i')].forEach((b, i) => b.classList.toggle('on', (i + 0.5) / BINS >= this.#hi));
+            const k = this.#hist.reduce((acc, b, i) => acc + ((i + 0.5) / BINS >= this.#hi ? b.reduce((x, y) => x + y, 0) : 0), 0);
+            val.innerHTML = `<b>≥ ${this.#hi.toFixed(2)}</b> · ${fmt(k)}`;
+        };
+        bars.addEventListener('pointerdown', (e) => {
+            bars.setPointerCapture(e.pointerId);
+            drag(e);
+            const move = (ev: PointerEvent) => drag(ev);
+            const up = () => { bars.removeEventListener('pointermove', move); this.#samples = { accept: null, byHand: null }; this.#renderCheck(); };
+            bars.addEventListener('pointermove', move);
+            bars.addEventListener('pointerup', up, { once: true });
+        });
+        bars.title = 'Drag: threshold for “accept” (sample and band decisions follow it)';
+        hist.append(bars, val);
+        el.appendChild(hist);
+
+        // tiles
+        const grid = h('div', 'rv5-tiles');
+        this.#tiles.forEach((t, i) => {
+            const tile = h('div', `rv5-tile ${t.state}${this.#sel.has(t.id) ? ' sel' : ''}${this.#focus === t.id ? ' cur' : ''}`);
+            tile.dataset.i = String(i);
+            const c = h('canvas') as HTMLCanvasElement;
+            c.dataset.id = String(t.id);
+            tile.appendChild(c);
+            if (MARK[t.state] && !this.#sel.has(t.id)) tile.appendChild(h('span', 'stt', MARK[t.state]));
+            tile.appendChild(h('span', 'cf', t.score.toFixed(2)));
+            const where = [t.site, tileTime(t.startMs, t.localOffsetMin, t.t0)].filter(Boolean).join(' · ') || `${t.t0.toFixed(1)} s`;
+            tile.appendChild(h('span', 'tt', where));
+            tile.title = `${t.path?.split(/[\\/]/).pop() || ''} · ${t.t0.toFixed(1)}–${t.t1.toFixed(1)} s · ${t.state}\nDouble-click opens it in Annotate`;
+            tile.addEventListener('click', (e) => this.#click(i, e));
+            tile.addEventListener('dblclick', () => this.#api.open(t, this.#cls!));
+            grid.appendChild(tile);
+        });
+        if (!this.#tiles.length) grid.appendChild(h('p', 'rv5-empty', this.#loading ? 'Loading…' : 'Nothing here.'));
+        grid.addEventListener('scroll', () => {
+            if (!this.#done && grid.scrollTop + grid.clientHeight > grid.scrollHeight - 300) void this.#loadTiles(false);
+        });
+        el.appendChild(grid);
+
+        // action bar
+        const bar = h('div', 'rv5-act');
+        bar.appendChild(h('span', 'rv5-seln', this.#sel.size ? `${this.#sel.size} selected` : 'Nothing selected'));
+        const btn = (label: string, cls: string, d: Decision, key: string) => {
+            const b = h('button', `rv5-btn ${cls}`) as HTMLButtonElement;
+            b.type = 'button';
+            b.innerHTML = `${label} <kbd>${key}</kbd>`;
+            b.disabled = !this.#sel.size;
+            b.addEventListener('click', () => void this.#decideSel(d));
+            return b;
+        };
+        bar.append(btn('✓ Accept', 'ok', 'accepted', 'A'), btn('✕ Reject', 'no', 'rejected', 'X'), btn('? Unsure', 'maybe', 'unsure', 'U'),
+            btn('↺ Open', '', 'open', 'O'));
+        bar.appendChild(h('span', 'rv5-hint', 'Shift-click range · Ctrl-click add · Ctrl A all · double-click opens in editor'));
+        el.appendChild(bar);
+        this.#paintImages();
+    }
+
+    #renderCheck() {
+        const el = this.checkEl;
+        el.replaceChildren();
+        if (!this.#cls || !this.#run) return;
+        const name = this.#api.name(this.#cls);
+        const sec1 = h('div', 'rv5-sec');
+        sec1.appendChild(h('h4', '', '1 · Check a sample'));
+        const rate = (which: 'accept' | 'byHand') => {
+            const s = this.#samples[which];
+            if (!s) return null;
+            const tiles = this.#tiles.length && this.#mode.kind === 'sample' && this.#mode.which === which ? this.#tiles : [];
+            const decided = tiles.filter((t) => s.ids.includes(t.id) && (t.state === 'accepted' || t.state === 'rejected'));
+            return { ok: decided.filter((t) => t.state === 'accepted').length, no: decided.filter((t) => t.state === 'rejected').length, n: s.ids.length };
+        };
+        const b = bands(this.#hi, this.#lo);
+        for (const which of ['accept', 'byHand'] as const) {
+            const label = which === 'accept' ? `≥ ${this.#hi.toFixed(2)}` : `${this.#lo.toFixed(2)}–${this.#hi.toFixed(2)}`;
+            const r = rate(which) ?? this.#lastRates[which];
+            if (r) this.#lastRates[which] = r;
+            const row = h('div', 'rv5-row');
+            const go = h('button', 'rv5-link', `${label} · random ${this.#samples[which]?.ids.length ?? SAMPLE_N[which]}`) as HTMLButtonElement;
+            go.type = 'button';
+            go.title = 'Show a random sample of the suggestions in this band; decide each with A (correct) / X (wrong)';
+            go.addEventListener('click', () => this.#showSample(which));
+            row.appendChild(go);
+            if (r) row.appendChild(h('span', 'rv5-ox', '')).innerHTML = `<span class="ok">${r.ok} ✓</span> <span class="no">${r.no} ✕</span>`;
+            sec1.appendChild(row);
+            const hr = r ? hitRate(r.ok, r.ok + r.no) : null;
+            if (hr) {
+                const v = verdict(hr);
+                const q = h('div', 'rv5-row');
+                q.innerHTML = `<span class="rv5-bigq ${v}">${Math.round(hr.p * 100)}%</span><span class="rv5-muted">estimated correct ${which === 'accept' ? `above ${this.#hi.toFixed(2)}` : `in ${label}`} (± ${Math.round(hr.plusMinus * 100)} %)<br>${
+                    v === 'accept' ? 'looks safe to accept' : v === 'by-hand' ? '→ review by hand' : `check at least 20 (${hr.n} so far)`}</span>`;
+                sec1.appendChild(q);
+            }
+        }
+        const more = h('button', 'rv5-btn wide', 'Check 20 more') as HTMLButtonElement;
+        more.type = 'button';
+        more.disabled = this.#mode.kind !== 'sample';
+        more.title = 'Add 20 more random suggestions to the sample shown';
+        more.addEventListener('click', () => {
+            const m = this.#mode;
+            if (m.kind !== 'sample') return;
+            const s = this.#samples[m.which];
+            if (s) s.ids = [...s.ids, ...Array(20).fill(-1)];
+            void this.#loadTiles(true);
+        });
+        sec1.appendChild(more);
+        el.appendChild(sec1);
+
+        const sec2 = h('div', 'rv5-sec');
+        sec2.appendChild(h('h4', '', '2 · Decide by band'));
+        // first an estimate from the histogram, then the exact number of open ones (scores inside a bin)
+        const counts = (band: Band) => this.#hist.reduce((acc, bin, i) => acc + (inBand((i + 0.5) / BINS, band) ? bin[0] : 0), 0);
+        const exact = (band: Band, set: (n: number) => void) => {
+            if (!this.#run || !this.#cls) return;
+            void this.#api.openIds(this.#run.id, this.#cls, band).then((ids) => set(ids.length)).catch(() => {});
+        };
+        const accRate = this.#lastRates.accept ? hitRate(this.#lastRates.accept.ok, this.#lastRates.accept.ok + this.#lastRates.accept.no) : null;
+        const rowB = (label: string, band: Band, act: HTMLElement) => {
+            const r = h('div', 'rv5-row');
+            r.append(h('span', 'grow', label), act);
+            sec2.appendChild(r);
+        };
+        const acc = h('button', 'rv5-btn primary', `✓ Accept ${fmt(counts(b.accept))}`) as HTMLButtonElement;
+        acc.type = 'button';
+        acc.title = `Accept every open ${name} suggestion ≥ ${this.#hi.toFixed(2)} in the view`;
+        acc.addEventListener('click', () => void this.#acceptBand(b.accept, accRate ? `accepted by sample, ${pct(accRate.p)} (n = ${accRate.n})` : 'accepted by band'));
+        exact(b.accept, (n) => { acc.textContent = `✓ Accept ${fmt(n)}`; acc.disabled = !n; });
+        rowB(`≥ ${this.#hi.toFixed(2)}`, b.accept, acc);
+        const queue = h('button', 'rv5-btn', `→ Review queue ${fmt(counts(b.byHand))}`) as HTMLButtonElement;
+        queue.type = 'button';
+        queue.title = 'Show the open suggestions of this band in the grid, to decide one by one';
+        queue.addEventListener('click', () => {
+            this.#mode = { kind: 'band', band: { ...b.byHand }, label: `${this.#lo.toFixed(2)}–${this.#hi.toFixed(2)}` };
+            this.#sel.clear();
+            void this.#loadTiles(true);
+        });
+        exact(b.byHand, (n) => { queue.textContent = `→ Review queue ${fmt(n)}`; });
+        rowB(`${this.#lo.toFixed(2)} – ${this.#hi.toFixed(2)}`, b.byHand, queue);
+        const lo = h('input', 'rv5-lo') as HTMLInputElement;
+        lo.type = 'number'; lo.min = '0'; lo.max = '0.99'; lo.step = '0.05'; lo.value = this.#lo.toFixed(2);
+        lo.title = 'Lower bound of the “by hand” band';
+        lo.addEventListener('change', () => { this.#lo = Math.min(this.#hi - 0.01, Math.max(0, Number(lo.value) || 0)); this.#renderCheck(); });
+        const leave = h('span', 'rv5-muted', `leave open ${fmt(counts(b.leave))}`);
+        exact(b.leave, (n) => { leave.textContent = `leave open ${fmt(n)}`; });
+        const lw = h('span', 'rv5-lw'); lw.append('< ', lo);
+        const r3 = h('div', 'rv5-row'); r3.append(lw, leave);
+        sec2.appendChild(r3);
+        el.appendChild(sec2);
+        const note = h('div', 'rv5-note');
+        note.innerHTML = `Accepted become labels <b></b>, origin <i>${runLabel(this.#run)}</i>${accRate ? `, note <i>“accepted by sample, ${pct(accRate.p)}”</i>` : ''}. Undo as one step. Rejected stay as <b>absent</b> labels (useful for training).`;
+        note.querySelector('b')!.textContent = name;
+        el.appendChild(note);
+    }
+
+    #lastRates: Record<'accept' | 'byHand', { ok: number; no: number; n: number } | null> = { accept: null, byHand: null };
+
+    // ── interaction ───────────────────────────────────────────────
+
+    #showSample(which: 'accept' | 'byHand') {
+        this.#mode = { kind: 'sample', which };
+        this.#samples[which] = null;
+        this.#lastRates[which] = null;
+        this.#sel.clear();
+        void this.#loadTiles(true).then(() => { this.#renderCheck(); this.gridEl.focus(); });
+    }
+
+    #click(i: number, e: MouseEvent) {
+        const t = this.#tiles[i];
+        if (!t) return;
+        if (e.shiftKey && this.#anchor != null) {
+            const [a, b] = [Math.min(this.#anchor, i), Math.max(this.#anchor, i)];
+            if (!e.ctrlKey && !e.metaKey) this.#sel.clear();
+            for (let k = a; k <= b; k++) this.#sel.add(this.#tiles[k].id);
+        } else if (e.ctrlKey || e.metaKey) {
+            if (this.#sel.has(t.id)) this.#sel.delete(t.id); else this.#sel.add(t.id);
+            this.#anchor = i;
+        } else {
+            this.#sel.clear(); this.#sel.add(t.id); this.#anchor = i;
+        }
+        this.#focus = t.id;
+        this.#renderSelection();
+        this.gridEl.focus();
+    }
+
+    #renderSelection() {
+        for (const tile of this.gridEl.querySelectorAll<HTMLElement>('.rv5-tile')) {
+            const t = this.#tiles[Number(tile.dataset.i)];
+            if (!t) continue;
+            tile.classList.toggle('sel', this.#sel.has(t.id));
+            tile.classList.toggle('cur', this.#focus === t.id);
+        }
+        const n = this.gridEl.querySelector('.rv5-seln');
+        if (n) n.textContent = this.#sel.size ? `${this.#sel.size} selected` : 'Nothing selected';
+        for (const b of this.gridEl.querySelectorAll<HTMLButtonElement>('.rv5-act .rv5-btn')) b.disabled = !this.#sel.size;
+    }
+
+    #key(e: KeyboardEvent) {
+        if ((e.target as HTMLElement)?.closest?.('input, select, textarea')) return;
+        const k = e.key.toLowerCase();
+        const map: Record<string, Decision> = { a: 'accepted', x: 'rejected', u: 'unsure', o: 'open' };
+        if (map[k] && !e.ctrlKey && !e.metaKey && !e.altKey) {
+            e.preventDefault(); e.stopPropagation();
+            void this.#decideSel(map[k]);
+        } else if (k === 'a' && (e.ctrlKey || e.metaKey)) {
+            e.preventDefault();
+            for (const t of this.#tiles) this.#sel.add(t.id);
+            this.#renderSelection();
+        } else if (k === 'escape') {
+            this.#sel.clear(); this.#renderSelection();
+        } else if (k === 'arrowright' || k === 'arrowleft') {
+            e.preventDefault();
+            const i = Math.max(0, this.#tiles.findIndex((t) => t.id === this.#focus));
+            const j = Math.min(this.#tiles.length - 1, Math.max(0, i + (k === 'arrowright' ? 1 : -1)));
+            const t = this.#tiles[j];
+            if (!t) return;
+            this.#focus = t.id;
+            if (!e.shiftKey) this.#sel.clear();
+            this.#sel.add(t.id);
+            this.#renderSelection();
+            this.gridEl.querySelector(`.rv5-tile[data-i="${j}"]`)?.scrollIntoView({ block: 'nearest' });
+        } else if (k === 'enter') {
+            const t = this.#tiles.find((x) => x.id === this.#focus);
+            if (t) this.#api.open(t, this.#cls!);
+        }
+    }
+
+    #dets(tiles: Tile[]): ReviewDet[] {
+        const runUid = this.#run!.uid;
+        return tiles.map((t) => ({ id: t.id, t0: t.t0, t1: t.t1, f0: t.f0, f1: t.f1, score: t.score, cls: this.#cls!, runUid }));
+    }
+
+    async #decideSel(d: Decision) {
+        const tiles = this.#tiles.filter((t) => this.#sel.has(t.id));
+        if (!tiles.length || !this.#run) return;
+        const m = this.#mode;
+        const note = m.kind === 'sample' ? 'checked in sample' : 'checked in Review';
+        await this.#api.decide(this.#dets(tiles), d, note);
+        for (const t of tiles) t.state = d;
+        // next tile after the last decided one, as in the editor's review strip
+        const last = Math.max(...tiles.map((t) => this.#tiles.indexOf(t)));
+        const next = this.#tiles[last + 1];
+        this.#sel.clear();
+        if (next) { this.#sel.add(next.id); this.#focus = next.id; this.#anchor = last + 1; }
+        await this.#afterDecision();
+    }
+
+    async #acceptBand(band: Band, note: string) {
+        if (!this.#run || !this.#cls) return;
+        const ids = await this.#api.openIds(this.#run.id, this.#cls, band);
+        if (!ids.length) return;
+        // detections in pages (the band may hold thousands)
+        const tiles: Tile[] = [];
+        for (let off = 0; ; off += 1000) {
+            const page = await this.#api.tiles(this.#run.id, this.#cls, band, off, 1000);
+            tiles.push(...page.filter((t) => t.state === 'open'));
+            if (page.length < 1000) break;
+        }
+        await this.#api.decide(this.#dets(tiles), 'accepted', note);
+        await this.#afterDecision();
+    }
+
+    /** Refresh counts, histogram and tiles after a decision or an undo. */
+    async #afterDecision() {
+        if (!this.#run || !this.#cls) return;
+        const [species, hist, runs] = await Promise.all([
+            this.#api.species(this.#run.id, 0).catch(() => this.#species),
+            this.#api.histogram(this.#run.id, this.#cls, BINS).catch(() => this.#hist),
+            this.#api.runs().catch(() => this.#runs),
+        ]);
+        this.#species = species; this.#hist = hist; this.#runs = runs;
+        this.#run = runs.find((r) => r.id === this.#run!.id) || this.#run;
+        this.#api.badge?.(this.#run!.open);
+        this.#renderSpecies();
+        if (this.#mode.kind === 'sample') {
+            await this.#loadTiles(true);   // same seed and size: the sample with its new states
+        } else {
+            const focus = this.#focus, sel = new Set(this.#sel);
+            const n = Math.max(PAGE, this.#tiles.length);
+            this.#tiles = []; this.#done = false;
+            const got = await this.#api.tiles(this.#run!.id, this.#cls, this.#band(), 0, n).catch(() => []);
+            this.#tiles = got; this.#done = got.length < n;
+            this.#sel = new Set([...sel].filter((id) => got.some((t) => t.id === id)));
+            this.#focus = focus;
+            this.#renderGrid();
+            void this.#loadImages();
+        }
+        this.#renderCheck();
+    }
+
+    /** After an undo elsewhere (toast). */
+    async reload() { await this.#afterDecision(); }
+}

@@ -19,6 +19,7 @@ pub mod runs;
 pub mod scan;
 pub mod stats;
 pub mod suggest;
+pub mod suggest_review;
 pub mod sun;
 pub mod thumb;
 

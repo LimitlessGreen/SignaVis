@@ -207,6 +207,24 @@ export class NativeProjectStore implements IProjectStore {
         });
     }
 
+    /**
+     * Own labels and newest run of these recordings as the catalog holds them now (labels written
+     * elsewhere, e.g. the Review space). Updates what the store knows, so the next save sends nothing new.
+     */
+    async reloadFromCatalog(recs: ProjectRecording[]) {
+        if (!(await this.#hasCatalog()) || !recs.length) return recs.map(() => null);
+        const refs = recs.map((r) => recRef(r, this.rootPath));
+        const [rows, runs] = await Promise.all([
+            this.#call<LabelRow[][]>('catalog_labels_get', { projectRoot: this.rootPath, setUid: CATALOG_LABEL_SET, recs: refs }),
+            this.runsFor(recs),
+        ]);
+        return recs.map((r, i) => {
+            const own = (rows[i] || []).map(fromRow);
+            if (own.length) this.#known.set(r.id, ownKey(own)); else this.#known.delete(r.id);
+            return { own, run: runs[i] };
+        });
+    }
+
     /** BirdNET sets still kept in the project file (see migrateBirdnetSets). */
     async legacyBirdnetSets(project: WorkspaceProject) {
         return (await this.#hasCatalog()) ? legacyBirdnetSets(project) : [];

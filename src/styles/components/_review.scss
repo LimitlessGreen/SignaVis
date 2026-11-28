@@ -1,0 +1,77 @@
+// Space "Review" (Annotate v2 mockup B5): species | tile grid | check & accept.
+// Classes and sizes follow the mockup (plans/workspace-spaces/annotate-v2/annotate.html, .sprow / .stile / .hist5 / .bigq).
+.rv5 { --rv-ok: #3fb26f; --rv-no: #e0566b; --rv-maybe: #e7a33a;
+  display: flex; flex-direction: column; height: 100%; min-height: 0; font-size: 12.5px; color: var(--color-text-primary); }
+.rv5-empty { padding: 16px; color: var(--color-text-secondary); }
+.rv5-muted { color: var(--color-text-secondary); font-size: 11px; line-height: 1.35; }
+
+// species
+.rv5-tool { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--color-border); font-size: 11px;
+  color: var(--color-text-secondary); flex-wrap: wrap; }
+.rv5-viewn { padding: 2px 8px; border-radius: 4px; background: var(--color-surface-2, rgba(127,127,127,.12)); color: var(--color-text-primary); }
+.rv5-run { flex: 1; min-width: 0; font-size: 11px; }
+.rv5-splist { flex: 1 1 0; overflow: auto; }
+.rv5-sprow { display: grid; grid-template-columns: 10px 1fr auto; gap: 8px; align-items: center; width: 100%; padding: 6px 10px;
+  border: 0; border-bottom: 1px solid var(--color-border); background: none; color: inherit; text-align: left; cursor: pointer; font-size: 12px;
+  &:hover { background: rgba(127,127,127,.08); }
+  &.on { background: var(--color-accent-faint, rgba(56,189,248,.12)); box-shadow: inset 2px 0 0 var(--color-accent); }
+  small { display: block; color: var(--color-text-secondary); font-size: 10.5px; } }
+.rv5-sw { width: 10px; height: 10px; border-radius: 3px; }
+.rv5-spmid { min-width: 0; b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } }
+.rv5-pr { display: flex; height: 4px; width: 70px; border-radius: 2px; overflow: hidden; background: rgba(127,127,127,.15); margin-top: 3px;
+  i { display: block; height: 100%; } }
+.rv5-cnt { font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 8px; background: rgba(245,158,11,.18); color: var(--rv-maybe); white-space: nowrap;
+  &.full { background: rgba(127,127,127,.15); color: var(--color-text-secondary); }
+  &.none { background: rgba(63,178,111,.15); color: var(--rv-ok); } }
+
+// grid
+.rv5-grid:focus { outline: none; }
+.rv5-head { display: flex; align-items: center; gap: 10px; padding: 6px 10px; border-bottom: 1px solid var(--color-border); }
+.rv5-sort { margin-left: auto; color: var(--color-text-secondary); font-size: 11px; }
+.rv5-chip { border: 1px solid var(--color-accent); color: var(--color-accent); background: none; border-radius: 10px; padding: 1px 8px; font-size: 11px; cursor: pointer; }
+.rv5-histrow { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-bottom: 1px solid var(--color-border); font-size: 11.5px; }
+.rv5-hl { white-space: nowrap; color: var(--color-text-secondary); }
+.rv5-hist { display: flex; align-items: flex-end; gap: 1px; height: 34px; flex: 1; position: relative; cursor: ew-resize; touch-action: none;
+  i { flex: 1; background: #3a4258; border-radius: 1px 1px 0 0; } i.on { background: var(--color-accent); } }
+.rv5-th { position: absolute; top: -4px; bottom: 0; width: 2px; margin-left: -1px; background: var(--color-accent); }
+.rv5-hv { white-space: nowrap; b { color: var(--color-accent); font-family: var(--font-mono, monospace); } }
+.rv5-tiles { flex: 1 1 0; overflow: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px; padding: 8px 10px;
+  align-content: start; }
+.rv5-tile { position: relative; border-radius: 4px; overflow: hidden; border: 2px solid transparent; background: #1d1033; cursor: pointer; user-select: none;
+  canvas { display: block; width: 100%; height: 62px; }
+  .tt { position: absolute; left: 3px; bottom: 2px; font: 700 9px var(--font-mono, monospace); color: #fff; background: rgba(0,0,0,.6); padding: 0 3px; border-radius: 2px;
+    max-width: calc(100% - 8px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cf { position: absolute; right: 3px; top: 2px; font: 700 9.5px var(--font-mono, monospace); color: #111; padding: 0 3px; border-radius: 2px; background: #f59e0b; }
+  .stt { position: absolute; left: 3px; top: 2px; width: 15px; height: 15px; border-radius: 3px; font-size: 10px; font-weight: 900; display: grid; place-items: center; }
+  &.accepted { border-color: rgba(74,222,128,.7); .stt { background: var(--rv-ok); color: #062; } }
+  &.rejected { border-color: rgba(248,113,113,.5); opacity: .5; .stt { background: var(--rv-no); color: #300; } }
+  &.unsure { border-color: rgba(245,158,11,.6); border-style: dashed; .stt { background: var(--rv-maybe); color: #311; } }
+  &.cur { border-color: #fff; box-shadow: 0 0 0 1px #fff; }
+  &.sel { border-color: var(--color-accent); opacity: 1;
+    &::after { content: "✓"; position: absolute; top: 2px; left: 3px; width: 15px; height: 15px; border-radius: 3px; background: var(--color-accent);
+      color: #062033; font-size: 10px; font-weight: 900; display: grid; place-items: center; } } }
+.rv5-act { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-top: 1px solid var(--color-border); flex-wrap: wrap; }
+.rv5-seln { color: var(--color-accent); font-weight: 700; }
+.rv5-hint { margin-left: auto; color: var(--color-text-secondary); font-size: 11px; }
+.rv5-btn { border: 1px solid var(--color-border); background: transparent; color: inherit; border-radius: 5px; padding: 3px 10px; font-size: 11.5px;
+  font-weight: 600; cursor: pointer; white-space: nowrap;
+  &:disabled { opacity: .45; cursor: default; }
+  kbd { font-size: 10px; opacity: .8; margin-left: 2px; }
+  &.ok { color: var(--rv-ok); border-color: rgba(63,178,111,.5); background: rgba(63,178,111,.1); }
+  &.no { color: var(--rv-no); border-color: rgba(224,86,107,.5); background: rgba(224,86,107,.08); }
+  &.maybe { color: var(--rv-maybe); border-color: rgba(231,163,58,.5); }
+  &.primary { background: var(--color-accent); border-color: var(--color-accent); color: #062033; }
+  &.wide { width: 100%; padding: 6px; margin-top: 6px; } }
+
+// check & accept
+.rv5-check { overflow: auto; }
+.rv5-sec { padding: 10px 12px; border-bottom: 1px solid var(--color-border);
+  h4 { margin: 0 0 8px; font-size: 10.5px; letter-spacing: .08em; text-transform: uppercase; color: var(--color-text-secondary); } }
+.rv5-row { display: flex; align-items: center; gap: 8px; margin: 6px 0; .grow { flex: 1; } }
+.rv5-link { flex: 1; text-align: left; background: none; border: 0; color: inherit; padding: 0; cursor: pointer; font-size: 12px;
+  &:hover { color: var(--color-accent); text-decoration: underline; } }
+.rv5-ox { font-family: var(--font-mono, monospace); .ok { color: var(--rv-ok); } .no { color: var(--rv-no); } }
+.rv5-bigq { font: 700 26px var(--font-mono, monospace); color: var(--rv-ok); &.by-hand { color: var(--rv-maybe); } &.more { color: var(--color-text-secondary); } }
+.rv5-lw { flex: 1; display: flex; align-items: center; gap: 4px; }
+.rv5-lo { width: 60px; }
+.rv5-note { padding: 10px 12px; color: var(--color-text-secondary); font-size: 11px; line-height: 1.45; b { color: var(--color-text-primary); } }
