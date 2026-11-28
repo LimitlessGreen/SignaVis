@@ -607,3 +607,31 @@ pub async fn catalog_labels_get(
     let cat = state.get(&project_root)?;
     blocking(move || aw_catalog::labels::get_labels(&*cat.lock().map_err(err)?, &set_uid, &recs, &machine_name()).map_err(err)).await
 }
+
+/// Store one recording's results of a run from the editor (see aw_catalog::detections).
+#[tauri::command]
+pub async fn catalog_run_store(
+    state: tauri::State<'_, CatalogState>, project_root: String, spec: aw_catalog::runs::RunSpec,
+    rec: aw_catalog::labels::RecRef, dets: Vec<aw_catalog::detections::DetIn>,
+) -> Result<Option<(String, Vec<i64>)>, String> {
+    let cat = state.get(&project_root)?;
+    blocking(move || aw_catalog::detections::store_run(&mut *cat.lock().map_err(err)?, &spec, &rec, &dets, &machine_name()).map_err(err)).await
+}
+
+/// Newest run with detections per recording reference.
+#[tauri::command]
+pub async fn catalog_recording_runs(
+    state: tauri::State<'_, CatalogState>, project_root: String, recs: Vec<aw_catalog::labels::RecRef>,
+) -> Result<Vec<Option<aw_catalog::detections::RecRun>>, String> {
+    let cat = state.get(&project_root)?;
+    blocking(move || aw_catalog::detections::recording_runs(&*cat.lock().map_err(err)?, &recs, &machine_name()).map_err(err)).await
+}
+
+/// Review states of detections ([id, state|null]).
+#[tauri::command]
+pub async fn catalog_detection_reviews(
+    state: tauri::State<'_, CatalogState>, project_root: String, changes: Vec<(i64, Option<String>)>,
+) -> Result<usize, String> {
+    let cat = state.get(&project_root)?;
+    blocking(move || aw_catalog::detections::set_reviews(&mut *cat.lock().map_err(err)?, &changes).map_err(err)).await
+}

@@ -34,7 +34,7 @@ import { isLite, installExternalLinkHandler } from '../../infrastructure/tauri/r
 import { pickAudioFile, readAudioPath } from '../../infrastructure/tauri/nativeFiles.ts';
 import { saveFile } from '../../infrastructure/saveFile.ts';
 import { ProjectAutosaver, acquireTabLock } from '../../app/project-autosave.ts';
-import { serializeProject, deserializeProject, filesNotInProject, folderFileEntry, projectRelativePath, xcRecordingPath, xcMetaPath } from '../../domain/project/workspaceProject.ts';
+import { serializeProject, toProjectRecording, deserializeProject, filesNotInProject, folderFileEntry, projectRelativePath, xcRecordingPath, xcMetaPath } from '../../domain/project/workspaceProject.ts';
 import { ProjectLocationPanel } from '../../ui/panels/project-location.ts';
 import { validateAnnotaPayload } from '../../infrastructure/xeno-canto/annotaPayload.ts';
 import { adoptionPlan, withoutKnownBoxes, boxSetsBoundsOf } from '../../app/adopt-detection.ts';
@@ -1495,7 +1495,51 @@ async function openProject() {
     return false;
   }
   applyWorkspaceProject(project);
+  void countLegacyBirdnet(project);
   return true;
+}
+
+// ── BirdNET results in the catalog (Lite 2.0 phase 4): project-file sets move on request ──
+let _legacyBirdnet = 0;
+async function countLegacyBirdnet(project) {
+  try { _legacyBirdnet = (await projectStore?.legacyBirdnetSets?.(project) || []).reduce((n, s) => n + s.labels, 0); }
+  catch { _legacyBirdnet = 0; }
+}
+
+async function migrateBirdnetSets() {
+  if (!projectStore?.migrateBirdnetSets) return;
+  const project = buildWorkspaceProject();
+  const sets = await projectStore.legacyBirdnetSets(project);
+  const n = sets.reduce((k, s) => k + s.labels, 0);
+  if (!n) return;
+  if (!await appConfirm(`Move ${n} BirdNET detection${n === 1 ? '' : 's'} from ${sets.length === 1 ? `the set “${sets[0].name}”` : `${sets.length} sets`} into the catalog? `
+    + 'Each set becomes a run; reviews and accepted labels come along. A copy of the project file is kept (project.signavis.json.bak-<date>). The app reloads afterwards.',
+    { title: 'Move BirdNET results to the catalog', okLabel: 'Move' })) return;
+  await projectAutosaver?.flush();
+  projectAutosaver?.setReadOnly(true);   // the old state must not be saved over the moved one
+  try {
+    await projectStore.migrateBirdnetSets(buildWorkspaceProject());
+  } catch (e) {
+    projectAutosaver?.setReadOnly(false);
+    await appAlert(`Moving the BirdNET results failed: ${e?.message || e}`, { title: 'Move BirdNET results' });
+    return;
+  }
+  await spaces?.flush?.();
+  window.location.reload();
+}
+
+/** Editor BirdNET results of a catalog project become a run; null when they stay a project set. */
+async function storeBirdnetRun(recordingId, labels, meta) {
+  if (!meta || !recordingId || !(await projectStore?.catalogActive?.())) return null;
+  const entry = recordingManager.getById(recordingId);
+  if (!entry) return null;
+  try {
+    return await projectStore.storeRun({ kind: 'inference', model: meta.model, paramsJson: meta.paramsJson },
+      toProjectRecording(entry), labels);
+  } catch (e) {
+    console.warn('[birdnet] run not stored in the catalog', e);
+    return null;
+  }
 }
 
 // ── Project folder recommendation: once per session while the project lives in the browser.
@@ -3224,7 +3268,25 @@ const birdnetPanel = new BirdNETPanel({
     };
   },
   getRecordingId: () => recordingManager?.activeId || null,
-  onResults: (labels, startedFor) => {
+  onResults: async (labels, startedFor, meta) => {
+    const _runFor = startedFor ?? recordingManager?.activeId ?? null;
+    const run = await storeBirdnetRun(_runFor, labels, meta);
+    if (run) {
+      // the editor shows the newest run of a recording (as after a reload): it replaces the run shown so far
+      if (!state.labelSets.has(run.set.id)) state.labelSets.set(run.set.id, run.set);
+      const fresh = (list) => [...list.filter((l) => !String(l.setId || '').startsWith('run:')), ...run.labels];
+      if (_runFor !== recordingManager?.activeId) {
+        const entry = recordingManager.getById(_runFor);
+        if (entry) recordingManager.update(_runFor, { annotations: fresh(entry.annotations || []) });
+        recordingExplorer.render?.();
+        mobileApp.refresh();
+        return;
+      }
+      labelStore.replaceAll(fresh(state.labels));
+      syncToPlayer();
+      if (readFlag(BIRDNET_SHOW_LABELS_KEY, true)) sidebar.setActive('labels');
+      return;
+    }
     // Find or lazily create the shared BirdNET set
     let birdnetSetId = [...state.labelSets.entries()].find(([, s]) => s.origin === 'BirdNET')?.[0];
     if (!birdnetSetId) {
@@ -5922,13 +5984,10 @@ async function installTopMenus(shell) {
     'export-labels': (at) => showExportMenu(at.x, at.y),
     upload: () => sidebar.setActive('upload'),
     'new-session': () => document.getElementById('newSessionBtn')?.click(),
+    'migrate-birdnet': () => void migrateBirdnetSets(),
   };
   projectBtn.addEventListener('click', () => {
-    const recordBtn = document.getElementById('recordBtn');
-    show(below(projectBtn), projectMenu({
-      kind: projectKind, hasCatalog: !!catalogView, canRecord: !!recordBtn && !recordBtn.hidden,
-      xcToFolder: xcToFolder(), recentCount: loadRecent(_lsLite).length,
-    }), (id, at) => projectActions[id]?.(at));
+    show(below(projectBtn), projectMenu(projectContext()), (id, at) => projectActions[id]?.(at));
   });
 
   const settingsActions = {
@@ -5955,7 +6014,7 @@ async function installTopMenus(shell) {
   const projectContext = () => {
     const recordBtn = document.getElementById('recordBtn');
     return { kind: projectKind, hasCatalog: !!catalogView, canRecord: !!recordBtn && !recordBtn.hidden,
-      xcToFolder: xcToFolder(), recentCount: loadRecent(_lsLite).length };
+      xcToFolder: xcToFolder(), recentCount: loadRecent(_lsLite).length, legacyBirdnet: _legacyBirdnet };
   };
   settingsBtn.addEventListener('click', () => {
     show(below(settingsBtn), settingsMenu(settingsContext()), (id, at) => settingsActions[id]?.(at));

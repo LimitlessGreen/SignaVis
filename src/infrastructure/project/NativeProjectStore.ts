@@ -14,8 +14,11 @@ import { parseProject, stringifyProject, PROJECT_FILE_NAME } from '../../domain/
 import { ProjectConflictError } from './DirectoryProjectStore.ts';
 import {
     CATALOG_LABEL_SET, CATALOG_LABEL_SET_NAME, changedItems, fromRow, isOwnLabel, mergeOwn, ownKey, recRef, stripOwn,
-    type LabelRow,
+    mergeRuns, runReviews, reviewChanges, stripRuns, toDet, detLabel, runSet, legacyBirdnetSets, legacyRunSpec,
+    detLabelId,
+    type LabelRow, type RecRun,
 } from '../../domain/project/catalogLabels.ts';
+import type { ProjectRecording } from '../../domain/project/workspaceProject.ts';
 
 type Invoke = <T>(cmd: string, args?: unknown, options?: { headers: Record<string, string> }) => Promise<T>;
 
@@ -50,6 +53,8 @@ export class NativeProjectStore implements IProjectStore {
     /** Recordings the catalog could not take (labels stay in the file). */
     #notInCatalog = new Set<string>();
     #backedUp = false;
+    /** Detection id → review state the catalog holds. */
+    #reviews = new Map<number, string | null>();
 
     constructor(rootPath: string, { label, guardConflicts = false, invoke, catalogLabels = false }:
         { label?: string; guardConflicts?: boolean; invoke?: Invoke; catalogLabels?: boolean } = {}) {
@@ -97,7 +102,12 @@ export class NativeProjectStore implements IProjectStore {
         });
         this.#known.clear();
         project.recordings.forEach((r, i) => { if (rows[i]?.length) this.#known.set(r.id, ownKey(rows[i].map(fromRow))); });
-        const { project: merged, fromFile } = mergeOwn(project, rows);
+        const { project: withOwn, fromFile } = mergeOwn(project, rows);
+        const runs = await this.#call<(RecRun | null)[]>('catalog_recording_runs', {
+            projectRoot: this.rootPath, recs: project.recordings.map((r) => recRef(r, this.rootPath)),
+        });
+        const merged = mergeRuns(withOwn, runs);
+        this.#reviews = runReviews(merged);
         // own labels still in the file (first open with a catalog, older app version): move them now
         if (fromFile.length) await this.saveProject(merged);
         return merged;
@@ -124,10 +134,83 @@ export class NativeProjectStore implements IProjectStore {
                     else this.#notInCatalog.add(it.recordingId);
                 });
             }
-            file = stripOwn(project, (id) => !this.#notInCatalog.has(id) && this.#known.has(id));
+            const now = runReviews(project);
+            const changes = reviewChanges(now, this.#reviews);
+            if (changes.length) {
+                await this.#call<number>('catalog_detection_reviews', { projectRoot: this.rootPath, changes });
+                for (const [id, r] of changes) this.#reviews.set(id, r);
+            }
+            file = stripRuns(stripOwn(project, (id) => !this.#notInCatalog.has(id) && this.#known.has(id)));
         }
         await this.#write(PROJECT_FILE_NAME, stringifyProject(file));
         this.#knownModified = await this.projectModifiedAt();
+    }
+
+    /** Own labels and runs are kept in the project catalog (Lite with a catalog). */
+    async catalogActive() { return this.#hasCatalog(); }
+
+    /**
+     * Store BirdNET results of one recording as a run. Returns the run's set and the labels
+     * (ids = detection ids) to show instead of `labels`; null when the catalog cannot take them.
+     */
+    async storeRun(spec: { kind: string; model: string; modelVersion?: string | null; paramsJson: string },
+        rec: ProjectRecording, labels: any[]) {
+        if (!(await this.#hasCatalog())) return null;
+        const dets = labels.map(toDet);
+        const res = await this.#call<[string, number[]] | null>('catalog_run_store', {
+            projectRoot: this.rootPath, spec: { modelVersion: null, ...spec }, rec: recRef(rec, this.rootPath), dets,
+        });
+        if (!res) return null;
+        const [runUid, ids] = res;
+        const run: RecRun = { runUid, kind: spec.kind, model: spec.model, paramsJson: spec.paramsJson, createdAt: Date.now(),
+            dets: dets.map((d, i) => ({ id: ids[i], ...d, review: d.review ?? null })) };
+        for (const d of run.dets) this.#reviews.set(d.id, d.review);
+        // the app's own fields (common name, channel, author) stay on the labels
+        const shown = run.dets.map((d, i) => ({ ...labels[i], ...detLabel(d, run, rec.id), label: labels[i].label ?? d.class }));
+        return { set: runSet(run), labels: shown };
+    }
+
+    /** BirdNET sets still kept in the project file (see migrateBirdnetSets). */
+    async legacyBirdnetSets(project: WorkspaceProject) {
+        return (await this.#hasCatalog()) ? legacyBirdnetSets(project) : [];
+    }
+
+    /**
+     * Move the project file's BirdNET sets into the catalog, one run per set; review states and
+     * adopted labels' links come along. Saves the project; returns how many detections moved.
+     */
+    async migrateBirdnetSets(project: WorkspaceProject) {
+        const sets = await this.legacyBirdnetSets(project);
+        if (!sets.length) return { runs: 0, detections: 0 };
+        await this.#backup();
+        const ids = new Set(sets.map((s) => s.id));
+        const relink = new Map<string, string>();   // old label id → det:<id>
+        let detections = 0;
+        for (const set of sets) {
+            const spec = legacyRunSpec(set, project.recordings.flatMap((r) => r.annotations || []).filter((a: any) => a?.setId === set.id));
+            for (const rec of project.recordings) {
+                const labels = (rec.annotations || []).filter((a: any) => a?.setId === set.id);
+                if (!labels.length) continue;
+                const res = await this.#call<[string, number[]] | null>('catalog_run_store', {
+                    projectRoot: this.rootPath, spec, rec: recRef(rec, this.rootPath), dets: labels.map(toDet),
+                });
+                if (!res) continue;   // not in the catalog: stays in the file
+                labels.forEach((l: any, i) => relink.set(String(l.id), detLabelId(res[1][i])));
+                detections += labels.length;
+            }
+        }
+        const moved = new Set(relink.keys());
+        const recordings = project.recordings.map((r) => ({
+            ...r,
+            annotations: (r.annotations || [])
+                .filter((a: any) => !(ids.has(a?.setId) && moved.has(String(a.id))))
+                .map((a: any) => (a?.adoptedFrom?.id && relink.has(String(a.adoptedFrom.id))
+                    ? { ...a, adoptedFrom: { ...a.adoptedFrom, id: relink.get(String(a.adoptedFrom.id)) } } : a)),
+        }));
+        const left = new Set(recordings.flatMap((r) => r.annotations.map((a: any) => a?.setId)));
+        const out = { ...project, recordings, sets: project.sets.filter((s: any) => !ids.has(s.id) || left.has(s.id)) };
+        await this.saveProject(out);
+        return { runs: sets.length, detections };
     }
 
     #catalogSeen = false;

@@ -30,6 +30,8 @@ export interface ProjectMenuContext {
     xcToFolder: boolean;
     /** Entries in "Open recent". */
     recentCount: number;
+    /** BirdNET results still kept in the project file (detections), offered to move into the catalog. */
+    legacyBirdnet?: number;
 }
 
 export function projectMenu(c: ProjectMenuContext): MenuEntry[] {
@@ -54,6 +56,7 @@ export function projectMenu(c: ProjectMenuContext): MenuEntry[] {
         { id: 'import-labels', label: 'Import labels…', hint: 'Annota JSON' },
         { id: 'export-labels', label: 'Export labels', more: true },
         { id: 'upload', label: 'Upload to Xeno-canto…', hint: 'U' },
+        ...(c.legacyBirdnet ? [{ id: 'migrate-birdnet', label: 'Move BirdNET results to the catalog…', hint: `${c.legacyBirdnet} detections` }] : []),
         { separator: true },
         { id: 'new-session', label: 'New session…', hint: 'removes recordings + labels', danger: true },
     ];

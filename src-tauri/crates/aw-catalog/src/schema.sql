@@ -154,7 +154,8 @@ CREATE TABLE IF NOT EXISTS detection (
     run_id INTEGER NOT NULL REFERENCES run(id) ON DELETE CASCADE,
     recording_id INTEGER NOT NULL REFERENCES recording(id) ON DELETE CASCADE,
     t0 REAL NOT NULL, t1 REAL NOT NULL, f0 REAL, f1 REAL,
-    class TEXT NOT NULL, score REAL NOT NULL
+    class TEXT NOT NULL, score REAL NOT NULL,
+    review TEXT                        -- NULL (open) / rejected / unsure; accepted = a label points here
 );
 CREATE INDEX IF NOT EXISTS detection_run_class_score ON detection(run_id, class, score);
 CREATE INDEX IF NOT EXISTS detection_recording ON detection(recording_id);

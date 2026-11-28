@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 
 import { NativeProjectStore } from '../src/infrastructure/project/NativeProjectStore.ts';
 import { serializeProject } from '../src/domain/project/workspaceProject.ts';
-import { toRow, fromRow, recRef, changedItems, mergeOwn } from '../src/domain/project/catalogLabels.ts';
+import { toRow, fromRow, recRef, changedItems, mergeOwn, runName, toDet, detIdOf } from '../src/domain/project/catalogLabels.ts';
 
 const own = (id, start, extra = {}) => ({ id, start, end: start + 1, label: 'Tawny Owl', scientificName: 'Strix aluco',
     origin: 'manual', setId: 'own', layer: 'default', fullBand: true, ...extra });
@@ -21,6 +21,9 @@ function fakeShell({ catalog = true, refuse = [] } = {}) {
     let clock = 1;
     const files = new Map();
     const labels = new Map();   // absPath → rows
+    const runs = new Map();     // absPath → newest run
+    const reviews = [], stored = [];
+    let detId = 100;
     const calls = [];
     const invoke = async (cmd, args, options) => {
         calls.push(cmd);
@@ -30,6 +33,20 @@ function fakeShell({ catalog = true, refuse = [] } = {}) {
             case 'project_write': files.set(decodeURIComponent(options.headers['x-path']), { data: args.slice(), m: ++clock }); return null;
             case 'catalog_exists': return catalog;
             case 'catalog_labels_get': return args.recs.map((r) => labels.get(r.absPath) || []);
+            case 'catalog_recording_runs': return args.recs.map((r) => runs.get(r.absPath) || null);
+            case 'catalog_detection_reviews':
+                for (const [id, r] of args.changes) for (const run of runs.values()) for (const d of run.dets) if (d.id === id) d.review = r;
+                reviews.push(...args.changes);
+                return args.changes.length;
+            case 'catalog_run_store': {
+                const old = runs.get(args.rec.absPath);
+                const runUid = `u-${args.spec.paramsJson}`;
+                const ids = args.dets.map(() => ++detId);
+                runs.set(args.rec.absPath, { runUid, kind: args.spec.kind, model: args.spec.model, paramsJson: args.spec.paramsJson,
+                    createdAt: 1, dets: args.dets.map((d, i) => ({ id: ids[i], ...d, review: d.review ?? null })) });
+                stored.push({ spec: args.spec, old: !!old });
+                return [runUid, ids];
+            }
             case 'catalog_labels_put': return args.items.map((it) => {
                 if (refuse.includes(it.rec.absPath)) return false;
                 labels.set(it.rec.absPath, it.labels);
@@ -39,7 +56,7 @@ function fakeShell({ catalog = true, refuse = [] } = {}) {
         }
     };
     const json = (name = 'project.signavis.json') => JSON.parse(new TextDecoder().decode(files.get(name).data));
-    return { invoke, files, labels, calls, json };
+    return { invoke, files, labels, runs, reviews, stored, calls, json };
 }
 
 test('row mapping keeps the whole label and fills the filter columns', () => {
@@ -121,4 +138,72 @@ test('store: projects without a catalog stay as they are', async () => {
     await store.saveProject(project([['r1', 'a.wav', [own('a', 0)]]]));
     assert.deepEqual(shell.json().recordings[0].annotations.map((a) => a.id), ['a']);
     assert.ok(!shell.calls.includes('catalog_labels_put'));
+});
+
+test('runs: newest run shows as a BirdNET set, reviews go to the catalog, nothing of it in the file', async () => {
+    const shell = fakeShell();
+    shell.runs.set('/p/a.wav', { runUid: 'r1', kind: 'inference', model: 'BirdNET V3.0', paramsJson: '{"minConfidence":0.25}', createdAt: 1,
+        dets: [{ id: 7, t0: 0, t1: 3, f0: null, f1: null, class: 'Strix aluco', score: 0.9, review: null },
+               { id: 8, t0: 3, t1: 6, f0: null, f1: null, class: 'Turdus merula', score: 0.4, review: 'unsure' }] });
+    const plain = new NativeProjectStore('/p', { invoke: shell.invoke });
+    await plain.saveProject(project([['r1', 'a.wav', []]]));
+    const store = new NativeProjectStore('/p', { invoke: shell.invoke, catalogLabels: true });
+    const p = await store.loadProject();
+    const anns = p.recordings[0].annotations;
+    assert.deepEqual(anns.map((a) => [a.id, a.origin, a.setId, a.review ?? null]),
+        [['det:7', 'BirdNET', 'run:r1', null], ['det:8', 'BirdNET', 'run:r1', 'unsure']]);
+    assert.equal(p.sets.find((s) => s.id === 'run:r1').name, 'BirdNET V3.0 · ≥ 0.25');
+
+    anns[0].review = 'rejected'; delete anns[1].review;
+    // adopting a detection: the own copy names it
+    anns.push(own('o', 0, { adoptedFrom: { id: 'det:7', setId: 'run:r1', origin: 'BirdNET' } }));
+    await store.saveProject(p);
+    assert.deepEqual(shell.reviews, [[7, 'rejected'], [8, null]]);
+    assert.equal(shell.labels.get('/p/a.wav')[0].detectionId, 7);
+    const j = shell.json();
+    assert.deepEqual(j.recordings[0].annotations, []);
+    assert.ok(!j.sets.some((s) => s.id.startsWith('run:')));
+    shell.reviews.length = 0;
+    await store.saveProject(p);
+    assert.deepEqual(shell.reviews, [], 'unchanged reviews are not sent again');
+});
+
+test('runs: editor results are stored as a run, project BirdNET sets move on request', async () => {
+    const shell = fakeShell();
+    const bn = (id, start, review) => ({ id, start, end: start + 3, label: 'Waldkauz', scientificName: 'Strix aluco', confidence: 0.8,
+        origin: 'BirdNET', setId: 'set_bn', aiSuggested: { model: 'BirdNET', version: 'v3.0', confidence: 0.8 }, ...(review ? { review } : {}) });
+    const p0 = project([['r1', 'a.wav', [bn('bn_1', 0, 'rejected'), bn('bn_2', 3), own('o', 3, { adoptedFrom: { id: 'bn_2', setId: 'set_bn', origin: 'BirdNET' } })]],
+        ['r2', 'gone.wav', [bn('bn_3', 0)]]]);
+    p0.sets = [{ id: 'set_bn', name: 'BirdNET', origin: 'BirdNET', locked: true }];
+    const store = new NativeProjectStore('/p', { invoke: shell.invoke, catalogLabels: true });
+    assert.deepEqual(await store.legacyBirdnetSets(p0), [{ id: 'set_bn', name: 'BirdNET', labels: 3 }]);
+
+    const res = await store.migrateBirdnetSets(p0);
+    assert.equal(res.detections, 3);
+    assert.equal(shell.stored[0].spec.kind, 'imported');
+    assert.equal(JSON.parse(shell.stored[0].spec.paramsJson).set, 'set_bn');
+    assert.deepEqual(shell.runs.get('/p/a.wav').dets.map((d) => d.review), ['rejected', null]);
+    const j = shell.json();
+    assert.deepEqual(j.recordings[0].annotations, [], 'BirdNET labels and own label left the file');
+    assert.equal(shell.labels.get('/p/a.wav')[0].detectionId, shell.runs.get('/p/a.wav').dets[1].id, 'adopted label follows its detection');
+    assert.ok(!j.sets.some((s) => s.id === 'set_bn'));
+
+    const again = new NativeProjectStore('/p', { invoke: shell.invoke, catalogLabels: true });
+    const p = await again.loadProject();
+    assert.deepEqual(await again.legacyBirdnetSets(p), []);
+    const own0 = p.recordings[0].annotations.find((a) => a.id === 'o');
+    assert.equal(detIdOf(own0.adoptedFrom.id), shell.runs.get('/p/a.wav').dets[1].id);
+
+    // a new editor run
+    const r = await again.storeRun({ kind: 'inference', model: 'BirdNET web v3.0', paramsJson: '{"minConfidence":0.5}' },
+        p.recordings[0], [bn('bn_x', 6)]);
+    assert.equal(r.set.id, 'run:u-{"minConfidence":0.5}');
+    assert.equal(r.labels[0].label, 'Waldkauz', 'localized name kept');
+    assert.match(r.labels[0].id, /^det:\d+$/);
+});
+
+test('run helpers', () => {
+    assert.equal(runName({ model: 'BirdNET v3.0', paramsJson: '{"set":"x"}' }), 'BirdNET v3.0 · from project');
+    assert.deepEqual(toDet({ start: 1, end: 4, fullBand: true, scientificName: 'A b', confidence: 0.5, review: 'open' }),
+        { t0: 1, t1: 4, f0: null, f1: null, class: 'A b', score: 0.5, review: null });
 });

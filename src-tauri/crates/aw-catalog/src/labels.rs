@@ -82,7 +82,7 @@ fn find_in(conn: &rusqlite::Connection, r: &RecRef, machine: &str) -> Result<Opt
 }
 
 /// Recording id of `r`, created when missing. None: nothing to identify it by, or the file is gone.
-fn ensure_in(tx: &Transaction, r: &RecRef, machine: &str) -> Result<Option<i64>> {
+pub(crate) fn ensure_in(tx: &Transaction, r: &RecRef, machine: &str) -> Result<Option<i64>> {
     if let Some(id) = find_in(tx, r, machine)? { return Ok(Some(id)); }
     if let Some(p) = r.abs_path.as_deref().filter(|p| !p.is_empty()) {
         let path = Path::new(p);
@@ -171,9 +171,18 @@ pub fn put_labels(cat: &mut Catalog, set_uid: &str, set_name: &str, items: &[Put
                detection_id = excluded.detection_id, annotator = excluded.annotator, extra_json = excluded.extra_json,
                layer = excluded.layer, updated_at = excluded.updated_at")?;
         for l in &it.labels {
+            // an accepted detection names its run, also when the app only knows the detection
+            let run_id = match (l.run_id, l.detection_id) {
+                (None, Some(d)) => tx.query_row("SELECT run_id FROM detection WHERE id = ?1", [d], |x| x.get(0)).optional()?,
+                (r, _) => r,
+            };
+            let detection_id = match l.detection_id {
+                Some(d) if tx.query_row("SELECT 1 FROM detection WHERE id = ?1", [d], |_| Ok(())).optional()?.is_some() => Some(d),
+                _ => None,
+            };
             let polarity = match l.polarity.as_str() { "absent" | "unsure" => l.polarity.as_str(), _ => "present" };
             ins.execute(params![l.uid, set_id, rec, l.t0, l.t1, l.f0, l.f1, l.class, polarity, l.source,
-                l.run_id, l.detection_id, l.annotator, l.extra_json, l.layer, created.get(&l.uid).copied().unwrap_or(now), now])?;
+                run_id, detection_id, l.annotator, l.extra_json, l.layer, created.get(&l.uid).copied().unwrap_or(now), now])?;
         }
         out.push(true);
     }

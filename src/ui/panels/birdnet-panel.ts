@@ -546,7 +546,19 @@ export class BirdNETPanel {
       }));
 
       const labelsToAdd = mergeOverlapping ? mergeOverlappingLabels(newLabels) : newLabels;
-      this.onResults(labelsToAdd, recordingId);
+      // what makes a run: same model + parameters = same run (see aw_catalog::runs)
+      const r4 = (x: number) => Math.round(x * 1e4) / 1e4;
+      const runMeta = {
+        model: `BirdNET web ${modelVersion || ''}`.trim(),
+        paramsJson: JSON.stringify({
+          minConfidence: r4(confidence), overlap: r4(overlap),
+          geo: coords && geoEnabled && this.birdnet.hasAreaModel ? r4(geoThreshold) : null,
+          ...(speciesList ? { speciesList: speciesList.name } : {}),
+          ...(mergeOverlapping ? { merge: true } : {}),
+          ...(channel !== undefined ? { channel } : {}),
+        }),
+      };
+      await this.onResults(labelsToAdd, recordingId, runMeta);
       this.statusEl.textContent = `Done — ${labelsToAdd.length} detection${labelsToAdd.length === 1 ? '' : 's'} added`
         + (speciesList && dropped ? ` · ${dropped} outside “${speciesList.name}” skipped.` : '.');
       return true;

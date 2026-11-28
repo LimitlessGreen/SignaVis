@@ -58,8 +58,8 @@ export function toRow(l: any): LabelRow {
         source,
         layer: typeof l.layer === 'string' ? l.layer : null,
         annotator: typeof l.author === 'string' && l.author ? l.author : null,
-        runId: num(l.adoptedFrom?.runId),
-        detectionId: num(l.adoptedFrom?.detectionId),
+        runId: null,
+        detectionId: detIdOf(l.adoptedFrom?.id),
         extraJson: JSON.stringify(l),
     };
 }
@@ -119,4 +119,121 @@ export function mergeOwn(project: WorkspaceProject, rows: LabelRow[][]): { proje
         return cat.length ? { ...r, annotations: [...(r.annotations || []), ...cat] } : r;
     });
     return { project: { ...project, recordings }, fromFile };
+}
+
+// ── Runs: detections of the newest run per recording as a locked BirdNET set ──────────
+
+export const RUN_SET_PREFIX = 'run:';
+export const isRunLabel = (l: any) => typeof l?.setId === 'string' && l.setId.startsWith(RUN_SET_PREFIX);
+const DETECTION_COLOR = '#f59e0b';
+
+export interface DetOut { id: number; t0: number; t1: number; f0: number | null; f1: number | null; class: string; score: number; review: string | null }
+export interface RecRun { runUid: string; kind: string; model: string; paramsJson: string | null; createdAt: number; dets: DetOut[] }
+export interface DetIn { t0: number; t1: number; f0: number | null; f1: number | null; class: string; score: number; review?: string | null }
+
+/** Short readable name of a run: model and the parameters that matter. */
+export function runName(run: Pick<RecRun, 'model' | 'paramsJson'>) {
+    let p: any = {};
+    try { p = JSON.parse(run.paramsJson || '{}') || {}; } catch { /* keep {} */ }
+    const bits = [run.model];
+    if (typeof p.minConfidence === 'number') bits.push(`≥ ${p.minConfidence}`);
+    if (p.speciesList) bits.push(String(p.speciesList));
+    if (p.set) bits.push('from project');
+    return bits.join(' · ');
+}
+
+export function runSet(run: RecRun) {
+    return { id: RUN_SET_PREFIX + run.runUid, name: runName(run), origin: 'BirdNET', locked: true, status: 'draft',
+        run: { uid: run.runUid, kind: run.kind, model: run.model, params: run.paramsJson } };
+}
+
+export const detLabelId = (id: number) => `det:${id}`;
+export const detIdOf = (labelId: unknown) => {
+    const m = /^det:(\d+)$/.exec(String(labelId ?? ''));
+    return m ? Number(m[1]) : null;
+};
+
+export function detLabel(d: DetOut, run: RecRun, recordingId: string | null = null) {
+    const full = d.f0 == null && d.f1 == null;
+    return {
+        id: detLabelId(d.id), start: d.t0, end: d.t1,
+        ...(full ? { fullBand: true } : { fullBand: false, freqMin: d.f0 ?? 0, freqMax: d.f1 ?? undefined }),
+        label: d.class, scientificName: d.class, color: DETECTION_COLOR, confidence: d.score,
+        origin: 'BirdNET', readonly: true, author: '',
+        aiSuggested: { model: run.model, confidence: d.score },
+        setId: RUN_SET_PREFIX + run.runUid, recordingId,
+        ...(d.review === 'rejected' || d.review === 'unsure' ? { review: d.review } : {}),
+    };
+}
+
+/** A BirdNET label of the app as a detection to store. */
+export function toDet(l: any): DetIn {
+    const full = l.fullBand !== false;
+    return {
+        t0: num(l.start) ?? 0, t1: num(l.end) ?? num(l.start) ?? 0,
+        f0: full ? null : num(l.freqMin), f1: full ? null : num(l.freqMax),
+        class: String(l.scientificName || l.label || ''), score: num(l.confidence) ?? num(l.aiSuggested?.confidence) ?? 0,
+        review: l.review === 'rejected' || l.review === 'unsure' ? l.review : null,
+    };
+}
+
+/** Merge each recording's newest run into the project (labels + one set per run). */
+export function mergeRuns(project: WorkspaceProject, runs: (RecRun | null)[]): WorkspaceProject {
+    const sets = new Map<string, any>();
+    const recordings = project.recordings.map((r, i) => {
+        const run = runs[i];
+        if (!run) return r;
+        const set = runSet(run);
+        sets.set(set.id, set);
+        return { ...r, annotations: [...(r.annotations || []).filter((a: any) => !isRunLabel(a)), ...run.dets.map((d) => detLabel(d, run, r.id))] };
+    });
+    return { ...project, recordings, sets: [...project.sets.filter((s: any) => !String(s?.id).startsWith(RUN_SET_PREFIX)), ...sets.values()] };
+}
+
+/** Review state per detection id of the run labels in a project. */
+export function runReviews(project: WorkspaceProject): Map<number, string | null> {
+    const out = new Map<number, string | null>();
+    for (const r of project.recordings) for (const a of r.annotations || []) {
+        if (!isRunLabel(a)) continue;
+        const id = detIdOf((a as any).id);
+        if (id != null) out.set(id, (a as any).review === 'rejected' || (a as any).review === 'unsure' ? (a as any).review : null);
+    }
+    return out;
+}
+
+/** Changed review states, as [detection id, state|null]. */
+export function reviewChanges(now: Map<number, string | null>, known: Map<number, string | null>): [number, string | null][] {
+    const out: [number, string | null][] = [];
+    for (const [id, r] of now) if ((known.get(id) ?? null) !== r) out.push([id, r]);
+    return out;
+}
+
+/** Run labels and run sets never go into the project file. */
+export function stripRuns(project: WorkspaceProject): WorkspaceProject {
+    return {
+        ...project,
+        recordings: project.recordings.map((r) => ((r.annotations || []).some(isRunLabel)
+            ? { ...r, annotations: r.annotations.filter((a: any) => !isRunLabel(a)) } : r)),
+        sets: project.sets.filter((s: any) => !String(s?.id).startsWith(RUN_SET_PREFIX)),
+    };
+}
+
+// ── Migration of BirdNET sets kept in the project file (on request) ───────────────────
+
+/** BirdNET sets still in the project file, with their label count. */
+export function legacyBirdnetSets(project: WorkspaceProject) {
+    const counts = new Map<string, number>();
+    for (const r of project.recordings) for (const a of r.annotations || []) {
+        const sid = (a as any)?.setId;
+        if (sid && !isRunLabel(a) && (a as any).origin === 'BirdNET') counts.set(sid, (counts.get(sid) || 0) + 1);
+    }
+    return project.sets.filter((s: any) => s?.origin === 'BirdNET' && !String(s.id).startsWith(RUN_SET_PREFIX))
+        .map((s: any) => ({ id: s.id as string, name: String(s.name || 'BirdNET'), labels: counts.get(s.id) || 0 }));
+}
+
+/** Run spec under which a project set is kept: one run per set, model from its labels. */
+export function legacyRunSpec(set: { id: string; name: string }, labels: any[]) {
+    const v = labels.find((l) => l?.aiSuggested?.version)?.aiSuggested?.version;
+    return { kind: 'imported', model: `BirdNET ${v || ''}`.trim(), modelVersion: v || null,
+        paramsJson: JSON.stringify({ set: set.id, name: set.name }) };
 }
