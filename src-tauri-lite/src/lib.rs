@@ -117,6 +117,8 @@ pub fn run() {
             catalog::catalog_preview,
             catalog::catalog_suggest,
             catalog::catalog_import,
+            catalog::catalog_birdnet_live_scan,
+            catalog::catalog_birdnet_live_import,
             jobs::birdnet_model_status,
             jobs::birdnet_model_download,
             jobs::jobs_birdnet_start,

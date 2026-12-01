@@ -737,3 +737,28 @@ pub async fn catalog_labels_for_detections(
     let cat = state.get(&project_root)?;
     blocking(move || aw_catalog::labels::for_detections(&*cat.lock().map_err(err)?, &ids).map_err(err)).await
 }
+
+// ── BirdNET Live upload folders ──────────────────────────────────────────
+
+/// Session ZIPs and device registrations of a BirdNET Live upload folder (nothing written).
+#[tauri::command]
+pub async fn catalog_birdnet_live_scan(source: String) -> Result<aw_catalog::birdnet_live::SourceScan, String> {
+    blocking(move || aw_catalog::birdnet_live::scan_source(Path::new(&source)).map_err(err)).await
+}
+
+/// Import the sessions of a BirdNET Live upload folder. The audio is unpacked into
+/// `<project>/BirdNET Live/<folder>/` (managed source); the folder itself is only read.
+#[tauri::command]
+pub async fn catalog_birdnet_live_import(
+    state: tauri::State<'_, CatalogState>, project_root: String, source: String,
+) -> Result<aw_catalog::birdnet_live::ImportReport, String> {
+    let cat = state.get(&project_root)?;
+    blocking(move || {
+        let src = PathBuf::from(&source);
+        if !src.is_dir() { return Err(format!("not a folder: {source}")); }
+        let managed = aw_catalog::birdnet_live::default_managed_dir(Path::new(&project_root), &src);
+        let name = format!("BirdNET Live: {}", managed.file_name().map_or_else(String::new, |n| n.to_string_lossy().to_string()));
+        let mut cat = cat.lock().map_err(err)?;
+        aw_catalog::birdnet_live::import_source(&mut cat, &src, &managed, &name, &machine_name()).map_err(err)
+    }).await
+}

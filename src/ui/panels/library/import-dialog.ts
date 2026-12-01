@@ -4,11 +4,14 @@
 // Source folder → import profile (path templates + field roles + clock) →
 // live preview (nothing written) → referenced import. The profile is saved
 // in the catalog and can be picked again for the next folder.
+// A BirdNET Live upload folder (session ZIPs from phones) is recognised and
+// offered as its own import: sessions, detections and phones come from the
+// app's export, no pattern needed.
 // ═══════════════════════════════════════════════════════════════════════
 
 import {
     emptyProfile, fixedClockLabel, formatBytes, profileFromFile, profileFromSuggestions, profileToFile, syncMappings,
-    type FieldRole, type ImportResult, type Preview, type ProfileSpec, type Suggestion,
+    type BnlImportReport, type BnlScan, type FieldRole, type ImportResult, type Preview, type ProfileSpec, type Suggestion,
 } from '../../../domain/catalog/catalog-types.ts';
 import { catalogApi, pickFolder } from '../../../infrastructure/tauri/catalogApi.ts';
 import { saveFile } from '../../../infrastructure/saveFile.ts';
@@ -39,7 +42,7 @@ export function timeZones(): string[] {
 
 export interface ImportDialogOptions {
     projectRoot: string;
-    onImported: (r: ImportResult) => void;
+    onImported: (r: ImportResult | BnlImportReport) => void;
 }
 
 export class ImportDialog {
@@ -60,6 +63,8 @@ export class ImportDialog {
     #importTables = true;
     #timer: ReturnType<typeof setTimeout> | null = null;
     #suggestions: Suggestion[] = [];
+    /** The chosen folder holds BirdNET Live session ZIPs. */
+    #bnl: BnlScan | null = null;
 
     constructor(o: ImportDialogOptions) {
         this.#o = o;
@@ -119,8 +124,12 @@ export class ImportDialog {
             this.#previewSeq++;   // a preview of the old folder still running is dropped
             this.#rootName = p.split(/[\\/]/).filter(Boolean).pop() || 'source';
             this.#status = 'Scanning folder…';
+            this.#bnl = null;
             this.#render();
             try {
+                const bnl = await catalogApi.birdnetLiveScan(p).catch(() => null);
+                this.#bnl = bnl?.bundles.length ? bnl : null;
+                if (this.#bnl) { this.#status = ''; this.#render(); return; }
                 this.#suggestions = await catalogApi.suggest(p, true);
             } catch (err) {
                 this.#suggestions = [];
@@ -136,6 +145,17 @@ export class ImportDialog {
             await this.#runPreview(true);
         } else if (act === 'run-import') {
             await this.#import();
+        } else if (act === 'bnl-import') {
+            await this.#importBirdnetLive();
+        } else if (act === 'bnl-as-folder') {
+            this.#bnl = null;
+            this.#status = 'Scanning folder…';
+            this.#render();
+            try { this.#suggestions = await catalogApi.suggest(this.#source, true); } catch { this.#suggestions = []; }
+            if (!this.#profile.patterns.length && this.#suggestions.length) this.#profile = profileFromSuggestions(this.#profile, this.#suggestions);
+            this.#status = '';
+            this.#render();
+            await this.#runPreview(false);
         } else if (act === 'use-suggestions') {
             this.#touched = true;
             this.#profile = profileFromSuggestions(this.#profile, this.#suggestions);
@@ -260,6 +280,57 @@ export class ImportDialog {
         }
     }
 
+    async #importBirdnetLive() {
+        if (!this.#source || !this.#bnl) return;
+        this.#busy = true;
+        this.#status = 'Importing BirdNET Live sessions…';
+        this.#renderStatus();
+        try {
+            const r = await catalogApi.birdnetLiveImport(this.#o.projectRoot, this.#source);
+            const n = (x: number, one: string, many = `${one}s`) => `${x.toLocaleString()} ${x === 1 ? one : many}`;
+            this.#status = `Imported ${n(r.sessions, 'session')}: ${n(r.recordings, 'recording')}, ${n(r.detections, 'detection')}`
+                + (r.confirmed ? ` (${r.confirmed.toLocaleString()} confirmed → labels` + (r.rejected ? `, ${r.rejected.toLocaleString()} rejected` : '') + ')'
+                    : r.rejected ? ` (${r.rejected.toLocaleString()} rejected)` : '')
+                + (r.tracks ? `, ${n(r.tracks, 'GPS track')}` : '')
+                + (r.alreadyKnown ? `; ${n(r.alreadyKnown, 'session')} already in the project` : '')
+                + (r.withoutAudio.length ? `; ${n(r.withoutAudio.length, 'session')} uploaded without audio (skipped)` : '')
+                + (r.unplaced ? `; ${n(r.unplaced, 'detection')} without an audio clip` : '')
+                + (r.failed.length ? `; ${r.failed.length} failed: ${r.failed.slice(0, 3).map(([f, e]) => `${f}: ${e}`).join('; ')}` : '') + '.';
+            this.#o.onImported(r);
+        } catch (e) {
+            this.#status = `Import failed: ${e}`;
+        } finally {
+            this.#busy = false;
+            this.#render();
+        }
+    }
+
+    #renderBirdnetLive(): string {
+        const b = this.#bnl!;
+        const phones = new Set(b.bundles.map((x) => x.deviceCode ?? '?')).size;
+        const people = b.registrations.filter((r) => r.participant).map((r) => r.participant!);
+        const bytes = b.bundles.reduce((a, x) => a + x.size, 0);
+        return `
+          <div class="lib-import-form">
+            <label class="lib-field"><span>Folder</span>
+              <span class="lib-row"><input class="input" readonly value="${esc(this.#source)}">
+              <button class="btn btn--sm" data-act="pick">Choose…</button></span></label>
+            <div class="lib-field lib-field--wide"><span>BirdNET Live upload folder</span>
+              <div class="lib-summary">
+                <span><b>${b.bundles.length.toLocaleString()}</b> sessions (${formatBytes(bytes)})</span>
+                <span><b>${phones}</b> ${phones === 1 ? 'phone' : 'phones'}</span>
+                ${people.length ? `<span title="${esc(people.join('\n'))}">${people.length} named ${people.length === 1 ? 'participant' : 'participants'}</span>` : ''}
+                ${b.olderCopies ? `<span>${b.olderCopies} older ${b.olderCopies === 1 ? 'copy' : 'copies'} skipped</span>` : ''}
+              </div>
+              <p class="lib-hint">Each session becomes recordings with its detections as a result run; detections confirmed in the app become labels,
+                rejected ones stay rejected. The audio is unpacked into the project folder (<code>BirdNET Live/</code>); this folder is only read.
+                Choose it again later to add new uploads.</p></div>
+            <div class="lib-row"><button class="btn btn--primary" data-act="bnl-import"${this.#busy ? ' disabled' : ''}>Import sessions</button>
+              <button class="btn btn--sm btn--ghost" data-act="bnl-as-folder" title="Ignore the BirdNET Live format and import the folder with path patterns">Import as plain folder instead</button></div>
+            <p class="lib-import-status">${esc(this.#status)}</p>
+          </div>`;
+    }
+
     /** Preview, status and the import button; leaves the form (and its focus) alone. */
     #renderPreviewArea() {
         const pv = this.el.querySelector('.lib-import-preview');
@@ -323,6 +394,7 @@ export class ImportDialog {
     }
 
     #render() {
+        if (this.#bnl) { this.el.innerHTML = this.#renderBirdnetLive(); return; }
         const p = this.#profile;
         const canImport = !!(this.#source && this.#rootName && this.#previewCurrent() && !this.#busy);
         this.el.innerHTML = `

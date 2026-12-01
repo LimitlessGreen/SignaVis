@@ -3,7 +3,7 @@
 import type {
     CatalogCursor, CatalogFilter, CatalogPage, CatalogSort, Facets, HashProgress, HeatCell, ImportResult, Integrity, Preview, ProfileSpec, RootInfo, Suggestion, SiteInfo, ClockReport, ClockPeriod, ClockShift, DeviceInfo,
     SiteFields, DeviceFields, DeploymentInfo, DeriveReport, TagInfo, Selection, BulkEdit, BulkReport, RecordingDetail, CatalogStats,
-    MapData, TrackInfo, MatchReport, TrackImport, DatasetInfo, DatasetEdit, Membership,
+    MapData, TrackInfo, MatchReport, TrackImport, DatasetInfo, DatasetEdit, Membership, BnlScan, BnlImportReport,
 } from '../../domain/catalog/catalog-types.ts';
 import type { ThumbResult, ThumbSpec } from '../../domain/catalog/thumb-grid.ts';
 
@@ -20,6 +20,11 @@ export const catalogApi = {
     suggest: (source: string, refresh = false) => call<Suggestion[]>('catalog_suggest', { source, refresh }),
     import: (projectRoot: string, source: string, rootName: string, profile: ProfileSpec, importTables: boolean) =>
         call<ImportResult>('catalog_import', { projectRoot, source, rootName, profile, importTables }),
+    /** BirdNET Live upload folder: session ZIPs and phones (nothing written). */
+    birdnetLiveScan: (source: string) => call<BnlScan>('catalog_birdnet_live_scan', { source }),
+    /** Import its sessions; audio is unpacked into the project, the folder is only read. */
+    birdnetLiveImport: (projectRoot: string, source: string) =>
+        call<BnlImportReport>('catalog_birdnet_live_import', { projectRoot, source }),
     profiles: (projectRoot: string) => call<ProfileSpec[]>('catalog_profiles', { projectRoot }),
     roots: (projectRoot: string) => call<RootInfo[]>('catalog_roots', { projectRoot }),
     /** The project has a catalog (asking does not create one, unlike the other calls). */

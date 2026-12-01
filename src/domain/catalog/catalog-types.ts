@@ -46,6 +46,16 @@ export interface Preview {
     samples: SampleRow[];
 }
 export interface MovedFile { from: string; to: string; by: 'hash' | 'sha256' | 'size+mtime' }
+/** BirdNET Live upload folder (src-tauri/crates/aw-catalog/src/birdnet_live.rs). */
+export interface BnlRegistration { deviceCode: string; participant: string | null; platform: string | null; appVersion: string | null; joinedAt: string | null }
+export interface BnlBundle { relPath: string; deviceCode: string | null; stem: string; size: number; mtimeMs: number }
+export interface BnlScan { bundles: BnlBundle[]; registrations: BnlRegistration[]; olderCopies: number }
+export interface BnlImportReport {
+    sessions: number; alreadyKnown: number; withoutAudio: string[]; failed: [string, string][];
+    recordings: number; detections: number; unplaced: number; confirmed: number; rejected: number;
+    tracks: number; devices: number; olderCopies: number; runIds: number[];
+}
+
 export interface ImportResult {
     rootId: number; moved: number; movedExamples: MovedFile[]; missing: number; changed: number; inserted: number; alreadyKnown: number; unmatched: number; noStart: number;
     tables: number; detections: number;
