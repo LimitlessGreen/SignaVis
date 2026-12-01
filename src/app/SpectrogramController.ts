@@ -14,6 +14,7 @@
 //   'needsredraw'          — {}            (fired to request a full redraw pass from the host)
 // ═══════════════════════════════════════════════════════════════════════
 
+import { effectiveColorScheme } from '../domain/dsp/DspSettings.ts';
 import {
     PERCH_FRAME_RATE,
     CQT_FMIN, CQT_BINS_PER_OCTAVE,
@@ -622,7 +623,7 @@ export class SpectrogramController extends EventTarget {
                 floorDb: parseFloat(d.floorSlider?.value || String(DB_CONTRAST.floor.def)),
                 rangeDb: parseFloat(d.ceilSlider?.value  || String(DB_CONTRAST.range.def)),
             } : {}),
-            colorScheme:    d.colorSchemeSelect?.value    || 'grayscale',
+            colorScheme:    effectiveColorScheme(d),
             maxFreq:        parseFloat(d.maxFreqSelect?.value || '10000'),
             floor01:        parseFloat(d.floorSlider?.value   || '0')   / 100,
             ceil01:         parseFloat(d.ceilSlider?.value    || '100') / 100,
@@ -1188,7 +1189,7 @@ export class SpectrogramController extends EventTarget {
             view.setBandFloor(this._bandFloor ? limitBandFloor(this._bandFloor) : null);
             this._gpuFloorRef = this._bandFloor;
         }
-        const scheme = p.colorScheme || this._d.colorSchemeSelect?.value || 'grayscale';
+        const scheme = p.colorScheme || effectiveColorScheme(this._d);
         view.setLut(scheme, (t) => getSpectrogramColor(t, scheme));
 
         const duration = this._audioBuffer.duration;
@@ -1230,7 +1231,7 @@ export class SpectrogramController extends EventTarget {
         if (!view.ok) return null;
         // The tiles replace the band floor and data on the view; the full-data path re-uploads.
         this._gpuFloorRef = null;
-        const scheme = p.colorScheme || this._d.colorSchemeSelect?.value || 'grayscale';
+        const scheme = p.colorScheme || effectiveColorScheme(this._d);
         view.setLut(scheme, (t) => getSpectrogramColor(t, scheme));
         const binTop = p.coords.yFractionToBinFractional(0);
         return tm.renderGpu(view, {

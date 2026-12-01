@@ -17,7 +17,7 @@
 import { saveFile } from '../infrastructure/saveFile.ts';
 import { DSP_PROFILES, QUALITY_LEVELS } from '../shared/constants.ts';
 import { jsonGetItem, jsonSetItem } from '../shared/storageJson.ts';
-import { readDspSettings, applyDspSettings, DSP_SETTINGS_DEFAULTS } from './dsp/DspSettings.ts';
+import { readDspSettings, applyDspSettings, DSP_SETTINGS_DEFAULTS, effectiveColorScheme, syncHighlightRow } from './dsp/DspSettings.ts';
 
 import type { IStorage } from '../infrastructure/storage/IStorage.ts';
 import type { UndoCommand } from './undoStack.ts';
@@ -133,7 +133,9 @@ export class PresetManager {
     // ─────────────────────────────────────────────────────────────────
 
     /** The current spectrogram colour scheme (kept in sync with the colorSchemeSelect). */
-    get currentColorScheme() { return this.#currentColorScheme; }
+    get currentColorScheme() {
+        return this.#currentColorScheme === 'highlight' ? effectiveColorScheme(this.#d, 'highlight') : this.#currentColorScheme;
+    }
 
     /**
      * Bind all preset/DSP-control event listeners.
@@ -188,10 +190,24 @@ export class PresetManager {
         on(d.colorSchemeSelect, 'pointerdown', () => this.#captureBeforeDsp());
         on(d.colorSchemeSelect, 'change', () => {
             this.#currentColorScheme = d.colorSchemeSelect.value;
+            syncHighlightRow(d);
             this.persistCurrentSettings();
             this.#onStage1();
             this.#commitDspCommand('Colour scheme change');
         });
+        // Highlight options: recolour live while dragging / picking, one undo step on change.
+        for (const el of [d.highlightColorInput, d.highlightFromSlider, d.highlightBgInput]) {
+            if (!el) continue;
+            on(el, 'pointerdown', () => this.#captureBeforeDsp());
+            on(el, 'focus',       () => this.#captureBeforeDsp());
+            on(el, 'input', () => { syncHighlightRow(d); this.#onStage1(); });
+            on(el, 'change', () => {
+                syncHighlightRow(d);
+                this.persistCurrentSettings();
+                this.#onStage1();
+                this.#commitDspCommand('Highlight colour change');
+            });
+        }
 
         // ── DSP controls that trigger a full re-run ──
         const DSP_CONTROLS = [

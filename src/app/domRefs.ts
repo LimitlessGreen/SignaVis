@@ -131,6 +131,11 @@ export interface DomRefs {
     maxFreqModeSelect:       HTMLSelectElement | null;
     maxFreqSelect:           HTMLSelectElement | null;
     colorSchemeSelect:       HTMLSelectElement | null;
+    highlightRow:            HTMLElement       | null;
+    highlightColorInput:     HTMLInputElement  | null;
+    highlightFromSlider:     HTMLInputElement  | null;
+    highlightFromValue:      HTMLElement       | null;
+    highlightBgInput:        HTMLInputElement  | null;
     loupeModeSelect:         HTMLSelectElement | null;
     labelDenseSelect:        HTMLSelectElement | null;
     waveformScaleSelect:     HTMLSelectElement | null;

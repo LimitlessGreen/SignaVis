@@ -1485,7 +1485,7 @@ export class MobileApp {
     const d = this.h.player?._state?.d || {};
     const scheme = this.ctl<HTMLSelectElement>('colorSchemeSelect');
     if (scheme) {
-      const nice: Record<string, string> = { grayscale: t('set.bw'), grayscaleInv: t('set.wb'), spectroflare: 'SpectroFlare' };
+      const nice: Record<string, string> = { grayscale: t('set.bw'), grayscaleInv: t('set.wb'), spectroflare: 'SpectroFlare', highlight: 'Highlight' };
       const row = el('div', 'm-set-row m-set-col');
       row.appendChild(el('span', 'm-set-label', t('set.colors')));
       const box = el('div', 'm-swatches');

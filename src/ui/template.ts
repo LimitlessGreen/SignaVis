@@ -290,7 +290,15 @@ export function createPlayerHTML(opts = {}) {
                     <option value="magma">Magma</option>
                     <option value="plasma">Plasma</option>
                     <option value="jet">Jet</option>
+                    <option value="highlight">Highlight calls</option>
                 </select>
+            </div>
+            <div class="settings-row" data-aw="highlightRow" hidden title="Loud energy (calls) in the highlight colour, quiet background. Works best with Noise Reduction on.">
+                <label class="settings-label">Highlight</label>
+                <input type="color" data-aw="highlightColorInput" value="#e8001c" aria-label="Highlight colour" title="Highlight colour">
+                <input type="range" data-aw="highlightFromSlider" class="settings-range" min="40" max="95" step="1" value="75" aria-label="Highlight from" title="Share of the contrast range below the highlight colour – higher: only the loudest parts are highlighted">
+                <span class="settings-value" data-aw="highlightFromValue">75 %</span>
+                <input type="color" data-aw="highlightBgInput" value="#000010" aria-label="Background colour" title="Background colour">
             </div>
             <div class="settings-row">
                 <label class="settings-label" title="Median-based spectral noise floor subtraction">
