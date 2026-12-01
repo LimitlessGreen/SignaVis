@@ -21,8 +21,9 @@ test('highlight is a known scheme and the bare name uses the defaults', () => {
 test('background at 0, highlight colour in the top band, darker at the very top', () => {
     const s = highlightSchemeKey({ color: '#00ff00', from: 70, background: '#102030' });
     assert.deepEqual(rgb(getSpectrogramColor(0, s)), [16, 32, 48]);
-    const s70 = 0.7, peak = s70 + (1 - s70) * 0.45;
-    assert.ok(near(rgb(getSpectrogramColor(peak, s)), [0, 255, 0]), 'highlight colour at its peak');
+    assert.ok(near(rgb(getSpectrogramColor(0.7, s)), [0, 255, 0]), 'highlight colour reached at "from"');
+    assert.ok(near(rgb(getSpectrogramColor(0.8, s)), [0, 255, 0]), 'and held above it');
+    assert.ok(!near(rgb(getSpectrogramColor(0.6, s)), [0, 255, 0], 60), 'not yet below it');
     const top = rgb(getSpectrogramColor(1, s));
     assert.ok(top[1] < 255 && top[1] > 150 && top[0] < 10, `top slightly darker: ${top}`);
 });
@@ -92,4 +93,42 @@ test('"Highlight calls" preset turns on noise reduction and the scheme', () => {
     assert.equal(p.colorScheme, 'highlight');
     assert.equal(p.noiseReduction, true);
     assert.equal(p.label, 'Highlight calls');
+});
+
+test('preview key of the highlight scheme ignores the selected scheme', async () => {
+    const { highlightSchemeFromControls } = await import('../src/domain/dsp/DspSettings.ts');
+    const d = dom();
+    d.colorSchemeSelect.value = 'grayscale';
+    assert.equal(highlightSchemeFromControls(d), 'highlight:#00aaff:60:#000000');
+});
+
+test('repeated keyboard steps on the threshold each record an undo command', async () => {
+    const { PresetManager } = await import('../src/domain/PresetManager.ts');
+    const { InMemoryStorageAdapter } = await import('../src/infrastructure/storage/InMemoryStorageAdapter.ts');
+    const mk = (props) => Object.assign(new EventTarget(), props);
+    const d = {
+        colorSchemeSelect: mk({ value: 'highlight' }),
+        highlightColorInput: mk({ value: '#e8001c' }),
+        highlightFromSlider: mk({ value: '85' }),
+        highlightBgInput: mk({ value: '#000010' }),
+        highlightRow: { hidden: false }, highlightFromValue: { textContent: '' },
+    };
+    const cmds = [];
+    const pm = new PresetManager(d, {
+        onRegenerateSpectrogram() {}, onStage1Rebuild() {},
+        storage: new InMemoryStorageAdapter(), onDspCommand: (c) => cmds.push(c),
+    });
+    pm.bindEvents((t, type, fn) => t?.addEventListener?.(type, fn));
+    const step = (v) => {
+        d.highlightFromSlider.dispatchEvent(new Event('keydown'));
+        d.highlightFromSlider.value = v;
+        d.highlightFromSlider.dispatchEvent(new Event('input'));
+        d.highlightFromSlider.dispatchEvent(new Event('change'));
+    };
+    d.highlightFromSlider.dispatchEvent(new Event('focus'));
+    step('86');
+    step('87');
+    assert.equal(cmds.length, 2, 'second keyboard step undoable too');
+    cmds[1].undo();
+    assert.equal(d.highlightFromSlider.value, '86');
 });

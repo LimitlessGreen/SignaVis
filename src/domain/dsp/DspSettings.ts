@@ -169,7 +169,11 @@ export function syncHighlightRow(d: DomRefs): void {
  */
 export function effectiveColorScheme(d: DomRefs, fallback = 'grayscale'): string {
     const scheme = d.colorSchemeSelect?.value || fallback;
-    if (scheme !== 'highlight') return scheme;
+    return scheme === 'highlight' ? highlightSchemeFromControls(d) : scheme;
+}
+
+/** Highlight scheme key from the controls, whatever scheme is selected (swatch previews). */
+export function highlightSchemeFromControls(d: DomRefs): string {
     const h = readHighlightOptions(d);
     return highlightSchemeKey({ color: h.highlightColor, from: h.highlightFrom, background: h.highlightBackground });
 }

@@ -200,6 +200,8 @@ export class PresetManager {
             if (!el) continue;
             on(el, 'pointerdown', () => this.#captureBeforeDsp());
             on(el, 'focus',       () => this.#captureBeforeDsp());
+            // Keyboard steps after a committed change: focus stays, so take a new baseline.
+            on(el, 'keydown',     () => this.#captureBeforeDsp());
             on(el, 'input', () => { syncHighlightRow(d); this.#onStage1(); });
             on(el, 'change', () => {
                 syncHighlightRow(d);

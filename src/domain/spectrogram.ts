@@ -231,7 +231,7 @@ export interface HighlightOptions {
 }
 
 export const HIGHLIGHT_DEFAULTS: Readonly<HighlightOptions> = Object.freeze({
-    color: '#e8001c', from: 75, background: '#000010',
+    color: '#e8001c', from: 85, background: '#000010',
 });
 
 const HEX_RE = /^#[0-9a-f]{6}$/i;
@@ -271,35 +271,36 @@ export function parseHighlightScheme(scheme: string): HighlightOptions | null {
 
 const BLUE = [42, 111, 192];
 const YELLOW = [242, 232, 90];
-const _highlightStops = new Map<string, number[][]>();
+const _highlightKnots = new Map<string, Array<[number, number[]]>>();
 
-/** Positions/colours of the highlight map; even steps for sampleColorMap. */
-function highlightStops(o: HighlightOptions): number[][] {
+/** Positions/colours of the highlight map (cached per option set). */
+function highlightKnots(o: HighlightOptions): Array<[number, number[]]> {
     const key = `${o.color}:${o.from}:${o.background}`;
-    const hit = _highlightStops.get(key);
+    const hit = _highlightKnots.get(key);
     if (hit) return hit;
     const s = o.from / 100;
     const bg = hexToRgb(o.background), hi = hexToRgb(o.color);
     const knots: Array<[number, number[]]> = [
         [0, bg],
-        [0.4 * s, mixRgb(bg, BLUE, 0.35)],
-        [0.67 * s, BLUE],
-        [0.83 * s, YELLOW],
-        [s, mixRgb(YELLOW, hi, 0.5)],
-        [s + (1 - s) * 0.45, hi],
+        [0.45 * s, mixRgb(bg, BLUE, 0.35)],
+        [0.68 * s, BLUE],
+        [0.84 * s, YELLOW],
+        [0.93 * s, mixRgb(YELLOW, hi, 0.5)],
+        [s, hi],                              // full highlight colour at the threshold
+        [s + (1 - s) * 0.5, hi],
         [1, hi.map(v => v * 0.7)],
     ];
-    // Resample to 64 even stops so sampleColorMap can interpolate them.
-    const out: number[][] = [];
-    for (let i = 0; i < 64; i++) {
-        const t = i / 63;
-        let k = 1;
-        while (k < knots.length - 1 && knots[k][0] < t) k++;
-        const [t0, c0] = knots[k - 1], [t1, c1] = knots[k];
-        out.push(mixRgb(c0, c1, t1 > t0 ? clamp((t - t0) / (t1 - t0), 0, 1) : 1));
-    }
-    _highlightStops.set(key, out);
-    return out;
+    _highlightKnots.set(key, knots);
+    return knots;
+}
+
+function highlightColorAt(o: HighlightOptions, x: number) {
+    const knots = highlightKnots(o);
+    let k = 1;
+    while (k < knots.length - 1 && knots[k][0] < x) k++;
+    const [t0, c0] = knots[k - 1], [t1, c1] = knots[k];
+    const c = mixRgb(c0, c1, t1 > t0 ? clamp((x - t0) / (t1 - t0), 0, 1) : 1);
+    return { r: Math.round(c[0]), g: Math.round(c[1]), b: Math.round(c[2]) };
 }
 
 export function getSpectrogramColor(value: number, colorScheme: string) {
@@ -335,7 +336,7 @@ export function getSpectrogramColor(value: number, colorScheme: string) {
         return { r, g, b };
     }
     const hl = parseHighlightScheme(colorScheme);
-    if (hl) return sampleColorMap(highlightStops(hl), x);
+    if (hl) return highlightColorAt(hl, x);
     const maps = COLOR_MAPS as Record<string, number[][]>;
     return sampleColorMap(maps[colorScheme] || COLOR_MAPS.inferno, x);
 }

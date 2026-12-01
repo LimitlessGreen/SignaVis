@@ -21,7 +21,7 @@ import { t, getLang, setLang } from './i18n.ts';
 import { renderThumb, thumbFromUrl } from './thumb.ts';
 import { SpectrogramGestures } from './gestures.ts';
 import { getSpectrogramColor } from '../../domain/spectrogram.ts';
-import { effectiveColorScheme } from '../../domain/dsp/DspSettings.ts';
+import { highlightSchemeFromControls } from '../../domain/dsp/DspSettings.ts';
 import { MobileDetailsView, type MobileDetails } from './details.ts';
 import type { ContextField, ContextValues } from '../../app/recording-context.ts';
 import { prefs } from '../../infrastructure/storage/prefs.ts';
@@ -1404,7 +1404,7 @@ export class MobileApp {
 
   // ── Spectrogram controls (settings screen + quick panel on the player) ──
 
-  private static poke(elm: HTMLElement, type: 'change' | 'input' | 'click') {
+  private static poke(elm: HTMLElement, type: 'change' | 'input' | 'click' | 'pointerdown') {
     if (type === 'click') (elm as HTMLButtonElement).click();
     else elm.dispatchEvent(new Event(type, { bubbles: true }));
   }
@@ -1485,7 +1485,8 @@ export class MobileApp {
   private highlightControls(g: HTMLElement, d: any, rerender: () => void) {
     const from = d.highlightFromSlider as HTMLInputElement | undefined;
     if (from) {
-      this.sliderRow(g, t('set.hlFrom'), from, null, () => `${from.value} %`);
+      // Undo baseline on the source control before the first change (as a desktop drag does).
+      this.sliderRow(g, t('set.hlFrom'), from, null, () => `${from.value} %`, () => MobileApp.poke(from, 'pointerdown'));
       // sliderRow only sends 'input' (live recolour); store + undo step on release.
       const r = g.lastElementChild?.querySelector('input.m-slider');
       r?.addEventListener('change', () => { MobileApp.poke(from, 'change'); rerender(); });
@@ -1500,7 +1501,7 @@ export class MobileApp {
       const c = el('input');
       c.type = 'color'; c.value = src.value;
       c.setAttribute('aria-label', label);
-      c.addEventListener('input', () => { src.value = c.value; MobileApp.poke(src, 'input'); });
+      c.addEventListener('input', () => { MobileApp.poke(src, 'pointerdown'); src.value = c.value; MobileApp.poke(src, 'input'); });
       c.addEventListener('change', () => { src.value = c.value; MobileApp.poke(src, 'change'); rerender(); });
       lab.append(c, el('span', 'm-set-label', label));
       row.appendChild(lab);
@@ -1527,7 +1528,7 @@ export class MobileApp {
         });
         b.querySelector('span')!.textContent = text;
         b.querySelector('i')!.style.background = `linear-gradient(90deg, ${[0, 0.2, 0.4, 0.6, 0.8, 1]
-          .map((x) => { const c = getSpectrogramColor(x, v === 'highlight' ? effectiveColorScheme(d, v) : v); return `rgb(${c.r},${c.g},${c.b})`; }).join(', ')})`;
+          .map((x) => { const c = getSpectrogramColor(x, v === 'highlight' ? highlightSchemeFromControls(d) : v); return `rgb(${c.r},${c.g},${c.b})`; }).join(', ')})`;
         b.setAttribute('aria-pressed', String(scheme.value === v));
         box.appendChild(b);
       }
