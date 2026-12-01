@@ -19,7 +19,7 @@ export function dismissWipNotice(storage: Store, version: string): void {
   try { storage?.setItem(WIP_NOTICE_KEY, version); } catch { /* private mode etc. */ }
 }
 
-const BLOCKING = '.app-modal-backdrop:not([hidden]), .label-editor-backdrop';
+const BLOCKING = '.app-modal-backdrop:not([hidden]), .label-editor-backdrop, .geo-map-backdrop, .field-schema-backdrop:not([hidden]), .xc-nokey-backdrop:not([hidden])';
 
 export interface WipNoticeOptions {
   doc?: Document;
@@ -31,14 +31,14 @@ export interface WipNoticeOptions {
 }
 
 export function initWipNotice(opts: WipNoticeOptions): void {
-  const { doc = document, version, delay = 1500, retry = 3000, attempts = 40, suppress } = opts;
+  const { doc = document, version, delay = 1500, retry = 3000, attempts = 200, suppress } = opts;
   const storage = prefsStorage;
   if (!shouldShowWipNotice(storage, version)) return;
 
   let left = attempts;
   const tryShow = () => {
     const busy = suppress?.() || doc.querySelector(BLOCKING);
-    if (busy && --left > 0) { setTimeout(tryShow, retry); return; }
+    if (busy) { if (--left > 0) setTimeout(tryShow, retry); return; }   // never over a dialog
     show();
   };
   setTimeout(tryShow, delay);
