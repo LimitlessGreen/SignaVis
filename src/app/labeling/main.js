@@ -104,6 +104,8 @@ import { createXcUpload } from './features/xc-upload.ts';
 import { dedupeLabels } from './dedupe-labels.ts';
 import { initSponsorCard } from './sponsor-card.ts';
 import { initCommunityHint, COMMUNITY_URL } from './community-hint.ts';
+import { initWipNotice } from './wip-notice.ts';
+import { SIGNAVIS_VERSION } from '../../version.ts';
 import { initHelpMenu, HELP_ICONS } from './help-menu.ts';
 import { formatMinSec } from '../../shared/utils.ts';
 import { prefs, prefsStorage } from '../../infrastructure/storage/prefs.ts';
@@ -706,6 +708,13 @@ initHelpMenu({
 try {
   initCommunityHint({ suppress: () => { try { return mobileApp.isActive || _onboardingOpen; } catch { return true; } } });
 } catch { /* ignore */ }
+
+// Desktop app (Lite): "work in progress" notice with feedback links, until dismissed for this version.
+if (isLite()) {
+  try {
+    initWipNotice({ version: SIGNAVIS_VERSION, suppress: () => { try { return mobileApp.isActive || _onboardingOpen || (_onboardingAtStart && !annotatorProfile.onboardingDone); } catch { return true; } } });
+  } catch { /* ignore */ }
+}
 
 // About panel simplified to a GitHub link (no extra runtime handlers)
 

@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.4.5] - Unreleased
+
+### Added
+- **Work-in-progress notice in SignaVis Lite**: on start, the desktop app says
+  that it is still under development and not production-ready, asks to keep
+  backups of labels and links to GitHub issues and the Telegram group.
+  Dismissing it hides it until the next update.
+- **"Highlight calls" colour scheme**: calls stand out in a chosen colour
+  above an adjustable threshold, with a configurable background; also on the
+  phone.
+
 ## [1.4.4] - 2026-11-28
 
 ### Added

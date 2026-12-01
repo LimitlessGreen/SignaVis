@@ -1345,3 +1345,56 @@ body.aw-overlays-peek .label-discard-btn { opacity: 0 !important; pointer-events
   }
   @media (prefers-reduced-motion: reduce) { transition: none; }
 }
+
+/* ── Work-in-progress notice, desktop app (src/app/labeling/wip-notice.ts) ── */
+.wip-notice {
+  position: fixed;
+  top: 56px;
+  left: 50%;
+  z-index: 150; /* below the modal layer (.app-modal-backdrop: 200) */
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  width: min(560px, calc(100vw - 32px));
+  padding: 12px 10px 12px 14px;
+  border-radius: 12px;
+  font-size: 13px;
+  color: var(--color-text-primary);
+  background: var(--color-surface-raised, var(--color-bg-surface));
+  border: 1px solid var(--color-border);
+  border-left: 4px solid #f2a33a;
+  box-shadow: 0 12px 32px var(--shadow-strong);
+  opacity: 0;
+  transform: translate(-50%, -8px);
+  transition: opacity 0.2s ease, transform 0.3s cubic-bezier(0.3, 0.7, 0.2, 1);
+  &.is-open { opacity: 1; transform: translate(-50%, 0); }
+
+  &__icon { display: inline-flex; color: #f2a33a; svg { width: 22px; height: 22px; } }
+  &__body {
+    display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 0;
+    > span { color: var(--color-text-secondary); line-height: 1.4; }
+  }
+  &__actions {
+    display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px;
+    a {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 5px 12px;
+      border-radius: 999px;
+      font-weight: 600;
+      text-decoration: none;
+      color: var(--color-accent);
+      border: 1px solid var(--color-accent);
+      svg { width: 14px; height: 14px; }
+      &:hover { background: var(--color-accent-faint); }
+    }
+  }
+  &__close {
+    flex: none;
+    display: inline-flex; padding: 4px;
+    border: 0; border-radius: 6px; background: none; cursor: pointer;
+    color: var(--color-text-secondary);
+    svg { width: 16px; height: 16px; }
+    &:hover { color: var(--color-text-primary); background: var(--color-accent-faint); }
+  }
+  @media (prefers-reduced-motion: reduce) { transition: none; }
+}
