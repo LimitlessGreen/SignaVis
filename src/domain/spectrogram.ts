@@ -212,8 +212,96 @@ function sampleColorMap(stops: number[][], t: number) {
 
 /** Every colour scheme getSpectrogramColor() draws (others fall back to inferno). */
 export const SPECTROGRAM_COLOR_SCHEMES: readonly string[] = Object.freeze([
-    'grayscale', 'grayscaleInv', 'spectroflare', 'fire', ...Object.keys(COLOR_MAPS),
+    'grayscale', 'grayscaleInv', 'spectroflare', 'fire', 'highlight', ...Object.keys(COLOR_MAPS),
 ]);
+
+// ─── Highlight scheme (Raven/Kaleidoscope-style "red call") ─────────
+// Quiet background, cool blue for weak energy and the highlight colour reserved for
+// the loudest part of the range, so calls stand out. Parameters travel inside the
+// scheme string ("highlight:#e8001c:75:#000010"), so every LUT / tile cache keyed
+// by the scheme is renewed when one of them changes.
+
+export interface HighlightOptions {
+    /** Colour of the loudest energy (CSS hex). */
+    color: string;
+    /** Where the highlight colour is reached, in percent of the contrast range (40–95). */
+    from: number;
+    /** Background colour of the quietest energy (CSS hex). */
+    background: string;
+}
+
+export const HIGHLIGHT_DEFAULTS: Readonly<HighlightOptions> = Object.freeze({
+    color: '#e8001c', from: 85, background: '#000010',
+});
+
+const HEX_RE = /^#[0-9a-f]{6}$/i;
+
+function hexToRgb(hex: string): number[] {
+    const n = parseInt(hex.slice(1), 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+function mixRgb(a: number[], b: number[], t: number): number[] {
+    return a.map((v, i) => v + (b[i] - v) * t);
+}
+
+/** Clamps / falls back so a stored or typed value can never break the colour map. */
+export function normalizeHighlightOptions(o: Partial<HighlightOptions> | null | undefined): HighlightOptions {
+    const D = HIGHLIGHT_DEFAULTS;
+    const from = Number(o?.from);
+    return {
+        color: typeof o?.color === 'string' && HEX_RE.test(o.color) ? o.color.toLowerCase() : D.color,
+        from: Number.isFinite(from) ? clamp(Math.round(from), 40, 95) : D.from,
+        background: typeof o?.background === 'string' && HEX_RE.test(o.background) ? o.background.toLowerCase() : D.background,
+    };
+}
+
+/** Scheme string carrying the highlight options. */
+export function highlightSchemeKey(o: Partial<HighlightOptions> | null | undefined): string {
+    const n = normalizeHighlightOptions(o);
+    return `highlight:${n.color}:${n.from}:${n.background}`;
+}
+
+/** Parses a "highlight[:color:from:background]" scheme; null for other schemes. */
+export function parseHighlightScheme(scheme: string): HighlightOptions | null {
+    if (scheme !== 'highlight' && !scheme.startsWith('highlight:')) return null;
+    const [, color, from, background] = scheme.split(':');
+    return normalizeHighlightOptions({ color, from: from === undefined ? undefined : Number(from), background });
+}
+
+const BLUE = [42, 111, 192];
+const YELLOW = [242, 232, 90];
+const _highlightKnots = new Map<string, Array<[number, number[]]>>();
+
+/** Positions/colours of the highlight map (cached per option set). */
+function highlightKnots(o: HighlightOptions): Array<[number, number[]]> {
+    const key = `${o.color}:${o.from}:${o.background}`;
+    const hit = _highlightKnots.get(key);
+    if (hit) return hit;
+    const s = o.from / 100;
+    const bg = hexToRgb(o.background), hi = hexToRgb(o.color);
+    const knots: Array<[number, number[]]> = [
+        [0, bg],
+        [0.45 * s, mixRgb(bg, BLUE, 0.35)],
+        [0.68 * s, BLUE],
+        [0.84 * s, YELLOW],
+        [0.93 * s, mixRgb(YELLOW, hi, 0.5)],
+        [s, hi],                              // full highlight colour at the threshold
+        [s + (1 - s) * 0.5, hi],
+        [1, hi.map(v => v * 0.7)],
+    ];
+    _highlightKnots.set(key, knots);
+    return knots;
+}
+
+function highlightColorAt(o: HighlightOptions, x: number) {
+    const knots = highlightKnots(o);
+    let k = 1;
+    while (k < knots.length - 1 && knots[k][0] < x) k++;
+    const [t0, c0] = knots[k - 1], [t1, c1] = knots[k];
+    const c = mixRgb(c0, c1, t1 > t0 ? clamp((x - t0) / (t1 - t0), 0, 1) : 1);
+    return { r: Math.round(c[0]), g: Math.round(c[1]), b: Math.round(c[2]) };
+}
 
 export function getSpectrogramColor(value: number, colorScheme: string) {
     const x = clamp(value, 0, 1);
@@ -247,6 +335,8 @@ export function getSpectrogramColor(value: number, colorScheme: string) {
         const b = Math.round(255 * clamp((x - 0.45) / 0.55, 0, 1));
         return { r, g, b };
     }
+    const hl = parseHighlightScheme(colorScheme);
+    if (hl) return highlightColorAt(hl, x);
     const maps = COLOR_MAPS as Record<string, number[][]>;
     return sampleColorMap(maps[colorScheme] || COLOR_MAPS.inferno, x);
 }

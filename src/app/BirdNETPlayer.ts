@@ -11,6 +11,7 @@
 //   player.play();
 // ═══════════════════════════════════════════════════════════════════════
 
+import { effectiveColorScheme } from '../domain/dsp/DspSettings.ts';
 import { DEFAULT_WAVEFORM_DISPLAY, type WaveformDisplay } from '../domain/waveformScale.ts';
 import { keyScope } from '../shared/keymap.ts';
 import { vendorUrl } from '../infrastructure/tauri/runtime.ts';
@@ -1171,7 +1172,7 @@ export class BirdNETPlayer {
         const host = (s.d.spectrogramContainer && s._showSpectrogram ? s.d.spectrogramContainer : this.container) as HTMLElement;
         const view = new LiveSpectrogramView(host, {
             spanSeconds: opts.spanSeconds,
-            getColorScheme: () => s.d.colorSchemeSelect?.value || 'inferno',
+            getColorScheme: () => effectiveColorScheme(s.d, 'inferno'),
             getMaxFreq: () => parseFloat(s.d.maxFreqSelect?.value || '0') || 0,
         });
         view.addEventListener('stoprequest', () => { void this.stopRecording(); });

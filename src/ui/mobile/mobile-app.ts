@@ -21,6 +21,7 @@ import { t, getLang, setLang } from './i18n.ts';
 import { renderThumb, thumbFromUrl } from './thumb.ts';
 import { SpectrogramGestures } from './gestures.ts';
 import { getSpectrogramColor } from '../../domain/spectrogram.ts';
+import { highlightSchemeFromControls } from '../../domain/dsp/DspSettings.ts';
 import { MobileDetailsView, type MobileDetails } from './details.ts';
 import type { ContextField, ContextValues } from '../../app/recording-context.ts';
 import { prefs } from '../../infrastructure/storage/prefs.ts';
@@ -1403,7 +1404,7 @@ export class MobileApp {
 
   // ── Spectrogram controls (settings screen + quick panel on the player) ──
 
-  private static poke(elm: HTMLElement, type: 'change' | 'input' | 'click') {
+  private static poke(elm: HTMLElement, type: 'change' | 'input' | 'click' | 'pointerdown') {
     if (type === 'click') (elm as HTMLButtonElement).click();
     else elm.dispatchEvent(new Event(type, { bubbles: true }));
   }
@@ -1480,12 +1481,40 @@ export class MobileApp {
     g.appendChild(row);
   }
 
+  /** Options of the 'highlight' scheme: colour, threshold, background (the player's own inputs). */
+  private highlightControls(g: HTMLElement, d: any, rerender: () => void) {
+    const from = d.highlightFromSlider as HTMLInputElement | undefined;
+    if (from) {
+      // Undo baseline on the source control before the first change (as a desktop drag does).
+      this.sliderRow(g, t('set.hlFrom'), from, null, () => `${from.value} %`, () => MobileApp.poke(from, 'pointerdown'));
+      // sliderRow only sends 'input' (live recolour); store + undo step on release.
+      const r = g.lastElementChild?.querySelector('input.m-slider');
+      r?.addEventListener('change', () => { MobileApp.poke(from, 'change'); rerender(); });
+    }
+    const pairs: [string, HTMLInputElement | undefined][] = [
+      [t('set.hlColor'), d.highlightColorInput], [t('set.hlBg'), d.highlightBgInput],
+    ];
+    const row = el('div', 'm-set-row m-hl-colors');
+    for (const [label, src] of pairs) {
+      if (!src) continue;
+      const lab = el('label', 'm-hl-color');
+      const c = el('input');
+      c.type = 'color'; c.value = src.value;
+      c.setAttribute('aria-label', label);
+      c.addEventListener('input', () => { MobileApp.poke(src, 'pointerdown'); src.value = c.value; MobileApp.poke(src, 'input'); });
+      c.addEventListener('change', () => { src.value = c.value; MobileApp.poke(src, 'change'); rerender(); });
+      lab.append(c, el('span', 'm-set-label', label));
+      row.appendChild(lab);
+    }
+    if (row.childElementCount) g.appendChild(row);
+  }
+
   /** Colours, contrast, frequency scale, resolution, noise — the player's own controls. */
   private specControls(g: HTMLElement, rerender: () => void) {
     const d = this.h.player?._state?.d || {};
     const scheme = this.ctl<HTMLSelectElement>('colorSchemeSelect');
     if (scheme) {
-      const nice: Record<string, string> = { grayscale: t('set.bw'), grayscaleInv: t('set.wb'), spectroflare: 'SpectroFlare' };
+      const nice: Record<string, string> = { grayscale: t('set.bw'), grayscaleInv: t('set.wb'), spectroflare: 'SpectroFlare', highlight: t('set.highlight') };
       const row = el('div', 'm-set-row m-set-col');
       row.appendChild(el('span', 'm-set-label', t('set.colors')));
       const box = el('div', 'm-swatches');
@@ -1499,12 +1528,13 @@ export class MobileApp {
         });
         b.querySelector('span')!.textContent = text;
         b.querySelector('i')!.style.background = `linear-gradient(90deg, ${[0, 0.2, 0.4, 0.6, 0.8, 1]
-          .map((x) => { const c = getSpectrogramColor(x, v); return `rgb(${c.r},${c.g},${c.b})`; }).join(', ')})`;
+          .map((x) => { const c = getSpectrogramColor(x, v === 'highlight' ? highlightSchemeFromControls(d) : v); return `rgb(${c.r},${c.g},${c.b})`; }).join(', ')})`;
         b.setAttribute('aria-pressed', String(scheme.value === v));
         box.appendChild(b);
       }
       row.appendChild(box);
       g.appendChild(row);
+      if (scheme.value === 'highlight') this.highlightControls(g, d, rerender);
     }
 
     const mode = d.gainModeSelect as HTMLSelectElement | undefined;
