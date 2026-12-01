@@ -712,7 +712,7 @@ try {
 // Desktop app (Lite): "work in progress" notice with feedback links, until dismissed for this version.
 if (isLite()) {
   try {
-    initWipNotice({ version: SIGNAVIS_VERSION, suppress: () => { try { return mobileApp.isActive || _onboardingOpen; } catch { return true; } } });
+    initWipNotice({ version: SIGNAVIS_VERSION, suppress: () => { try { return mobileApp.isActive || _onboardingOpen || (_onboardingAtStart && !annotatorProfile.onboardingDone); } catch { return true; } } });
   } catch { /* ignore */ }
 }
 
