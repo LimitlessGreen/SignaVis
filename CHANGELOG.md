@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.4.6] - 2026-12-02
+
+### Added
+- **`showLabelOverview` player option**: `false` hides the label section
+  below the overview (label tracks and the built-in table) while the overview
+  navigator stays visible. Host apps such as the BirdNET-Analyzer can switch
+  the label tracks off in code.
+
 ## [1.4.5] - 2026-12-02
 
 ### Added
