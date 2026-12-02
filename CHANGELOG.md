@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
-## [1.4.5] - Unreleased
+## [1.4.5] - 2026-12-02
 
 ### Added
 - **Work-in-progress notice in SignaVis Lite**: on start, the desktop app says
