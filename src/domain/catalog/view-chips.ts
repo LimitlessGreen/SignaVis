@@ -13,7 +13,8 @@ import {
 
 export type ChipKind =
     | 'dataset' | 'site' | 'device' | 'tag' | 'path' | 'tod' | 'period' | 'localdays'
-    | 'nosite' | 'nostart' | 'labels' | 'pos' | 'bbox' | 'status' | 'unassigned' | 'sun' | 'review' | 'detection';
+    | 'nosite' | 'nostart' | 'labels' | 'pos' | 'bbox' | 'status' | 'unassigned' | 'sun' | 'review' | 'detection'
+    | 'source' | 'import';
 
 export interface ViewChip {
     kind: ChipKind;
@@ -66,6 +67,14 @@ export function viewChips(filter: CatalogFilter, facets: Facets | null, datasets
         const name = className?.(tf.detection.class) || tf.detection.class;
         chips.push({ kind: 'detection', field: 'Detected', label: tf.detection.minScore > 0 ? `${name} ≥ ${tf.detection.minScore.toFixed(2)}` : name });
     }
+    for (const id of tf.sourceIds ?? []) {
+        chips.push({ kind: 'source', field: 'Origin', label: facets?.sources?.find((v) => v.id === id)?.name ?? `#${id}`, id });
+    }
+    if (tf.importIds?.length) {
+        const li = facets?.lastImport;
+        const last = li && li.ids.length === tf.importIds.length && li.ids.every((x) => tf.importIds!.includes(x));
+        chips.push({ kind: 'import', field: 'Import', label: last ? `last (${new Date(li.createdMs).toLocaleDateString()})` : 'earlier' });
+    }
     if (tf.review) chips.push({ kind: 'review', field: 'Review', label: tf.review === 'todo' ? 'not done' : tf.review });
     return chips;
 }
@@ -105,6 +114,8 @@ export function withoutChip(
         case 'unassigned': f.unassigned = false; break;
         case 'review': f.review = null; break;
         case 'detection': f.detection = null; break;
+        case 'source': f.sourceIds = drop(f.sourceIds); break;
+        case 'import': f.importIds = []; break;
     }
     return { filter: f, activeDs };
 }

@@ -198,4 +198,31 @@ mod tests {
         let s = &list(&cat).unwrap()[0];
         assert_eq!((s.kind.as_str(), s.config.as_ref().unwrap()["path"].as_str()), ("webdav", Some("/a")));
     }
+
+    #[test]
+    fn filter_by_origin_and_last_import() {
+        use crate::query::{Filter, facets};
+        let mut cat = Catalog::open_in_memory().unwrap();
+        let a = cat.add_root("Moor", "referenced", "m", "/disk/moor").unwrap();
+        let b = cat.add_root("Heide", "referenced", "m", "/disk/heide").unwrap();
+        import_scanned(&mut cat, a, &[f("A/20260501_050000.wav"), f("A/20260501_060000.wav")], &profile()).unwrap();
+        import_scanned(&mut cat, b, &[f("B/20260502_050000.wav")], &profile()).unwrap();
+        // a rescan without new files is not the last import
+        import_scanned(&mut cat, a, &[f("A/20260501_050000.wav")], &profile()).unwrap();
+        let all = facets(&cat, &Filter::default()).unwrap();
+        let got: Vec<(&str, i64)> = all.sources.iter().map(|s| (s.name.as_str(), s.count)).collect();
+        assert_eq!(got, vec![("Moor", 2), ("Heide", 1)]);
+        let moor = all.sources[0].id;
+        let f1 = facets(&cat, &Filter { source_ids: vec![moor], ..Default::default() }).unwrap();
+        assert_eq!(f1.total, 2);
+        assert_eq!(f1.sources.len(), 2, "own selection does not hide the other origins");
+        let last = all.last_import.unwrap();
+        assert_eq!((last.recordings, last.source_id, last.ids.len()), (1, Some(all.sources[1].id), 1));
+        assert_eq!(facets(&cat, &Filter { import_ids: last.ids.clone(), ..Default::default() }).unwrap().total, 1);
+        // one run in several batches (BirdNET Live: one per session) is one import
+        import_scanned(&mut cat, a, &[f("A/20260503_050000.wav")], &profile()).unwrap();
+        import_scanned(&mut cat, a, &[f("A/20260504_050000.wav")], &profile()).unwrap();
+        let last = facets(&cat, &Filter::default()).unwrap().last_import.unwrap();
+        assert_eq!((last.recordings, last.ids.len(), last.source_id), (2, 2, Some(moor)));
+    }
 }

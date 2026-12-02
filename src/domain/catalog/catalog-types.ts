@@ -132,6 +132,10 @@ export interface CatalogFilter {
     sun?: SunWindow | null;
     /** Review state in Annotate: new (never opened), open, done, todo (not done). */
     review?: ReviewFilter | null;
+    /** Recordings these sources delivered (origin). */
+    sourceIds?: number[];
+    /** Recordings of these import batches ("Last import": one run can be several batches). */
+    importIds?: number[];
 }
 export type ReviewFilter = 'new' | 'open' | 'done' | 'todo';
 export type CatalogSort = 'start' | 'path';
@@ -152,7 +156,13 @@ export interface Facets {
     days?: DayCount[]; hours?: number[];
     /** Mean position [lat, lon] of the recordings with one (for sun times). */
     center?: [number, number] | null;
+    /** Origins under the filter without its own origin selection. */
+    sources?: SourceFacet[];
+    /** Newest import batch in the catalog. */
+    lastImport?: LastImport | null;
 }
+export interface SourceFacet { id: number; name: string; kind: SourceInfo['kind']; count: number }
+export interface LastImport { ids: number[]; createdMs: number; recordings: number; sourceId: number | null }
 export interface DayCount { day: string; count: number; offsetMin?: number | null }
 export interface HeatCell { day: string; hour: number; count: number }
 export interface DuplicateGroup { hash: string; size: number; paths: string[]; verified: boolean }

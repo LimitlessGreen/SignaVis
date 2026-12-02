@@ -4287,9 +4287,16 @@ if (isLite()) {
     } catch (e) { stats = `Catalog error: ${e}`; }
     libPanel.innerHTML = `<div class="lib-panel-stats"></div><div class="lib-panel-actions">
       <button class="btn btn--primary" data-lib="open">Open library</button>
-      <button class="btn" data-lib="import">Import folder…</button></div>`;
+      <button class="btn" data-lib="import">Add recordings…</button></div>`;
     libPanel.querySelector('.lib-panel-stats').textContent = stats;
   }
+  // Top bar pill "Receiving": open the library on "Phones".
+  document.addEventListener('signavis:show-phones', () => {
+    if (!libRoot()) return;
+    openLibrary();
+    const show = () => libView?.showPhones();
+    if (spaces) void spaces.reveal('lib-recordings').then(show); else show();
+  });
   libPanel.addEventListener('click', (e) => {
     const act = e.target.closest('[data-lib]')?.dataset.lib;
     if (act) openLibrary(act === 'import');
@@ -6111,6 +6118,34 @@ async function openFromReview(t) {
 }
 
 // ── Lite: "Project ▾" and "⚙" in the top bar (Annotate v2, mockup B3) ──
+/**
+ * Top bar pill while Lite receives phone uploads ("Receiving · 2 phones"); app-wide, so it shows
+ * even when the receiver runs for other projects. Click opens "Phones" in the library.
+ */
+function installReceiverPill(before) {
+  const pill = document.createElement('button');
+  pill.type = 'button';
+  pill.className = 'lib-recv-pill';
+  pill.hidden = true;
+  pill.title = 'Lite receives BirdNET Live uploads from phones in this network. Click: phones and invites.';
+  before.before(pill);
+  pill.addEventListener('click', () => document.dispatchEvent(new CustomEvent('signavis:show-phones')));
+  const update = async () => {
+    const root = projectKind === 'folder' ? projectStore?.rootPath : null;
+    if (!root) { pill.hidden = true; return; }
+    try {
+      const s = await catalogApi.dropStatus(root);
+      const phones = s.invites.filter((i) => !i.revoked).length;
+      const on = s.projects > 0;
+      pill.hidden = !on;
+      if (on) pill.innerHTML = `<span class="lib-dot is-on"></span> Receiving${s.running ? ` · ${phones} ${phones === 1 ? 'phone' : 'phones'}` : ` · ${s.projects} other ${s.projects === 1 ? 'project' : 'projects'}`}`;
+    } catch { pill.hidden = true; }
+  };
+  void update();
+  setInterval(() => void update(), 10000);
+  document.addEventListener('signavis:receiver-changed', () => void update());
+}
+
 async function installTopMenus(shell) {
   const { projectMenu, settingsMenu } = await import('../lite/top-menus.ts');
   const tabs = document.querySelector('.spaces-tabs');
@@ -6134,6 +6169,7 @@ async function installTopMenus(shell) {
   settingsBtn.setAttribute('aria-label', 'Settings');
   settingsBtn.innerHTML = document.querySelector('.topbar-settings-btn svg')?.outerHTML || '⚙';
   document.getElementById('helpMenuBtn')?.before(settingsBtn);
+  installReceiverPill(settingsBtn);
   document.body.classList.add('lite-top-menus');   // hides language, key and theme inline in the top bar
 
   const below = (btn) => { const r = btn.getBoundingClientRect(); return { x: r.left, y: r.bottom + 2 }; };

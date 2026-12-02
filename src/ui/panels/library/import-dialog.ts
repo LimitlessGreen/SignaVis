@@ -46,6 +46,8 @@ export interface ImportDialogOptions {
     onImported: (r: ImportResult | BnlImportReport) => void;
     /** Open "Receive from phones" (Lite as upload destination of the BirdNET Live app). */
     onReceive?: () => void;
+    /** Open on the online-folder form instead of the folder form. */
+    start?: 'folder' | 'webdav';
 }
 
 export class ImportDialog {
@@ -86,7 +88,35 @@ export class ImportDialog {
             if (p[0] && !this.#touched) this.#profile = structuredClone(p[0]);
             this.#render();
         }).catch(() => {});
+        if (o.start === 'webdav') this.#dav = { ...loadDavSource(o.projectRoot), password: '' };
         this.#render();
+    }
+
+    /** Scan `p` (a folder or a dropped one): BirdNET Live is recognised, otherwise path patterns are suggested. */
+    async useFolder(p: string) {
+        this.#touched = true;
+        this.#source = p;
+        this.#previewSeq++;   // a preview of the old folder still running is dropped
+        this.#rootName = p.split(/[\\/]/).filter(Boolean).pop() || 'source';
+        this.#status = 'Scanning folder…';
+        this.#bnl = null;
+        this.#davSynced = null;
+        this.#render();
+        try {
+            const bnl = await catalogApi.birdnetLiveScan(p).catch(() => null);
+            this.#bnl = bnl?.bundles.length ? bnl : null;
+            if (this.#bnl) { this.#status = ''; this.#render(); return; }
+            this.#suggestions = await catalogApi.suggest(p, true);
+        } catch (err) {
+            this.#suggestions = [];
+            this.#status = `Error: ${err}`;
+        }
+        // No profile yet: start from the suggestions (they are only a proposal, all editable).
+        if (!this.#profile.patterns.length && this.#suggestions.length) {
+            this.#profile = profileFromSuggestions(this.#profile, this.#suggestions);
+        }
+        this.#render();
+        await this.#runPreview(false);
     }
 
     #schedulePreview(refresh = false) {
@@ -126,30 +156,7 @@ export class ImportDialog {
         const act = t.dataset.act;
         if (act === 'pick') {
             const p = await pickFolder('Folder to import');
-            if (!p) return;
-            this.#touched = true;
-            this.#source = p;
-            this.#previewSeq++;   // a preview of the old folder still running is dropped
-            this.#rootName = p.split(/[\\/]/).filter(Boolean).pop() || 'source';
-            this.#status = 'Scanning folder…';
-            this.#bnl = null;
-            this.#davSynced = null;
-            this.#render();
-            try {
-                const bnl = await catalogApi.birdnetLiveScan(p).catch(() => null);
-                this.#bnl = bnl?.bundles.length ? bnl : null;
-                if (this.#bnl) { this.#status = ''; this.#render(); return; }
-                this.#suggestions = await catalogApi.suggest(p, true);
-            } catch (err) {
-                this.#suggestions = [];
-                this.#status = `Error: ${err}`;
-            }
-            // No profile yet: start from the suggestions (they are only a proposal, all editable).
-            if (!this.#profile.patterns.length && this.#suggestions.length) {
-                this.#profile = profileFromSuggestions(this.#profile, this.#suggestions);
-            }
-            this.#render();
-            await this.#runPreview(false);
+            if (p) await this.useFolder(p);
         } else if (act === 'rescan') {
             await this.#runPreview(true);
         } else if (act === 'run-import') {
@@ -524,9 +531,6 @@ export class ImportDialog {
               <button class="btn btn--sm" data-act="pick">Choose…</button>
               ${this.#source ? '<button class="btn btn--sm btn--ghost" data-act="rescan" title="Scan the folder again">Rescan</button>' : ''}
               </span></label>
-            <div class="lib-row"><span class="lib-hint">BirdNET Live:</span>
-              ${this.#o.onReceive ? '<button class="btn btn--sm btn--ghost" data-act="receive" title="Phones in the same network upload their sessions straight into this project">Receive from phones…</button>' : ''}
-              <button class="btn btn--sm btn--ghost" data-act="dav-open" title="Fetch BirdNET Live uploads from a WebDAV folder (Nextcloud …)">Fetch from WebDAV…</button></div>
             <label class="lib-field"><span>Source name</span><input class="input" data-k="rootName" value="${esc(this.#rootName)}"
               title="Name of this source in the project. If the folder moves (other drive, other computer), only its location changes."></label>
             <p class="lib-hint">The files stay where they are; the project only references them.</p>

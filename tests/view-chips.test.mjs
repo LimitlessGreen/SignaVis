@@ -65,3 +65,13 @@ test('period chip: an end inside a day names that day', () => {
     const chips = viewChips({ fromMs: Date.UTC(2023, 2, 9), toMs: Date.UTC(2023, 2, 9, 18) }, facets, datasets);
     assert.match(chips.find((c) => c.kind === 'period').label, /03-09 – .*03-09|9.*–.*9/);
 });
+
+test('origin and last import are removable chips', () => {
+    const f = { ...facets, sources: [{ id: 4, name: 'Phones', kind: 'phones', count: 9 }], lastImport: { ids: [11, 12], createdMs: Date.UTC(2026, 11, 2), recordings: 3, sourceId: 4 } };
+    const chips = viewChips({ sourceIds: [4], importIds: [11, 12] }, f, datasets);
+    assert.deepEqual(chips.map((c) => [c.kind, c.field]), [['source', 'Origin'], ['import', 'Import']]);
+    assert.equal(chips[0].label, 'Phones');
+    assert.match(chips[1].label, /^last /);
+    assert.deepEqual(withoutChip({ sourceIds: [4, 5] }, null, null, 'source', 4).filter.sourceIds, [5]);
+    assert.deepEqual(withoutChip({ importIds: [11] }, null, null, 'import').filter.importIds, []);
+});

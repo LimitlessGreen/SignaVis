@@ -27,11 +27,16 @@ import { prefs } from '../../../infrastructure/storage/prefs.ts';
 import { ImportDialog, bnlImportSummary, timeZones } from './import-dialog.ts';
 import { EntitiesDialog } from './entities-dialog.ts';
 import { ReceiveDialog } from './receive-dialog.ts';
+import { AddRecordings, type AddWay } from './add-recordings.ts';
 import { SelectionPanel } from './selection-panel.ts';
 import { StatsDialog } from './stats-dialog.ts';
 import { MapDialog } from './map-dialog.ts';
 import { ExpandedView } from './expanded-view.ts';
 import { DatasetDialog } from './dataset-dialog.ts';
+
+/** Origin of recordings: icon and description per source kind. */
+const SOURCE_ICON: Record<string, string> = { folder: '🗀', webdav: '☁', phones: '📱' };
+const SOURCE_KIND: Record<string, string> = { folder: 'Folder or ZIP', webdav: 'Online folder (WebDAV)', phones: 'Phones (BirdNET Live upload)' };
 
 const esc = (s: unknown) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
 const ROW_H = 26;
@@ -166,7 +171,7 @@ export class LibraryView {
             <button class="btn btn--sm btn--ghost" data-act="open-entities" title="Sites, recorders and deployments: names, coordinates, habitat, model, merge duplicates">Sites &amp; recorders…</button>
             <button class="btn btn--sm btn--ghost" data-act="open-map" title="Sites, recordings with their own position (mobile, GPS), GPS tracks; filter by area">Map…</button>
             <button class="btn btn--sm btn--ghost" data-act="open-stats" title="Coverage per site and week, recorder gaps, files, labels, detections">Statistics…</button>
-            <button class="btn btn--sm" data-act="open-import">Import folder…</button>
+            <button class="btn btn--sm btn--primary" data-act="open-import" title="From a folder or ZIP, a shared online folder, or straight from phones">+ Add recordings…</button>
             ${o.embedded ? '' : '<button class="btn btn--sm btn--ghost" data-act="close" title="Close (Esc)">✕</button>'}
           </header>
           <div class="lib-body">
@@ -560,6 +565,7 @@ export class LibraryView {
         const preset = TIME_PRESETS.findIndex((p) => p.from === (tf.hourFrom ?? null) && p.to === (tf.hourTo ?? null));
         host.innerHTML = `
           ${this.#datasetSection()}
+          ${this.#originSection()}
           ${tf.status ? `<section><h4>Status: ${esc(tf.status)} <button class="btn btn--sm btn--ghost" data-act="clear-status">all</button></h4></section>` : ''}
           <section><h4>Search</h4><input class="input" data-k="path" placeholder="Path contains…" value="${esc(tf.pathContains ?? '')}"></section>
           ${this.#dateHist()}
@@ -583,6 +589,31 @@ export class LibraryView {
     }
 
     #chipText = '';
+
+    /** "Last import" and where recordings came from (folder, online folder, phones) – a filter like sites. */
+    #originSection(): string {
+        const f = this.#v.facets;
+        const tf = this.#v.filter;
+        const src = f?.sources ?? [];
+        const li = f?.lastImport;
+        if (!src.length && !li) return '';
+        const sel = tf.sourceIds ?? [];
+        const max = Math.max(1, ...src.map((v) => v.count));
+        const ago = (ms: number) => {
+            const min = Math.round((Date.now() - ms) / 60000);
+            return min < 1 ? 'just now' : min < 60 ? `${min} min ago` : min < 60 * 24 ? `${Math.round(min / 60)} h ago` : new Date(ms).toLocaleDateString();
+        };
+        const isLast = !!li && (tf.importIds ?? []).length > 0 && li.ids.every((x) => tf.importIds!.includes(x));
+        const name = li?.sourceId != null ? src.find((s) => s.id === li.sourceId)?.name : null;
+        return `<section class="lib-origin"><h4>Origin${sel.length || tf.importIds?.length ? ' <button class="btn btn--sm btn--ghost" data-act="clear-source">all</button>' : ''}</h4>
+          ${li ? `<label class="lib-facet lib-facet--last${isLast ? ' is-on' : ''}" title="Recordings that came with the newest import${name ? ` (${esc(name)})` : ''}">
+            <input type="checkbox" data-k="last-import"${isLast ? ' checked' : ''}>
+            <span>Last import <small class="lib-muted">${esc(ago(li.createdMs))}</small></span><span class="num">${li.recordings.toLocaleString()}</span></label>` : ''}
+          ${src.map((v) => `<label class="lib-facet${sel.includes(v.id) ? ' is-on' : ''}" style="--share:${(v.count / max) * 100}%" title="${esc(SOURCE_KIND[v.kind] ?? v.kind)}">
+            <input type="checkbox" data-facet="source" value="${v.id}"${sel.includes(v.id) ? ' checked' : ''}>
+            <span><span class="lib-src-icon" aria-hidden="true">${SOURCE_ICON[v.kind] ?? '▢'}</span> ${esc(v.name)}</span><span class="num">${v.count.toLocaleString()}</span></label>`).join('')}
+        </section>`;
+    }
 
     /** Bars as SVG (one unit wide each, scaled to the panel); `data-i` per bar for the brush. */
     #bars(kind: 'day' | 'hour', bars: { count: number; on: boolean; tip: string }[]): string {
@@ -1114,6 +1145,7 @@ export class LibraryView {
         else if (act === 'clear-status') { this.#v.filter.status = null; void this.reload(); }
         else if (act === 'clear-site') { this.#v.filter.siteIds = []; void this.reload(); }
         else if (act === 'clear-device') { this.#v.filter.deviceIds = []; void this.reload(); }
+        else if (act === 'clear-source') { this.#v.filter.sourceIds = []; this.#v.filter.importIds = []; void this.reload(); }
         else if (act === 'clear-tag') { this.#v.filter.tagIds = []; void this.reload(); }
         else if (act === 'clear-period') { Object.assign(this.#v.filter, { localDayFrom: null, localDayTo: null, fromMs: null, toMs: null }); void this.reload(); }
         else if (act === 'clear-tod') { Object.assign(this.#v.filter, { hourFrom: null, hourTo: null }); void this.reload(); }
@@ -1125,12 +1157,14 @@ export class LibraryView {
         if (t.closest('.lib-import-host')) return;
         if (t.dataset.k === 'tile-zoom') { this.#setTile({ zoom: Number(t.value) }); return; }
         const f = this.#v.filter;
-        if (t.dataset.k === 'unassigned') {
+        if (t.dataset.k === 'last-import') {
+            f.importIds = t.checked ? [...(this.#v.facets?.lastImport?.ids ?? [])] : [];
+        } else if (t.dataset.k === 'unassigned') {
             f.unassigned = t.checked;
         } else if (t.dataset.k === 'pos') {
             f.hasPosition = t.value === '' ? null : t.value === '1';
         } else if (t.dataset.facet) {
-            const key = ({ site: 'siteIds', device: 'deviceIds', tag: 'tagIds' } as const)[t.dataset.facet as 'site' | 'device' | 'tag'];
+            const key = ({ site: 'siteIds', device: 'deviceIds', tag: 'tagIds', source: 'sourceIds' } as const)[t.dataset.facet as 'site' | 'device' | 'tag' | 'source'];
             const set = new Set(f[key] ?? []);
             if (t.checked) set.add(Number(t.value)); else set.delete(Number(t.value));
             f[key] = [...set];
@@ -1193,17 +1227,34 @@ export class LibraryView {
         }
     }
 
+    /** "Add recordings": choose the way first (mockup S2). */
     #showImport() {
-        const host = this.#q<HTMLElement>('.lib-import-host')!;
-        this.#importDialog = new ImportDialog({
+        const add = new AddRecordings({ onPick: (w) => this.#onAddWay(w) });
+        this.#showHost('Add recordings', add.el);
+        this.#hostDispose = () => add.dispose();
+    }
+
+    #onAddWay(w: AddWay) {
+        if (w.kind === 'phones') { this.#showReceive(); return; }
+        let path = w.kind === 'folder' ? w.path : undefined;
+        if (path && /\.zip$/i.test(path)) {
+            // A session ZIP of BirdNET Live: its folder is the source (other session ZIPs there come along).
+            const name = path.split(/[\\/]/).pop() ?? '';
+            if (!/^(?:[0-9a-f]+__)?BirdNET_Live_/i.test(name)) {
+                this.#setStats('Only BirdNET Live session ZIPs can be added directly; unpack other ZIPs and add the folder.');
+                return;
+            }
+            path = path.slice(0, path.length - name.length - 1) || path;
+        }
+        const dlg = new ImportDialog({
             projectRoot: this.#o.projectRoot,
             onImported: () => this.#afterImport(),
             onReceive: () => this.#showReceive(),
+            start: w.kind === 'webdav' ? 'webdav' : 'folder',
         });
-        host.innerHTML = `<div class="lib-import-head"><h3>Import folder</h3><span class="lib-spacer"></span>
-          <button class="btn btn--sm btn--ghost" data-act="import-close" title="Close">✕</button></div>`;
-        host.appendChild(this.#importDialog.el);
-        host.hidden = false;
+        this.#showHost(w.kind === 'webdav' ? 'Connect an online folder' : 'Add from a folder', dlg.el);
+        this.#importDialog = dlg;
+        if (path) void dlg.useFolder(path);
     }
 
     #afterImport() {
@@ -1213,12 +1264,26 @@ export class LibraryView {
         void catalogApi.hashStart(this.#o.projectRoot).catch(() => {}).finally(() => void this.#loadIntegrity());
     }
 
+    /** "Phones": receive BirdNET Live uploads, invite phones (mockup S5). */
+    showPhones() { this.#showReceive(); }
+
     #showReceive() {
-        this.#showHost('Receive from phones (BirdNET Live)', new ReceiveDialog({ projectRoot: this.#o.projectRoot, onImported: () => this.#afterImport() }).el);
+        const dlg = new ReceiveDialog({
+            projectRoot: this.#o.projectRoot,
+            onImported: () => this.#afterImport(),
+            onState: () => document.dispatchEvent(new CustomEvent('signavis:receiver-changed')),
+        });
+        this.#showHost('Phones', dlg.el);
+        this.#hostDispose = () => dlg.dispose();
     }
+
+    /** Cleanup of what the dialog host shows now (listeners, timers). */
+    #hostDispose: (() => void) | null = null;
 
     #showHost(title: string, content: HTMLElement) {
         const host = this.#q<HTMLElement>('.lib-import-host')!;
+        this.#hostDispose?.();
+        this.#hostDispose = null;
         this.#importDialog = null;
         this.#mapDialog?.dispose();   // replaced by another dialog: stop its map and observer
         this.#mapDialog = null;
@@ -1318,6 +1383,8 @@ export class LibraryView {
     }
 
     #hideImport() {
+        this.#hostDispose?.();
+        this.#hostDispose = null;
         this.#mapDialog?.dispose();
         this.#mapDialog = null;
         const host = this.#q<HTMLElement>('.lib-import-host')!;
