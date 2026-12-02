@@ -17,6 +17,7 @@ export const DEFAULT_OPTIONS = {
     showDisplayGain:    true,   // Floor / Ceil / AC sliders
     showStatusbar:      true,   // Bottom status bar
     showOverview:       true,   // Bottom overview navigator
+    showLabelOverview:  true,   // Label tracks/table below the overview
     overviewMode:       'waveform', // waveform | spectrogram (whole file, max-pooled)
     viewMode:           'both', // both | waveform | spectrogram
     transportStyle:     'default', // default | hero
@@ -575,7 +576,7 @@ export function createPlayerHTML(opts = {}) {
             </div>
             <span class="overview-detail-range" data-aw="overviewDetailRange"></span>
         </div>
-        <div class="overview-label-section" data-aw="overviewLabelSection"${hide(o.showOverview)}>
+        <div class="overview-label-section" data-aw="overviewLabelSection"${hide(o.showOverview && o.showLabelOverview)}>
             <div class="overview-label-bar">
                 <button class="overview-label-tab" data-aw="overviewLabelToggle" type="button" title="Toggle label overview" aria-expanded="true">
                     <svg class="overview-label-tab-chevron" width="9" height="9" viewBox="0 0 9 9" fill="none" aria-hidden="true">
