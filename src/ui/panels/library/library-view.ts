@@ -24,8 +24,9 @@ import { brushDays, brushHours, dayBars, filterDays, hourBars, isOnlyBar, setPer
 import { calendarBrush, cellAt, cellInView, sunLines, type CalCell } from '../../../domain/catalog/calendar.ts';
 import { catalogApi } from '../../../infrastructure/tauri/catalogApi.ts';
 import { prefs } from '../../../infrastructure/storage/prefs.ts';
-import { ImportDialog, timeZones } from './import-dialog.ts';
+import { ImportDialog, bnlImportSummary, timeZones } from './import-dialog.ts';
 import { EntitiesDialog } from './entities-dialog.ts';
+import { ReceiveDialog } from './receive-dialog.ts';
 import { SelectionPanel } from './selection-panel.ts';
 import { StatsDialog } from './stats-dialog.ts';
 import { MapDialog } from './map-dialog.ts';
@@ -111,6 +112,7 @@ export class LibraryView {
     #shifts: ClockShift[] = [];
     #hash: HashProgress | null = null;
     #unlisten: (() => void) | null = null;
+    #unlistenDrop: (() => void) | null = null;
     #side: SelectionPanel;
     #mapDialog: MapDialog | null = null;
     /** Table or tile grid (spectrogram thumbnails). */
@@ -261,6 +263,15 @@ export class LibraryView {
             if (p.error) this.#setStats(`Analysing files stopped: ${p.error} (start it again to continue)`);
             if (p.finished) void this.#loadIntegrity(); else this.#renderIntegrity();
         }).then((u) => { if (this.#disposed) u(); else this.#unlisten = u; }).catch(() => {});
+        // Sessions that phones uploaded to Lite were imported in the background.
+        void catalogApi.onDropImported((p) => {
+            if (p.projectRoot !== this.#o.projectRoot) return;
+            if (p.error) { this.#setStats(`Import of phone uploads failed: ${p.error}`); return; }
+            if (p.report?.sessions) {
+                this.#setStats(`Phone uploads: ${bnlImportSummary(p.report)}`);
+                this.#afterImport();
+            }
+        }).then((u) => { if (this.#disposed) u(); else this.#unlistenDrop = u; }).catch(() => {});
         this.#applyView();
         // A shared view that is already loaded is only shown; a new one loads now.
         if (this.#v.facets || this.#v.loading) { this.#onView('query'); this.#renderRows(); }
@@ -329,6 +340,8 @@ export class LibraryView {
         this.#resizeObs = null;
         this.#unlisten?.();
         this.#unlisten = null;
+        this.#unlistenDrop?.();
+        this.#unlistenDrop = null;
         this.#unsubscribe();
         this.#mapPart?.dispose();
         this.#mapPart = null;
@@ -1184,17 +1197,24 @@ export class LibraryView {
         const host = this.#q<HTMLElement>('.lib-import-host')!;
         this.#importDialog = new ImportDialog({
             projectRoot: this.#o.projectRoot,
-            onImported: () => {
-                this.#v.catalogChanged();
-                void this.reload();
-                // Headers + fingerprints of new files in the background (renames are recognised on the next import).
-                void catalogApi.hashStart(this.#o.projectRoot).catch(() => {}).finally(() => void this.#loadIntegrity());
-            },
+            onImported: () => this.#afterImport(),
+            onReceive: () => this.#showReceive(),
         });
         host.innerHTML = `<div class="lib-import-head"><h3>Import folder</h3><span class="lib-spacer"></span>
           <button class="btn btn--sm btn--ghost" data-act="import-close" title="Close">✕</button></div>`;
         host.appendChild(this.#importDialog.el);
         host.hidden = false;
+    }
+
+    #afterImport() {
+        this.#v.catalogChanged();
+        void this.reload();
+        // Headers + fingerprints of new files in the background (renames are recognised on the next import).
+        void catalogApi.hashStart(this.#o.projectRoot).catch(() => {}).finally(() => void this.#loadIntegrity());
+    }
+
+    #showReceive() {
+        this.#showHost('Receive from phones (BirdNET Live)', new ReceiveDialog({ projectRoot: this.#o.projectRoot, onImported: () => this.#afterImport() }).el);
     }
 
     #showHost(title: string, content: HTMLElement) {

@@ -394,7 +394,7 @@ pub fn plan(s: &Session, prefix: &str, entries: &[String]) -> Plan {
 
 // ── Import ───────────────────────────────────────────────────────────────
 
-#[derive(Debug, Default, Serialize)]
+#[derive(Debug, Default, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportReport {
     pub sessions: usize,

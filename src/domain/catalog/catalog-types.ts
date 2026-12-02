@@ -54,6 +54,15 @@ export interface BnlDavInput { address: string; user?: string; password?: string
 export interface BnlDavSource { url: string; user?: string; name: string; kind: 'share' | 'webdav' }
 export interface BnlDavProbe { source: BnlDavSource; sessions: number; registrations: number; bytes: number; hasStoredPassword: boolean }
 export interface BnlDavSync { source: BnlDavSource; mirror: string; downloaded: number; unchanged: number; bytes: number; failed: [string, string][] }
+/** Lite receives uploads itself (write-only WebDAV for the BirdNET Live app). */
+export interface DropInvite { id: string; label: string; createdAt: string; revoked: boolean; uploads: number; lastUpload?: string | null }
+export interface DropStats { files: number; sessions: number; bytes: number; lastUpload?: string | null; lastImport?: string | null; lastError?: string | null }
+export interface DropStatus {
+    running: boolean; runningProject?: string | null; url?: string | null; host?: string | null; port: number;
+    addresses: string[]; invites: DropInvite[]; stats: DropStats; uploadsDir: string;
+}
+export interface DropNewInvite { id: string; label: string; link: string; qrSvg: string }
+export interface DropImported { projectRoot: string; report?: BnlImportReport | null; error?: string | null }
 export interface BnlScan { bundles: BnlBundle[]; registrations: BnlRegistration[]; olderCopies: number }
 export interface BnlImportReport {
     sessions: number; alreadyKnown: number; withoutAudio: string[]; failed: [string, string][];

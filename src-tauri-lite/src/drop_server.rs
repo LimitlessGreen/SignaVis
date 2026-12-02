@@ -1,0 +1,691 @@
+// ═══════════════════════════════════════════════════════════════════════
+// drop_server.rs — Lite receives BirdNET Live uploads itself
+//
+// A small write-only WebDAV endpoint (the subset the BirdNET Live app and
+// upstream tools/webdav_drop_server speak): OPTIONS, MKCOL, PUT, HEAD for
+// contributors; PROPFIND/GET/DELETE/MOVE/COPY/PROPPATCH are always refused.
+// Each invite is a token (id + secret, salted SHA-256, constant-time compare,
+// revocable); its writes land in <project>/.signavis/phone-uploads/<token>/
+// whatever path the phone sends. Finished session ZIPs are imported into the
+// catalog automatically (aw_catalog::birdnet_live) a few seconds after the
+// last upload. Off by default; bound to the LAN address the user picks.
+// Plain http is fine for the app on LAN hosts only (its isLanHost rule).
+// ═══════════════════════════════════════════════════════════════════════
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, VecDeque};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant};
+use tauri::{Emitter, Manager};
+
+pub const SLUG: &str = "birdnet-live";
+const CONFIG_FILE: &str = ".signavis/drop-server.json";
+pub const UPLOADS_DIR: &str = ".signavis/phone-uploads";
+const JOIN_LINK_BASE: &str = "https://birdnet-team.github.io/birdnet-live-app/join";
+const DEFAULT_PORT: u16 = 8787;
+const CONTRIBUTOR_METHODS: &str = "OPTIONS, MKCOL, PUT, HEAD";
+/// Quiet time after the last finished session upload before importing.
+const IMPORT_DEBOUNCE: Duration = Duration::from_secs(3);
+
+// ── Config (per project) ─────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Token {
+    pub id: String,
+    pub label: String,
+    hash: String,
+    pub created_at: String,
+    #[serde(default)] pub revoked: bool,
+    #[serde(default)] pub uploads: u64,
+    #[serde(default)] pub last_upload: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DropConfig {
+    salt: String,
+    #[serde(default = "default_port")] pub port: u16,
+    #[serde(default)] pub host: Option<String>,
+    #[serde(default = "default_max_mb")] pub max_file_mb: u64,
+    #[serde(default = "default_rate")] pub rate_per_minute: usize,
+    #[serde(default)] pub tokens: Vec<Token>,
+}
+fn default_port() -> u16 { DEFAULT_PORT }
+fn default_max_mb() -> u64 { 600 }
+fn default_rate() -> usize { 600 }
+
+impl DropConfig {
+    fn new() -> Result<Self, String> {
+        Ok(Self { salt: random_hex(16)?, port: DEFAULT_PORT, host: None, max_file_mb: 600, rate_per_minute: 600, tokens: vec![] })
+    }
+    fn load(project_root: &Path) -> Result<Self, String> {
+        match std::fs::read(project_root.join(CONFIG_FILE)) {
+            Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("{CONFIG_FILE}: {e}")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::new(),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+    fn save(&self, project_root: &Path) -> Result<(), String> {
+        let path = project_root.join(CONFIG_FILE);
+        if let Some(p) = path.parent() { std::fs::create_dir_all(p).map_err(|e| e.to_string())?; }
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_vec_pretty(self).unwrap()).map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
+    }
+    /// Contributor token id when the credentials match a live token.
+    fn verify(&self, id: &str, secret: &str) -> Option<&Token> {
+        let digest = hash_secret(&self.salt, secret);
+        self.tokens.iter().find(|t| t.id == id && !t.revoked).filter(|t| ct_eq(t.hash.as_bytes(), digest.as_bytes()))
+    }
+}
+
+fn hash_secret(salt: &str, secret: &str) -> String {
+    Sha256::digest(format!("{salt}:{secret}").as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+fn random_hex(bytes: usize) -> Result<String, String> {
+    let mut b = vec![0u8; bytes];
+    getrandom::getrandom(&mut b).map_err(|e| e.to_string())?;
+    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
+}
+
+/// URL-safe secret (base64url without padding, 24 random bytes like upstream).
+fn new_secret() -> Result<String, String> {
+    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut b = [0u8; 24];
+    getrandom::getrandom(&mut b).map_err(|e| e.to_string())?;
+    Ok(b.chunks(3).flat_map(|c| {
+        let n = (c[0] as u32) << 16 | (c[1] as u32) << 8 | c[2] as u32;
+        [18, 12, 6, 0].map(|s| A[((n >> s) & 63) as usize] as char)
+    }).collect())
+}
+
+fn now_iso() -> String { chrono_like_now() }
+fn chrono_like_now() -> String {
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) as i64;
+    let (d, s) = (secs.div_euclid(86400), secs.rem_euclid(86400));
+    // civil-from-days (Howard Hinnant)
+    let z = d + 719468; let era = z.div_euclid(146097); let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365; let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153; let day = doy - (153 * mp + 2) / 5 + 1; let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
+    format!("{y:04}-{m:02}-{day:02}T{:02}:{:02}:{:02}Z", s / 3600, s / 60 % 60, s % 60)
+}
+
+// ── Paths ────────────────────────────────────────────────────────────────
+
+/// Same rule as upstream SEGMENT_RE: letters, digits and a few signs; may start with a dot
+/// (the app's `.birdnet-live` folder) but `.`/`..` are refused.
+fn segment_ok(s: &str) -> bool {
+    if s == "." || s == ".." || s.is_empty() || s.len() > 255 { return false; }
+    let mut chars = s.chars();
+    let first = chars.next().unwrap();
+    (first.is_ascii_alphanumeric() || first == '_' || first == '.')
+        && chars.all(|c| c.is_ascii_alphanumeric() || "._#@()[]+=,& -".contains(c))
+}
+
+fn percent_decode(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            let hex = std::str::from_utf8(b.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else { out.push(b[i]); i += 1; }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// Request path → segments below the slug, or None (404). Segments are checked separately.
+fn route(url: &str) -> Option<(Vec<String>, bool)> {
+    let path = url.split(['?', '#']).next().unwrap_or("");
+    let is_dir = path.ends_with('/');
+    let segs: Option<Vec<String>> = path.split('/').filter(|s| !s.is_empty()).map(percent_decode).collect();
+    let segs = segs?;
+    if segs.first().map(String::as_str) != Some(SLUG) { return None; }
+    Some((segs[1..].to_vec(), is_dir))
+}
+
+// ── Request handling ─────────────────────────────────────────────────────
+
+struct RateLimiter { per_minute: usize, hits: HashMap<String, VecDeque<Instant>> }
+impl RateLimiter {
+    fn allow(&mut self, key: &str) -> bool {
+        let now = Instant::now();
+        let q = self.hits.entry(key.to_string()).or_default();
+        while q.front().is_some_and(|t| now.duration_since(*t) > Duration::from_secs(60)) { q.pop_front(); }
+        if q.len() >= self.per_minute { return false; }
+        q.push_back(now);
+        true
+    }
+}
+
+struct Shared {
+    project_root: PathBuf,
+    config: Mutex<DropConfig>,
+    token_limit: Mutex<RateLimiter>,
+    /// Failed logins per client address (guessing), 30 per minute.
+    auth_fail: Mutex<RateLimiter>,
+    stats: Mutex<Stats>,
+    on_session: Mutex<Option<mpsc::Sender<()>>>,
+}
+
+#[derive(Debug, Default, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Stats {
+    pub files: u64,
+    pub sessions: u64,
+    pub bytes: u64,
+    pub last_upload: Option<String>,
+    pub last_import: Option<String>,
+    pub last_error: Option<String>,
+}
+
+fn uploads_root(project_root: &Path) -> PathBuf { project_root.join(UPLOADS_DIR) }
+
+type Resp = tiny_http::Response<std::io::Cursor<Vec<u8>>>;
+fn resp(code: u16) -> Resp { tiny_http::Response::from_data(Vec::new()).with_status_code(code) }
+fn header(k: &str, v: &str) -> tiny_http::Header { tiny_http::Header::from_bytes(k.as_bytes(), v.as_bytes()).unwrap() }
+
+fn basic_auth(req: &tiny_http::Request) -> Option<(String, String)> {
+    use base64_lite::decode;
+    let h = req.headers().iter().find(|h| h.field.equiv("Authorization"))?;
+    let v = h.value.as_str().strip_prefix("Basic ")?;
+    let raw = String::from_utf8(decode(v.trim())?).ok()?;
+    let (u, p) = raw.split_once(':')?;
+    Some((u.to_string(), p.to_string()))
+}
+
+/// Minimal base64 decoder (std only) for the Authorization header.
+mod base64_lite {
+    pub fn decode(s: &str) -> Option<Vec<u8>> {
+        let val = |c: u8| -> Option<u32> { Some(match c {
+            b'A'..=b'Z' => c - b'A', b'a'..=b'z' => c - b'a' + 26, b'0'..=b'9' => c - b'0' + 52,
+            b'+' | b'-' => 62, b'/' | b'_' => 63, _ => return None }.into()) };
+        let s = s.trim_end_matches('=').as_bytes();
+        let mut out = Vec::with_capacity(s.len() * 3 / 4);
+        for chunk in s.chunks(4) {
+            let mut n = 0u32;
+            for (i, &c) in chunk.iter().enumerate() { n |= val(c)? << (18 - 6 * i); }
+            let bytes = [(n >> 16) as u8, (n >> 8) as u8, n as u8];
+            match chunk.len() { 4 => out.extend_from_slice(&bytes), 3 => out.extend_from_slice(&bytes[..2]), 2 => out.push(bytes[0]), _ => return None }
+        }
+        Some(out)
+    }
+}
+
+fn drain(req: &mut tiny_http::Request) {
+    let _ = std::io::copy(&mut req.as_reader().take(1 << 16), &mut std::io::sink());
+}
+
+fn handle(shared: &Shared, mut req: tiny_http::Request) {
+    let code_or_resp = process(shared, &mut req);
+    let _ = req.respond(code_or_resp);
+}
+
+fn process(shared: &Shared, req: &mut tiny_http::Request) -> Resp {
+    let client = req.remote_addr().map_or_else(|| "?".into(), |a| a.ip().to_string());
+    let method = req.method().as_str().to_ascii_uppercase();
+    let unauthorized = || resp(401).with_header(header("WWW-Authenticate", "Basic realm=\"SignaVis Lite\""));
+    // Credentials first: nothing is revealed (not even 404) without a valid token.
+    let token_id = {
+        let cfg = shared.config.lock().unwrap();
+        match basic_auth(req).and_then(|(u, p)| cfg.verify(&u, &p).map(|t| t.id.clone())) {
+            Some(id) => id,
+            None => {
+                drop(cfg);
+                let allowed = shared.auth_fail.lock().unwrap().allow(&client);
+                drain(req);
+                return if allowed { unauthorized() } else { resp(429) };
+            }
+        }
+    };
+    if !shared.token_limit.lock().unwrap().allow(&token_id) { drain(req); return resp(429); }
+    let Some((rest, is_dir)) = route(req.url()) else { drain(req); return resp(404) };
+    if !rest.iter().all(|s| segment_ok(s)) { drain(req); return resp(403); }
+    let base = uploads_root(&shared.project_root).join(&token_id);
+    let local = rest.iter().fold(base.clone(), |p, s| p.join(s));
+
+    match method.as_str() {
+        "OPTIONS" => { drain(req); resp(200).with_header(header("DAV", "1")).with_header(header("Allow", CONTRIBUTOR_METHODS)) }
+        "MKCOL" => {
+            drain(req);
+            if rest.is_empty() || local.exists() { return resp(405); }
+            if let Some(parent) = local.parent() {
+                if parent == base { let _ = std::fs::create_dir_all(&base); }
+                if !parent.is_dir() { return resp(409); }
+            }
+            match std::fs::create_dir(&local) { Ok(()) => resp(201), Err(_) => resp(500) }
+        }
+        "HEAD" => {
+            drain(req);
+            if local.is_file() || local.is_dir() { resp(200) } else { resp(404) }
+        }
+        "PUT" => put(shared, req, &token_id, &base, &local, rest.is_empty() || is_dir),
+        // Reading, listing, deleting, moving: never over HTTP.
+        _ => { drain(req); resp(403) }
+    }
+}
+
+fn put(shared: &Shared, req: &mut tiny_http::Request, token_id: &str, base: &Path, local: &Path, is_dir: bool) -> Resp {
+    let Some(len) = req.body_length() else { return resp(411) };
+    if is_dir { drain(req); return resp(403); }
+    let max = shared.config.lock().unwrap().max_file_mb * 1024 * 1024;
+    if len as u64 > max { return resp(413); }
+    if local.is_dir() { drain(req); return resp(409); }
+    let Some(parent) = local.parent() else { return resp(403) };
+    // The app creates folders with MKCOL first; the token folder itself appears on demand.
+    if parent == base { let _ = std::fs::create_dir_all(base); }
+    if !parent.is_dir() { drain(req); return resp(409); }
+    let existed = local.exists();
+    let name = local.file_name().unwrap().to_string_lossy().to_string();
+    let tmp = parent.join(format!(".{name}.{}.part", random_hex(8).unwrap_or_default()));
+    let written = (|| -> std::io::Result<u64> {
+        let mut f = std::fs::File::create(&tmp)?;
+        let n = std::io::copy(&mut req.as_reader().take(len as u64), &mut f)?;
+        if n != len as u64 { return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "client closed early")); }
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, local)?;
+        Ok(n)
+    })();
+    let n = match written {
+        Ok(n) => n,
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            shared.stats.lock().unwrap().last_error = Some(format!("{name}: {e}"));
+            return resp(500);
+        }
+    };
+    let session = name.to_ascii_lowercase().ends_with(".zip");
+    let now = now_iso();
+    {
+        let mut s = shared.stats.lock().unwrap();
+        s.files += 1; s.bytes += n; s.last_upload = Some(now.clone());
+        if session { s.sessions += 1; }
+    }
+    {
+        let mut cfg = shared.config.lock().unwrap();
+        if let Some(t) = cfg.tokens.iter_mut().find(|t| t.id == token_id) { t.uploads += 1; t.last_upload = Some(now); }
+        let _ = cfg.save(&shared.project_root);
+    }
+    if session {
+        if let Some(tx) = shared.on_session.lock().unwrap().as_ref() { let _ = tx.send(()); }
+    }
+    resp(if existed { 204 } else { 201 })
+}
+
+// ── Running server ───────────────────────────────────────────────────────
+
+struct Running {
+    server: Arc<tiny_http::Server>,
+    shared: Arc<Shared>,
+    url: String,
+    host: String,
+    port: u16,
+}
+
+#[derive(Default)]
+pub struct DropState(Mutex<Option<Running>>);
+
+impl Drop for Running {
+    fn drop(&mut self) { self.server.unblock(); }
+}
+
+fn start_server(project_root: &Path, host: &str, port: u16, on_session: Option<mpsc::Sender<()>>) -> Result<Running, String> {
+    let mut cfg = DropConfig::load(project_root)?;
+    let server = Arc::new(tiny_http::Server::http((host, port)).map_err(|e| {
+        format!("Could not open {host}:{port}: {e}. Another program may use the port; try another one.")
+    })?);
+    let port = server.server_addr().to_ip().map_or(port, |a| a.port());
+    cfg.host = Some(host.to_string());
+    cfg.port = port;
+    cfg.save(project_root)?;
+    std::fs::create_dir_all(uploads_root(project_root)).map_err(|e| e.to_string())?;
+    let rate = cfg.rate_per_minute;
+    let shared = Arc::new(Shared {
+        project_root: project_root.to_path_buf(),
+        config: Mutex::new(cfg),
+        token_limit: Mutex::new(RateLimiter { per_minute: rate, hits: HashMap::new() }),
+        auth_fail: Mutex::new(RateLimiter { per_minute: 30, hits: HashMap::new() }),
+        stats: Mutex::new(Stats::default()),
+        on_session: Mutex::new(on_session),
+    });
+    let (srv, sh) = (server.clone(), shared.clone());
+    std::thread::Builder::new().name("drop-server".into()).spawn(move || {
+        for req in srv.incoming_requests() {
+            let sh = sh.clone();
+            // One thread per request: a phone's long upload must not hold the others.
+            let _ = std::thread::Builder::new().name("drop-req".into()).spawn(move || handle(&sh, req));
+        }
+    }).map_err(|e| e.to_string())?;
+    let url_host = if host.contains(':') { format!("[{host}]") } else { host.to_string() };
+    Ok(Running { url: format!("http://{url_host}:{port}/{SLUG}/"), host: host.to_string(), port, server, shared })
+}
+
+/// Join link the BirdNET Live app understands (secret in the fragment, never sent to a web host).
+pub fn join_link(name: &str, url: &str, user: &str, secret: &str, audio: bool, wifi: bool) -> String {
+    let enc = |s: &str| s.bytes().map(|c| match c {
+        b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (c as char).to_string(),
+        b' ' => "+".into(),
+        _ => format!("%{c:02X}"),
+    }).collect::<String>();
+    format!("{JOIN_LINK_BASE}#v=1&kind=webdav&name={}&url={}&user={}&secret={}&audio={}&wifi={}",
+        enc(name), enc(url), enc(user), enc(secret), audio as u8, wifi as u8)
+}
+
+fn qr_svg(text: &str) -> Result<String, String> {
+    let code = qrcode::QrCode::with_error_correction_level(text.as_bytes(), qrcode::EcLevel::M).map_err(|e| e.to_string())?;
+    Ok(code.render::<qrcode::render::svg::Color>().min_dimensions(240, 240).quiet_zone(true).build())
+}
+
+/// IPv4 addresses of this computer, LAN (private) ones first; loopback last (for a test on this machine).
+fn local_addresses() -> Vec<String> {
+    let mut v: Vec<(u8, String)> = if_addrs::get_if_addrs().unwrap_or_default().into_iter().filter_map(|i| match i.ip() {
+        std::net::IpAddr::V4(ip) => Some((if ip.is_loopback() { 2 } else if ip.is_private() { 0 } else { 1 }, ip.to_string())),
+        _ => None,
+    }).collect();
+    v.sort();
+    v.dedup_by(|a, b| a.1 == b.1);
+    v.into_iter().map(|(_, s)| s).collect()
+}
+
+fn project_name(project_root: &Path) -> String {
+    project_root.file_name().map_or_else(|| "SignaVis project".into(), |n| n.to_string_lossy().to_string())
+}
+
+// ── Auto-import ──────────────────────────────────────────────────────────
+
+/// Import all finished uploads of the project (sessions already in the catalog are skipped).
+fn import_uploads(app: &tauri::AppHandle, project_root: &Path) -> Result<aw_catalog::birdnet_live::ImportReport, String> {
+    let src = uploads_root(project_root);
+    let cat = app.state::<crate::catalog::CatalogState>().get(&project_root.to_string_lossy())?;
+    let managed = project_root.join("BirdNET Live").join("Phone uploads");
+    let mut cat = cat.lock().map_err(|e| e.to_string())?;
+    aw_catalog::birdnet_live::import_source(&mut cat, &src, &managed, "BirdNET Live: phone uploads", &aw_catalog::machine_name())
+        .map_err(|e| e.to_string())
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ImportedEvent { project_root: String, report: Option<aw_catalog::birdnet_live::ImportReport>, error: Option<String> }
+
+fn spawn_importer(app: tauri::AppHandle, project_root: PathBuf, rx: mpsc::Receiver<()>, shared: std::sync::Weak<Shared>) {
+    std::thread::Builder::new().name("drop-import".into()).spawn(move || {
+        while rx.recv().is_ok() {
+            // Wait until uploads pause (a phone sends several sessions in a row).
+            while rx.recv_timeout(IMPORT_DEBOUNCE).is_ok() {}
+            let res = import_uploads(&app, &project_root);
+            if let Some(sh) = shared.upgrade() {
+                let mut s = sh.stats.lock().unwrap();
+                match &res {
+                    Ok(r) => { s.last_import = Some(format!("{} at {}", r.sessions, now_iso())); }
+                    Err(e) => s.last_error = Some(e.clone()),
+                }
+            }
+            let (report, error) = match res { Ok(r) => (Some(r), None), Err(e) => (None, Some(e)) };
+            let _ = app.emit("birdnet-live-received", ImportedEvent { project_root: project_root.to_string_lossy().into(), report, error });
+        }
+    }).ok();
+}
+
+// ── Commands ─────────────────────────────────────────────────────────────
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InviteInfo { id: String, label: String, created_at: String, revoked: bool, uploads: u64, last_upload: Option<String> }
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DropStatus {
+    running: bool,
+    /// Project the running server writes into (may differ from the asked one).
+    running_project: Option<String>,
+    url: Option<String>,
+    host: Option<String>,
+    port: u16,
+    addresses: Vec<String>,
+    invites: Vec<InviteInfo>,
+    stats: Stats,
+    uploads_dir: String,
+}
+
+fn status(state: &DropState, project_root: &Path) -> Result<DropStatus, String> {
+    let run = state.0.lock().map_err(|e| e.to_string())?;
+    let mine = run.as_ref().filter(|r| r.shared.project_root == project_root);
+    let cfg = match mine { Some(r) => r.shared.config.lock().unwrap().clone(), None => DropConfig::load(project_root)? };
+    Ok(DropStatus {
+        running: mine.is_some(),
+        running_project: run.as_ref().map(|r| r.shared.project_root.to_string_lossy().into_owned()),
+        url: mine.map(|r| r.url.clone()),
+        host: mine.map(|r| r.host.clone()).or(cfg.host.clone()),
+        port: mine.map_or(cfg.port, |r| r.port),
+        addresses: local_addresses(),
+        invites: cfg.tokens.iter().map(|t| InviteInfo {
+            id: t.id.clone(), label: t.label.clone(), created_at: t.created_at.clone(), revoked: t.revoked,
+            uploads: t.uploads, last_upload: t.last_upload.clone(),
+        }).collect(),
+        stats: mine.map(|r| r.shared.stats.lock().unwrap().clone()).unwrap_or_default(),
+        uploads_dir: uploads_root(project_root).to_string_lossy().into_owned(),
+    })
+}
+
+#[tauri::command]
+pub fn drop_server_status(state: tauri::State<'_, DropState>, project_root: String) -> Result<DropStatus, String> {
+    status(&state, Path::new(&project_root))
+}
+
+#[tauri::command]
+pub fn drop_server_start(app: tauri::AppHandle, state: tauri::State<'_, DropState>, project_root: String, host: String, port: u16) -> Result<DropStatus, String> {
+    let root = PathBuf::from(&project_root);
+    if !root.is_dir() { return Err(format!("not a folder: {project_root}")); }
+    let _ = host.parse::<std::net::IpAddr>().map_err(|_| format!("not an address: {host}"))?;
+    *state.0.lock().map_err(|e| e.to_string())? = None;   // one server at a time; the old one stops
+    let (tx, rx) = mpsc::channel();
+    let running = start_server(&root, &host, port, Some(tx))?;
+    spawn_importer(app, root.clone(), rx, Arc::downgrade(&running.shared));
+    *state.0.lock().map_err(|e| e.to_string())? = Some(running);
+    status(&state, &root)
+}
+
+#[tauri::command]
+pub fn drop_server_stop(state: tauri::State<'_, DropState>, project_root: String) -> Result<DropStatus, String> {
+    *state.0.lock().map_err(|e| e.to_string())? = None;
+    status(&state, Path::new(&project_root))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewInvite { id: String, label: String, link: String, qr_svg: String }
+
+/// New contributor token. The secret is only in the returned link: shown once, never stored.
+#[tauri::command]
+pub fn drop_server_invite(
+    state: tauri::State<'_, DropState>, project_root: String, label: String, audio: bool, wifi: bool,
+) -> Result<NewInvite, String> {
+    let root = PathBuf::from(&project_root);
+    let run = state.0.lock().map_err(|e| e.to_string())?;
+    let r = run.as_ref().filter(|r| r.shared.project_root == root).ok_or("Start receiving first: the link needs the address.")?;
+    let secret = new_secret()?;
+    let label = label.trim().to_string();
+    let mut cfg = r.shared.config.lock().unwrap();
+    let id = format!("t{}", random_hex(4)?);
+    let hash = hash_secret(&cfg.salt, &secret);
+    cfg.tokens.push(Token { id: id.clone(), label: label.clone(), hash, created_at: now_iso(),
+        revoked: false, uploads: 0, last_upload: None });
+    cfg.save(&root)?;
+    let name = if label.is_empty() { project_name(&root) } else { format!("{} – {label}", project_name(&root)) };
+    let link = join_link(&name, &r.url, &id, &secret, audio, wifi);
+    Ok(NewInvite { qr_svg: qr_svg(&link)?, id, label, link })
+}
+
+#[tauri::command]
+pub fn drop_server_revoke(state: tauri::State<'_, DropState>, project_root: String, id: String) -> Result<DropStatus, String> {
+    let root = PathBuf::from(&project_root);
+    {
+        let run = state.0.lock().map_err(|e| e.to_string())?;
+        let edit = |cfg: &mut DropConfig| { for t in cfg.tokens.iter_mut().filter(|t| t.id == id) { t.revoked = true; } };
+        match run.as_ref().filter(|r| r.shared.project_root == root) {
+            Some(r) => { let mut c = r.shared.config.lock().unwrap(); edit(&mut c); c.save(&root)?; }
+            None => { let mut c = DropConfig::load(&root)?; edit(&mut c); c.save(&root)?; }
+        }
+    }
+    status(&state, &root)
+}
+
+/// Import what has arrived so far (also when the server is off).
+#[tauri::command]
+pub async fn drop_server_import(app: tauri::AppHandle, project_root: String) -> Result<aw_catalog::birdnet_live::ImportReport, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = PathBuf::from(&project_root);
+        if !uploads_root(&root).is_dir() { return Ok(Default::default()); }
+        import_uploads(&app, &root)
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp_project(tag: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!("svdrop-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    fn add_token(root: &Path, id: &str, secret: &str) {
+        let mut c = DropConfig::load(root).unwrap();
+        c.tokens.push(Token { id: id.into(), label: "Team A".into(), hash: hash_secret(&c.salt, secret), created_at: now_iso(),
+            revoked: false, uploads: 0, last_upload: None });
+        c.save(root).unwrap();
+    }
+
+    #[test]
+    fn segments_and_routes() {
+        assert!(segment_ok(".birdnet-live"));
+        assert!(segment_ok("BirdNET_Live_2026-05-01_07-00-00_#4_Morning walk (2).zip"));
+        assert!(!segment_ok(".."));
+        assert!(!segment_ok("a/b"));
+        assert!(!segment_ok("a\\b"));
+        assert!(!segment_ok("-x"));
+        assert_eq!(route("/birdnet-live/abcd1234/x%20y.zip"), Some((vec!["abcd1234".into(), "x y.zip".into()], false)));
+        assert_eq!(route("/birdnet-live/"), Some((vec![], true)));
+        assert_eq!(route("/other/x"), None);
+    }
+
+    #[test]
+    fn join_link_carries_the_secret_in_the_fragment() {
+        let l = join_link("Spring survey – Team A", "http://192.168.1.5:8787/birdnet-live/", "t1a2b3c4d", "s3-_x", true, false);
+        assert!(l.starts_with("https://birdnet-team.github.io/birdnet-live-app/join#v=1&kind=webdav&name=Spring+survey+%E2%80%93+Team+A"));
+        assert!(l.contains("&url=http%3A%2F%2F192.168.1.5%3A8787%2Fbirdnet-live%2F&user=t1a2b3c4d&secret=s3-_x&audio=1&wifi=0"));
+        assert!(qr_svg(&l).unwrap().starts_with("<?xml"));
+    }
+
+    #[test]
+    fn secrets_and_base64() {
+        let s = new_secret().unwrap();
+        assert_eq!(s.len(), 32);
+        assert!(s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_'));
+        assert_eq!(base64_lite::decode("dDE6c2VjcmV0").unwrap(), b"t1:secret");
+        assert_eq!(base64_lite::decode("YQ==").unwrap(), b"a");
+        assert!(ct_eq(b"abc", b"abc") && !ct_eq(b"abc", b"abd") && !ct_eq(b"ab", b"abc"));
+        assert_eq!(chrono_like_now().len(), 20);
+    }
+
+    /// The upload sequence of the app (and upstream conformance.py) against the real server.
+    #[test]
+    fn serves_the_write_only_subset() {
+        let root = tmp_project("serve");
+        add_token(&root, "t1", "secret");
+        let (tx, rx) = mpsc::channel();
+        let r = start_server(&root, "127.0.0.1", 0, Some(tx)).unwrap();
+        let base = r.url.clone();
+        let c = reqwest::Client::new();
+        let m = |s: &str| reqwest::Method::from_bytes(s.as_bytes()).unwrap();
+        let st = |rb: reqwest::RequestBuilder| tauri::async_runtime::block_on(async { rb.send().await.unwrap().status().as_u16() });
+        let auth = |rb: reqwest::RequestBuilder| rb.basic_auth("t1", Some("secret"));
+
+        assert_eq!(st(c.request(m("OPTIONS"), &base)), 401);
+        assert_eq!(st(c.request(m("OPTIONS"), &base).basic_auth("t1", Some("nope"))), 401);
+        assert_eq!(st(auth(c.request(m("OPTIONS"), &base))), 200);
+        assert_eq!(st(auth(c.request(m("MKCOL"), format!("{base}.birdnet-live/")))), 201);
+        assert_eq!(st(auth(c.request(m("MKCOL"), format!("{base}.birdnet-live/")))), 405);
+        assert_eq!(st(auth(c.request(m("MKCOL"), format!("{base}a/b/")))), 409);
+        assert_eq!(st(auth(c.request(m("PROPFIND"), &base).header("Depth", "1"))), 403);
+        assert_eq!(st(auth(c.request(m("GET"), &base))), 403);
+        let reg = format!("{base}.birdnet-live/abcd1234.json");
+        assert_eq!(st(auth(c.put(&reg).body("{\"deviceCode\":\"abcd1234\"}"))), 201);
+        assert_eq!(st(auth(c.put(&reg).body("{\"deviceCode\":\"abcd1234\"}"))), 204);
+        assert_eq!(st(auth(c.head(&reg))), 200);
+        assert_eq!(st(auth(c.head(format!("{base}nothing.json")))), 404);
+        assert_eq!(st(auth(c.delete(&reg))), 403);
+        assert_eq!(st(auth(c.request(m("MOVE"), &reg))), 403);
+        assert_eq!(st(auth(c.put(format!("{base}..%2Fescape.zip")).body("x"))), 403);
+        assert!(rx.try_recv().is_err(), "a registration is not a session");
+        assert_eq!(st(auth(c.request(m("MKCOL"), format!("{base}abcd1234/")))), 201);
+        assert_eq!(st(auth(c.put(format!("{base}abcd1234/BirdNET_Live_x.zip")).body(vec![7u8; 100_000]))), 201);
+        assert!(rx.recv_timeout(Duration::from_secs(2)).is_ok(), "a session upload triggers the import");
+
+        let stored = root.join(UPLOADS_DIR).join("t1/abcd1234/BirdNET_Live_x.zip");
+        assert_eq!(std::fs::metadata(&stored).unwrap().len(), 100_000);
+        assert!(root.join(UPLOADS_DIR).join("t1/.birdnet-live/abcd1234.json").is_file());
+        assert!(!root.join("escape.zip").exists() && !root.join(UPLOADS_DIR).join("escape.zip").exists());
+        let cfg = DropConfig::load(&root).unwrap();
+        assert_eq!(cfg.tokens[0].uploads, 3);
+        assert!(!std::fs::read_to_string(root.join(CONFIG_FILE)).unwrap().contains("secret\""), "only hashes stored");
+
+        // Revoked tokens are refused at once.
+        { let mut c = r.shared.config.lock().unwrap(); c.tokens[0].revoked = true; }
+        assert_eq!(st(auth(c.request(m("OPTIONS"), &base))), 401);
+        drop(r);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn size_limit() {
+        let root = tmp_project("size");
+        add_token(&root, "t1", "s");
+        let mut c = DropConfig::load(&root).unwrap(); c.max_file_mb = 1; c.save(&root).unwrap();
+        let r = start_server(&root, "127.0.0.1", 0, None).unwrap();
+        let code = tauri::async_runtime::block_on(async {
+            reqwest::Client::new().put(format!("{}big.zip", r.url)).basic_auth("t1", Some("s"))
+                .body(vec![0u8; 2 * 1024 * 1024]).send().await.map(|r| r.status().as_u16()).unwrap_or(413)
+        });
+        assert_eq!(code, 413);
+        assert!(!root.join(UPLOADS_DIR).join("t1/big.zip").exists());
+        drop(r);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Keeps a server up for upstream conformance.py: DROP_TEST_SECONDS=60 cargo test --lib drop_server_hold -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn drop_server_hold() {
+        let root = tmp_project("hold");
+        add_token(&root, "t1", "secret");
+        let r = start_server(&root, "127.0.0.1", 8799, None).unwrap();
+        println!("URL {} user t1 secret secret root {}", r.url, root.display());
+        std::thread::sleep(Duration::from_secs(std::env::var("DROP_TEST_SECONDS").ok().and_then(|s| s.parse().ok()).unwrap_or(60)));
+        drop(r);
+    }
+
+    /// Writes a QR code of a long join link to /tmp/svdrop-qr.svg (decode it with zbarimg).
+    #[test]
+    #[ignore]
+    fn drop_qr_file() {
+        let l = join_link("Spring survey – Team A", "http://192.168.178.20:8787/birdnet-live/", "t1a2b3c4d", &new_secret().unwrap(), true, true);
+        std::fs::write("/tmp/svdrop-qr.svg", qr_svg(&l).unwrap()).unwrap();
+        std::fs::write("/tmp/svdrop-qr.txt", l).unwrap();
+    }
+}

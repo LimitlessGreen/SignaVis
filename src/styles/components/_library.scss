@@ -421,3 +421,9 @@ $lib-cols: minmax(240px, 3fr) 150px minmax(90px, 1fr) minmax(90px, 1fr) 70px 54p
     display: flex; gap: 6px; padding: 8px 10px; border-top: 1px solid var(--color-border);
     .vl-done { margin-left: auto; &.is-done { color: #15803d; } }
 }
+
+// Receive from phones (BirdNET Live uploads)
+.lib-receive-invite { display: flex; flex-direction: column; gap: 10px; max-width: 460px; }
+.lib-qr svg { display: block; width: 100%; max-width: 240px; height: auto; aspect-ratio: 1; background: #fff; border-radius: 6px; }
+.lib-invite-link { font-family: var(--font-mono, monospace); font-size: 11px; resize: none; word-break: break-all; }
+.lib-invites { border-collapse: collapse; td { padding: 3px 8px 3px 0; } td:nth-child(2) { color: var(--color-text-secondary); } }

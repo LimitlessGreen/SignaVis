@@ -12,6 +12,7 @@
 mod agile;
 mod catalog;
 mod data_cache;
+mod drop_server;
 mod embed_map;
 mod hdbscan;
 mod jobs;
@@ -123,6 +124,12 @@ pub fn run() {
             webdav_source::birdnet_live_webdav_probe,
             webdav_source::birdnet_live_webdav_sync,
             webdav_source::birdnet_live_webdav_forget,
+            drop_server::drop_server_status,
+            drop_server::drop_server_start,
+            drop_server::drop_server_stop,
+            drop_server::drop_server_invite,
+            drop_server::drop_server_revoke,
+            drop_server::drop_server_import,
             jobs::birdnet_model_status,
             jobs::birdnet_model_download,
             jobs::jobs_birdnet_start,
@@ -217,6 +224,7 @@ pub fn run() {
         .manage(catalog::CatalogState::default())
         .manage(jobs::JobsState::default())
         .manage(mcp::McpState::default())
+        .manage(drop_server::DropState::default())
         .setup(|app| {
             // Installers register signavis:// ; an AppImage, and a dev build on
             // Windows, have to do it themselves at run time.

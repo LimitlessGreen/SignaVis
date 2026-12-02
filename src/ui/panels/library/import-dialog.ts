@@ -44,6 +44,8 @@ export function timeZones(): string[] {
 export interface ImportDialogOptions {
     projectRoot: string;
     onImported: (r: ImportResult | BnlImportReport) => void;
+    /** Open "Receive from phones" (Lite as upload destination of the BirdNET Live app). */
+    onReceive?: () => void;
 }
 
 export class ImportDialog {
@@ -157,6 +159,8 @@ export class ImportDialog {
             this.#davProbe = null;
             this.#status = '';
             this.#render();
+        } else if (act === 'receive') {
+            this.#o.onReceive?.();
         } else if (act === 'dav-back') {
             this.#dav = null;
             this.#status = '';
@@ -406,15 +410,7 @@ export class ImportDialog {
         this.#renderStatus();
         try {
             const r = await catalogApi.birdnetLiveImport(this.#o.projectRoot, this.#source);
-            const n = (x: number, one: string, many = `${one}s`) => `${x.toLocaleString()} ${x === 1 ? one : many}`;
-            this.#status = `Imported ${n(r.sessions, 'session')}: ${n(r.recordings, 'recording')}, ${n(r.detections, 'detection')}`
-                + (r.confirmed ? ` (${r.confirmed.toLocaleString()} confirmed → labels` + (r.rejected ? `, ${r.rejected.toLocaleString()} rejected` : '') + ')'
-                    : r.rejected ? ` (${r.rejected.toLocaleString()} rejected)` : '')
-                + (r.tracks ? `, ${n(r.tracks, 'GPS track')}` : '')
-                + (r.alreadyKnown ? `; ${n(r.alreadyKnown, 'session')} already in the project` : '')
-                + (r.withoutAudio.length ? `; ${n(r.withoutAudio.length, 'session')} uploaded without audio (skipped)` : '')
-                + (r.unplaced ? `; ${n(r.unplaced, 'detection')} without an audio clip` : '')
-                + (r.failed.length ? `; ${r.failed.length} failed: ${r.failed.slice(0, 3).map(([f, e]) => `${f}: ${e}`).join('; ')}` : '') + '.';
+            this.#status = bnlImportSummary(r);
             this.#o.onImported(r);
         } catch (e) {
             this.#status = `Import failed: ${e}`;
@@ -527,7 +523,10 @@ export class ImportDialog {
               <span class="lib-row"><input class="input" readonly value="${esc(this.#source)}" placeholder="Choose a folder…">
               <button class="btn btn--sm" data-act="pick">Choose…</button>
               ${this.#source ? '<button class="btn btn--sm btn--ghost" data-act="rescan" title="Scan the folder again">Rescan</button>' : ''}
-              <button class="btn btn--sm btn--ghost" data-act="dav-open" title="Fetch BirdNET Live uploads from a WebDAV folder (Nextcloud …)">BirdNET Live via WebDAV…</button></span></label>
+              </span></label>
+            <div class="lib-row"><span class="lib-hint">BirdNET Live:</span>
+              ${this.#o.onReceive ? '<button class="btn btn--sm btn--ghost" data-act="receive" title="Phones in the same network upload their sessions straight into this project">Receive from phones…</button>' : ''}
+              <button class="btn btn--sm btn--ghost" data-act="dav-open" title="Fetch BirdNET Live uploads from a WebDAV folder (Nextcloud …)">Fetch from WebDAV…</button></div>
             <label class="lib-field"><span>Source name</span><input class="input" data-k="rootName" value="${esc(this.#rootName)}"
               title="Name of this source in the project. If the folder moves (other drive, other computer), only its location changes."></label>
             <p class="lib-hint">The files stay where they are; the project only references them.</p>
@@ -582,4 +581,17 @@ function loadDavSource(projectRoot: string): BnlDavInput {
 }
 function saveDavSource(projectRoot: string, d: BnlDavInput) {
     prefs.setJson(DAV_KEY + projectRoot, { address: d.address, user: d.user, remember: d.remember });
+}
+
+/** One line about a BirdNET Live import (also used by the receive dialog). */
+export function bnlImportSummary(r: BnlImportReport): string {
+    const n = (x: number, one: string, many = `${one}s`) => `${x.toLocaleString()} ${x === 1 ? one : many}`;
+    return `Imported ${n(r.sessions, 'session')}: ${n(r.recordings, 'recording')}, ${n(r.detections, 'detection')}`
+        + (r.confirmed ? ` (${r.confirmed.toLocaleString()} confirmed → labels` + (r.rejected ? `, ${r.rejected.toLocaleString()} rejected` : '') + ')'
+            : r.rejected ? ` (${r.rejected.toLocaleString()} rejected)` : '')
+        + (r.tracks ? `, ${n(r.tracks, 'GPS track')}` : '')
+        + (r.alreadyKnown ? `; ${n(r.alreadyKnown, 'session')} already in the project` : '')
+        + (r.withoutAudio.length ? `; ${n(r.withoutAudio.length, 'session')} uploaded without audio (skipped)` : '')
+        + (r.unplaced ? `; ${n(r.unplaced, 'detection')} without an audio clip` : '')
+        + (r.failed.length ? `; ${r.failed.length} failed: ${r.failed.slice(0, 3).map(([f, e]) => `${f}: ${e}`).join('; ')}` : '') + '.';
 }
