@@ -13,6 +13,7 @@ mod agile;
 mod catalog;
 mod data_cache;
 mod drop_server;
+mod receiver;
 mod embed_map;
 mod hdbscan;
 mod jobs;
@@ -72,10 +73,41 @@ pub fn run_mcp_stdio() {
     mcp::stdio_bridge();
 }
 
+/// Show the main window, creating it if Lite runs without one (receiver in the background).
+pub(crate) fn open_main_window(app: &tauri::AppHandle) -> tauri::Result<()> {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.show();
+        let _ = win.unminimize();
+        let _ = win.set_focus();
+        return Ok(());
+    }
+    let page = if std::env::var_os(PROBE_ENV).is_some() {
+        "demo/lite-probe.html"
+    } else {
+        "demo/labeling-app.html"
+    };
+    let mut window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App(page.into()));
+    if let Some(dir) = data_dir_override() {
+        window = window.data_directory(dir.join("webview"));
+    }
+    window
+        .title("SignaVis Lite")
+        .initialization_script(LITE_MARKER_SCRIPT)
+        // Keep HTML5 drag & drop: dropping audio files and dragging label rows
+        // (Tauri's own handler would swallow both on Windows).
+        .disable_drag_drop_handler()
+        .inner_size(1400.0, 900.0)
+        .min_inner_size(900.0, 600.0)
+        .build()?;
+    Ok(())
+}
+
 pub fn run() {
     let builder = tauri::Builder::default()
         // Must be the first plugin: a second instance exits before anything else starts.
         .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
+            // Lite may run without a window (receiver in the background): open one.
+            let _ = open_main_window(app);
             let args = argv.into_iter().skip(1);
             launch::push(app, launch::parse_args(args, std::path::Path::new(&cwd)));
         }))
@@ -84,6 +116,9 @@ pub fn run() {
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .register_asynchronous_uri_scheme_protocol(data_cache::SCHEME, data_cache::handle)
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec![receiver::BACKGROUND_ARG])))
         .plugin(tauri_plugin_opener::init());
     // Store builds are updated by the Store (its policies forbid self-updating).
     #[cfg(not(feature = "store"))]
@@ -131,6 +166,8 @@ pub fn run() {
             drop_server::drop_server_invite,
             drop_server::drop_server_revoke,
             drop_server::drop_server_import,
+            receiver::receiver_settings,
+            receiver::receiver_set_settings,
             jobs::birdnet_model_status,
             jobs::birdnet_model_download,
             jobs::jobs_birdnet_start,
@@ -243,29 +280,20 @@ pub fn run() {
             let app_menu = menu::build(app.handle())?;
             app.set_menu(app_menu)?;
 
-            let page = if std::env::var_os(PROBE_ENV).is_some() {
-                "demo/lite-probe.html"
-            } else {
-                "demo/labeling-app.html"
-            };
-            let mut window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App(page.into()));
-            if let Some(dir) = data_dir_override() {
-                window = window.data_directory(dir.join("webview"));
-            }
-            window
-                .title("SignaVis Lite")
-                .initialization_script(LITE_MARKER_SCRIPT)
-                // Keep HTML5 drag & drop: dropping audio files and dragging label rows
-                // (Tauri's own handler would swallow both on Windows).
-                .disable_drag_drop_handler()
-                .inner_size(1400.0, 900.0)
-                .min_inner_size(900.0, 600.0)
-                .build()?;
+            // Receiving was on: start it again. Started at login (--background): no window, tray only.
+            let background = std::env::args().any(|a| a == receiver::BACKGROUND_ARG);
+            let probe = std::env::var_os(PROBE_ENV).is_some();
+            let stay_hidden = !probe && receiver::on_startup(app.handle(), background);
+            if !stay_hidden { open_main_window(app.handle())?; }
             Ok(())
         })
         .build(tauri::generate_context!())
         .expect("error while building SignaVis Lite");
     app.run(|_handle, _event| {
+        // Last window closed while receiving in the background: keep running (tray).
+        if let tauri::RunEvent::ExitRequested { code: None, api, .. } = &_event {
+            if receiver::keeps_app_alive(_handle) { api.prevent_exit(); }
+        }
         // macOS hands files from Finder ("Open With") over as an event, not as arguments.
         #[cfg(target_os = "macos")]
         if let tauri::RunEvent::Opened { urls } = &_event {

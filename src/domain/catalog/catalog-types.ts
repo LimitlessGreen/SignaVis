@@ -60,7 +60,16 @@ export interface DropStats { files: number; sessions: number; bytes: number; las
 export interface DropStatus {
     running: boolean; runningProject?: string | null; url?: string | null; host?: string | null; port: number;
     addresses: string[]; invites: DropInvite[]; stats: DropStats; uploadsDir: string;
+    /** Projects the app-wide receiver serves. */
+    projects: number;
+    settings: ReceiverSettings;
 }
+/** App-wide receiver settings (src-tauri-lite/src/receiver.rs). */
+export interface ReceiverSettings {
+    enabled: boolean; host?: string | null; port: number; projects: string[];
+    keepInBackground: boolean; startAtLogin: boolean; notify: boolean; pauseAfterDays: number;
+}
+export type ReceiverSettingsPatch = Partial<Pick<ReceiverSettings, 'keepInBackground' | 'startAtLogin' | 'notify' | 'pauseAfterDays'>>;
 export interface DropNewInvite { id: string; label: string; link: string; qrSvg: string }
 export interface DropImported { projectRoot: string; report?: BnlImportReport | null; error?: string | null }
 export interface BnlScan { bundles: BnlBundle[]; registrations: BnlRegistration[]; olderCopies: number }

@@ -74,6 +74,14 @@ export class ReceiveDialog {
             case 'audio': this.#audio = (t as HTMLInputElement).checked; break;
             case 'wifi': this.#wifi = (t as HTMLInputElement).checked; break;
         }
+        const bg = t.dataset.bg as 'keepInBackground' | 'startAtLogin' | 'notify' | 'pauseAfterDays' | undefined;
+        if (bg && e.type === 'change') {
+            const v = bg === 'pauseAfterDays' ? ((t as HTMLInputElement).checked ? 14 : 0) : (t as HTMLInputElement).checked;
+            void catalogApi.receiverSetSettings({ [bg]: v }).then((s) => {
+                if (this.#st) this.#st.settings = s;
+                this.#status = '';
+            }).catch((err) => { this.#status = `${err}`; this.#render(); });
+        }
     }
 
     async #onClick(e: Event) {
@@ -148,6 +156,19 @@ export class ReceiveDialog {
           ${x.lastError ? `<p class="lib-hint">Last problem: ${esc(x.lastError)}</p>` : ''}`;
     }
 
+    /** App-wide: keep receiving without a window, start at login, notifications, pause when quiet. */
+    #backgroundHtml(): string {
+        const g = this.#st?.settings;
+        if (!g) return '';
+        const box = (k: string, on: boolean, text: string) =>
+            `<label class="lib-check"><input type="checkbox" data-bg="${k}"${on ? ' checked' : ''}> ${text}</label>`;
+        return `<div class="lib-field lib-field--wide"><span>In the background (all projects)</span>
+            ${box('keepInBackground', g.keepInBackground, 'Keep receiving when the window is closed (Lite stays in the tray)')}
+            ${box('startAtLogin', g.startAtLogin, 'Start receiving when I log in (no window)')}
+            ${box('notify', g.notify, 'Notify me about new sessions')}
+            ${box('pauseAfterDays', g.pauseAfterDays > 0, 'Pause after 14 days without uploads')}</div>`;
+    }
+
     #render() {
         const s = this.#st;
         const other = s && !s.running && s.runningProject ? s.runningProject : null;
@@ -162,8 +183,10 @@ export class ReceiveDialog {
             ${s?.running ? `
               <div class="lib-field"><span>Receiving at</span>
                 <span class="lib-row"><input class="input" readonly value="${esc(s.url)}">
-                <button class="btn btn--sm" data-act="stop"${this.#busy ? ' disabled' : ''}>Stop</button></span></div>
-              <div class="lib-receive-live">${this.#liveHtml()}</div>` : `
+                <button class="btn btn--sm" data-act="stop" title="Stops receiving for all projects; phones keep their sessions"${this.#busy ? ' disabled' : ''}>Stop</button></span></div>
+              <div class="lib-receive-live">${this.#liveHtml()}</div>
+              ${s.projects > 1 ? `<p class="lib-hint">Lite receives for ${s.projects} projects at this address; each invite uploads into its own project.</p>` : ''}
+              ${this.#backgroundHtml()}` : `
               <label class="lib-field"><span>Network address of this computer</span>
                 <select class="field-select" data-k="host">${addrs.map((a) => `<option${a === this.#host ? ' selected' : ''}>${esc(a)}</option>`).join('')}</select></label>
               <label class="lib-field"><span>Port</span><input class="input" type="number" min="1024" max="65535" data-k="port" value="${this.#port}"></label>

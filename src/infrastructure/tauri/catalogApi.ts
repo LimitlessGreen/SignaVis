@@ -3,7 +3,7 @@
 import type {
     CatalogCursor, CatalogFilter, CatalogPage, CatalogSort, Facets, HashProgress, HeatCell, ImportResult, Integrity, Preview, ProfileSpec, RootInfo, Suggestion, SiteInfo, ClockReport, ClockPeriod, ClockShift, DeviceInfo,
     SiteFields, DeviceFields, DeploymentInfo, DeriveReport, TagInfo, Selection, BulkEdit, BulkReport, RecordingDetail, CatalogStats,
-    MapData, TrackInfo, MatchReport, TrackImport, DatasetInfo, DatasetEdit, Membership, BnlScan, BnlImportReport, BnlDavInput, BnlDavProbe, BnlDavSync, DropStatus, DropNewInvite, DropImported, SourceInfo,
+    MapData, TrackInfo, MatchReport, TrackImport, DatasetInfo, DatasetEdit, Membership, BnlScan, BnlImportReport, BnlDavInput, BnlDavProbe, BnlDavSync, DropStatus, DropNewInvite, DropImported, SourceInfo, ReceiverSettings, ReceiverSettingsPatch,
 } from '../../domain/catalog/catalog-types.ts';
 import type { ThumbResult, ThumbSpec } from '../../domain/catalog/thumb-grid.ts';
 
@@ -48,6 +48,7 @@ export const catalogApi = {
     dropStatus: (projectRoot: string) => call<DropStatus>('drop_server_status', { projectRoot }),
     dropStart: (projectRoot: string, host: string, port: number) => call<DropStatus>('drop_server_start', { projectRoot, host, port }),
     dropStop: (projectRoot: string) => call<DropStatus>('drop_server_stop', { projectRoot }),
+    receiverSetSettings: (patch: ReceiverSettingsPatch) => call<ReceiverSettings>('receiver_set_settings', { patch }),
     /** New invite; the link (with its secret) exists only in this answer. */
     dropInvite: (projectRoot: string, label: string, audio: boolean, wifi: boolean) =>
         call<DropNewInvite>('drop_server_invite', { projectRoot, label, audio, wifi }),

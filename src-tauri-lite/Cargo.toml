@@ -19,11 +19,14 @@ store = []
 cuda = ["aw-embed/cuda"]
 
 [dependencies]
-tauri      = { version = "2", features = [] }
+tauri      = { version = "2", features = ["tray-icon"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-deep-link = "2"
 tauri-plugin-window-state = "2"
+# Receiver in the background: start at login, tell about new sessions.
+tauri-plugin-autostart = "2"
+tauri-plugin-notification = "2"
 tauri-plugin-updater = "2"
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 serde      = { version = "1", features = ["derive"] }
