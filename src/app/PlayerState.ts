@@ -53,6 +53,7 @@ const WAVEFORM_DISPLAY_KEY = 'aw-waveform-display';
  * @typedef {Object} PlayerOptions
  * @property {string}  [viewMode]
  * @property {boolean} [showOverview]
+ * @property {boolean} [showLabelOverview]
  * @property {'waveform'|'spectrogram'} [overviewMode]  Overview strip content (default 'waveform')
  * @property {Partial<import('../domain/waveformScale.ts').WaveformDisplay>} [waveformDisplay]
  *   Amplitude view: scale 'linear'|'db', reference 'peak'|'full', dbRange, rms, band 'full'|'visible'. Overrides the saved choice.

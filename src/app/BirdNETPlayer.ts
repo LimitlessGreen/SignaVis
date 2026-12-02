@@ -159,6 +159,7 @@ export class BirdNETPlayer {
      * @param {boolean}     [options.showDisplayGain] - show Floor/Ceil sliders (default: true)
      * @param {boolean}     [options.showStatusbar]   - show bottom status bar (default: true)
      * @param {boolean}     [options.showOverview]    - show overview navigator (default: true)
+     * @param {boolean}     [options.showLabelOverview] - show the label section below the overview, with its tracks and table (default: true)
      * @param {'both'|'waveform'|'spectrogram'} [options.viewMode] - visible analysis view(s) (default: both)
      * @param {'default'|'hero'} [options.transportStyle] - transport button style (default: default)
      * @param {number}      [options.spectrogramHeight] - initial spectrogram height in px (default: 2× waveform height)
