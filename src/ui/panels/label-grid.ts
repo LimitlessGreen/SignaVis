@@ -20,6 +20,7 @@
  */
 
 import { TAG_PRESETS } from './label-table.ts';
+import { formatMeasure, freshMeasure } from '../../domain/callMeasurements.ts';
 import { ANNOTA_FIELDS, PROP_FIELDS, cycleYN, formatAnnotaValue, isoDay, toYN, type AnnotaField, type PropField } from '../../domain/labelFields.ts';
 import { showContextMenu } from '../components/context-menu/context-menu.ts';
 import { LABEL_EXPORT_FORMATS, type LabelExportColumn, type LabelExportFormat } from '../../infrastructure/export/labelTableFormats.ts';
@@ -120,7 +121,19 @@ function tagCol(key: string, title: string, width: number): Column {
   };
 }
 
-/** Column of a property field (domain/labelFields.ts): read-only, set by the app. */
+/** Columns of a property field (domain/labelFields.ts): read-only, set by the app. */
+function propCols(f: PropField): Column[] {
+  if (!f.expand) return [propCol(f)];
+  // Object field (measure): one hidden-by-default column per value; stale values stay empty.
+  return f.expand.map((m) => ({
+    key: `${f.key}:${m.key}`, title: m.short, width: 70, align: 'right' as const, edit: null,
+    tip: `${m.label} — ${m.hint}`, hiddenByDefault: true,
+    text: (l: Lbl) => formatMeasure(m, freshMeasure(l)?.[m.key]),
+    sort: (l: Lbl) => freshMeasure(l)?.[m.key] ?? -Infinity,
+    csv: () => [{ title: m.raven, value: (l: Lbl) => formatMeasure(m, freshMeasure(l)?.[m.key]) }],
+  }));
+}
+
 function propCol(f: PropField): Column {
   return {
     key: f.key, title: f.short, width: f.width, align: f.align, edit: null,
@@ -169,7 +182,7 @@ const COLUMNS: Column[] = [
   { key: 'freqMax', title: 'f max kHz', width: 70, align: 'right', edit: 'freq',
     csv: () => [{ title: 'High freq (Hz)', value: (l) => round(l.freqMax, 1) }],
     text: (l) => fmtKHz(l.freqMax), sort: (l) => num(l.freqMax) },
-  ...PROP_FIELDS.map(propCol),
+  ...PROP_FIELDS.flatMap(propCols),
   tagCol('soundType', 'Type', 96),
   tagCol('sex', 'Sex', 64),
   tagCol('lifeStage', 'Age', 72),

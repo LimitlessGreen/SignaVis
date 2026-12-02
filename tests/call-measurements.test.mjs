@@ -1,0 +1,108 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { measureCall } from '../src/domain/callMeasurements.ts';
+
+const SR = 48000;
+const BIN = SR / 512; // 93.75 Hz
+function rng(seed) { let s = seed; return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 2 ** 32) * 2 - 1; }
+function tone(seconds, f, amp = 0.5, at = 0, total = seconds) {
+    const x = new Float32Array(Math.round(SR * total));
+    for (let i = 0; i < SR * seconds; i++) x[Math.round(at * SR) + i] = amp * Math.sin((2 * Math.PI * f * i) / SR);
+    return x;
+}
+
+test('pure tone: peak, center, quantiles at the tone; power ≈ 20·log10(A)', () => {
+    const m = measureCall(tone(1, 3000), SR, { start: 0, end: 1 });
+    for (const k of ['peakFreq', 'centerFreq', 'freq25', 'freq75']) assert.ok(Math.abs(m[k] - 3000) <= BIN, `${k} ${m[k]}`);
+    assert.ok(m.bw90 <= 2 * BIN, `bw90 ${m.bw90}`);
+    assert.ok(Math.abs(m.peakPowerDb - 20 * Math.log10(0.5)) < 1.5, `peak dB ${m.peakPowerDb}`);
+    assert.ok(Math.abs(m.slope) < 50, `slope ${m.slope}`);
+    assert.ok(m.aggEntropy < 2.5, `entropy ${m.aggEntropy}`);
+});
+
+test('linear chirp 2→6 kHz in 1 s: slope ≈ 4000 Hz/s, F5/F95 ≈ 2.2/5.8 kHz', () => {
+    const x = new Float32Array(SR);
+    for (let i = 0; i < SR; i++) { const t = i / SR; x[i] = 0.5 * Math.sin(2 * Math.PI * (2000 * t + 2000 * t * t)); }
+    const m = measureCall(x, SR, { start: 0, end: 1 });
+    assert.ok(Math.abs(m.slope - 4000) < 150, `slope ${m.slope}`);
+    assert.ok(Math.abs(m.freq5 - 2200) < 2 * BIN, `f5 ${m.freq5}`);
+    assert.ok(Math.abs(m.freq95 - 5800) < 2 * BIN, `f95 ${m.freq95}`);
+    assert.ok(Math.abs(m.centerFreq - 4000) < 2 * BIN, `center ${m.centerFreq}`);
+    assert.ok(Math.abs(m.dur90 - 0.9) < 0.03, `dur90 ${m.dur90}`);
+});
+
+test('white noise: entropy near the maximum, center near band middle', () => {
+    const r = rng(3), x = new Float32Array(SR);
+    for (let i = 0; i < SR; i++) x[i] = 0.1 * r();
+    const m = measureCall(x, SR, { start: 0, end: 1, freqMin: 2000, freqMax: 10000 });
+    assert.ok(m.aggEntropy > 0.98 * Math.log2(m.bins), `agg ${m.aggEntropy} of ${Math.log2(m.bins)}`);
+    assert.ok(Math.abs(m.centerFreq - 6000) < 400, `center ${m.centerFreq}`);
+    assert.ok(m.freq5 >= 2000 - BIN && m.freq95 <= 10000 + BIN);
+});
+
+test('band limits exclude energy outside the box', () => {
+    const a = tone(1, 1000), b = tone(1, 5000, 0.2);
+    const x = a.map((v, i) => v + b[i]);
+    const m = measureCall(x, SR, { start: 0, end: 1, freqMin: 3000, freqMax: 8000 });
+    assert.ok(Math.abs(m.peakFreq - 5000) <= BIN, `peak ${m.peakFreq}`);
+});
+
+test('time quantiles find a short call inside a longer box', () => {
+    const x = tone(0.2, 4000, 0.5, 1.0, 2);
+    const m = measureCall(x, SR, { start: 0.5, end: 2 });
+    assert.ok(m.time5 >= 0.98 && m.time95 <= 1.22, `t5 ${m.time5} t95 ${m.time95}`);
+    assert.ok(Math.abs(m.peakTime - 1.1) < 0.12, `peakTime ${m.peakTime}`);
+});
+
+test('very short selection still yields one frame; silence and empty yield null', () => {
+    const x = tone(0.005, 4000, 0.5, 0.1, 0.2);
+    assert.equal(measureCall(x, SR, { start: 0.1, end: 0.105 }).frames, 1);
+    assert.equal(measureCall(new Float32Array(SR), SR, { start: 0, end: 1 }), null);
+    assert.equal(measureCall(x, SR, { start: 0.1, end: 0.1 }), null);
+});
+
+import { toStoredMeasure, normalizeStoredMeasure, freshMeasure, measureKey, MEASURE_FIELDS } from '../src/domain/callMeasurements.ts';
+import { buildRavenSelectionTable } from '../src/infrastructure/export/ravenSelectionTable.ts';
+
+test('stored measure: rounded, versioned, stale when the box moves', () => {
+    const lbl = { id: 'a', start: 0, end: 1, freqMin: 1000, freqMax: 8000 };
+    const m = measureCall(tone(1, 3000), SR, lbl);
+    lbl.measure = toStoredMeasure(m, undefined, measureKey(lbl));
+    assert.equal(lbl.measure.fftSize, 512);
+    assert.equal(Number.isInteger(lbl.measure.peakFreq), true);
+    assert.ok(freshMeasure(lbl));
+    assert.equal(freshMeasure({ ...lbl, end: 1.5 }), undefined);
+    assert.equal(normalizeStoredMeasure({ ...lbl.measure, v: 99 }), undefined);
+    assert.equal(normalizeStoredMeasure('x'), undefined);
+});
+
+test('Raven export appends measurement columns only when labels are measured', () => {
+    const lbl = { id: 'a', start: 0, end: 1, freqMin: 1000, freqMax: 8000 };
+    assert.ok(!buildRavenSelectionTable([lbl]).includes('Peak Freq (Hz)'));
+    lbl.measure = toStoredMeasure(measureCall(tone(1, 3000), SR, lbl), undefined, measureKey(lbl));
+    const [head, row] = buildRavenSelectionTable([lbl]).trim().split('\n').map((r) => r.split('\t'));
+    assert.equal(head.length, row.length);
+    for (const f of MEASURE_FIELDS) assert.ok(head.includes(f.raven), f.raven);
+    assert.ok(Math.abs(Number(row[head.indexOf('Peak Freq (Hz)')]) - 3000) <= BIN);
+});
+
+import { CallMeasureComputer } from '../src/app/callMeasureComputer.ts';
+
+test('computer: measures a label in file time (no worker in Node), drops stale requests', async () => {
+    const x = tone(0.2, 4000, 0.5, 3.0, 5);
+    const ab = { sampleRate: SR, numberOfChannels: 1, length: x.length, duration: 5, getChannelData: () => x };
+    const c = new CallMeasureComputer();
+    const got = [];
+    c.setOnResult((id, m) => got.push([id, m]));
+    const lbl = { id: 'a', start: 2.9, end: 3.3, freqMin: 2000, freqMax: 6000 };
+    c.request(lbl, ab, 0);
+    c.request({ ...lbl, id: 'b' }, ab, 0);
+    c.invalidate('b');
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(got.length, 1);
+    const [id, m] = got[0];
+    assert.equal(id, 'a');
+    assert.ok(Math.abs(m.peakFreq - 4000) <= BIN, `peak ${m.peakFreq}`);
+    assert.ok(m.time5 >= 2.98 && m.time95 <= 3.22, `t5 ${m.time5} t95 ${m.time95}`);
+    assert.equal(m.box, measureKey(lbl));
+});

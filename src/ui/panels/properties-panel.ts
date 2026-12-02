@@ -21,6 +21,7 @@ import { formatCoords } from '../../app/recording-context.ts';
 import { buildQualityLight } from '../components/quality-light.ts';
 import { appPrompt } from '../components/modal/dialogs.ts';
 import { ANNOTA_FIELDS, ANNOTA_FIELD_KEYS, PROP_FIELDS, formatAnnotaValue, toYN } from '../../domain/labelFields.ts';
+import { formatMeasure, freshMeasure } from '../../domain/callMeasurements.ts';
 import { prefs } from '../../infrastructure/storage/prefs.ts';
 
 // ── Field definitions ────────────────────────────────────────────────
@@ -51,7 +52,7 @@ const RECORDING_FIELDS = [
  * @typedef {'text'|'number'|'color'} EditType
  */
 
-interface LabelRow { key: string; label: string; fmt?: (v: any) => string; edit?: 'text' | 'number' | 'color'; step?: number; suffix?: string }
+interface LabelRow { key: string; label: string; get?: (lbl: any) => any; tip?: string; fmt?: (v: any) => string; edit?: 'text' | 'number' | 'color'; step?: number; suffix?: string }
 const LABEL_FIELDS: LabelRow[] = [
   { key: 'label',            label: 'Name',            edit: 'text' },
   { key: 'scientificName',   label: 'Scientific name', edit: 'text' },
@@ -61,7 +62,14 @@ const LABEL_FIELDS: LabelRow[] = [
   { key: 'freqMax',          label: 'Freq max',        edit: 'number', step: 1,     suffix: 'Hz', fmt: (v: any) => v != null ? `${Number(v).toFixed(0)} Hz` : '' },
   { key: 'confidence',       label: 'Confidence',      fmt: (v: any) => v != null ? `${(Number(v) * 100).toFixed(1)}%` : '' },
   // Property fields (channel, …): read-only, shown when set (domain/labelFields.ts)
-  ...PROP_FIELDS.map((f) => ({ key: f.key, label: f.label, fmt: f.display })),
+  // Object fields (measure) show their standard values as rows of their own.
+  ...PROP_FIELDS.flatMap((f): LabelRow[] => (f.expand
+    ? f.expand.filter((m) => m.standard).map((m) => ({
+      key: `${f.key}:${m.key}`, label: m.label, tip: m.hint,
+      get: (lbl: any) => freshMeasure(lbl)?.[m.key],
+      fmt: (v: any) => `${formatMeasure(m, v)} ${m.unit}`,
+    }))
+    : [{ key: f.key, label: f.label, fmt: f.display }])),
   { key: 'origin',           label: 'Origin' },
   { key: 'author',           label: 'Author',          edit: 'text' },
   { key: 'color',            label: 'Color',           edit: 'color' },
@@ -675,13 +683,14 @@ export class PropertiesPanel {
     dl.className = 'props-grid';
 
     for (const f of LABEL_FIELDS) {
-      const raw = lbl[f.key];
+      const raw = f.get ? f.get(lbl) : lbl[f.key];
       // For editable fields, always show the row (even if empty) so user can fill it
       if (!f.edit && (raw == null || raw === '')) continue;
       if (!editable && (raw == null || raw === '')) continue;
 
       const dt = document.createElement('dt');
       dt.textContent = f.label;
+      if (f.tip) dt.title = f.tip;
 
       const dd = document.createElement('dd');
 

@@ -1,0 +1,284 @@
+// ═══════════════════════════════════════════════════════════════════════
+// callMeasurements.ts — Raven-style measurements for one label selection
+//
+// The selection (start…end × freqMin…freqMax) is cut from a Hann-windowed
+// STFT; bins outside the band are ignored. From the power P(t,f):
+//   spectrum S(f) = Σ_t P(t,f)        envelope E(t) = Σ_f P(t,f)
+// Quantile values (Freq 5 %, Center = 50 %, Time 95 %, …) are the bin
+// where the cumulative energy first reaches the fraction — like Raven,
+// without interpolation, so they are exact to one bin / one hop.
+// Robust values (quantiles) barely depend on how tightly the box is drawn.
+//
+// Power is sine-referenced dB FS: a full-scale sine reads 0 dB.
+// ═══════════════════════════════════════════════════════════════════════
+
+import { iterativeFFT } from './dsp.ts';
+
+export const CALL_MEASUREMENTS_VERSION = 1;
+
+export interface MeasureParams {
+    /** FFT/window size in samples (power of two). */
+    fftSize: number;
+    /** Hop in samples. */
+    hop: number;
+}
+
+export const DEFAULT_MEASURE_PARAMS: MeasureParams = { fftSize: 512, hop: 256 };
+
+export interface MeasureSelection {
+    start: number;
+    end: number;
+    freqMin?: number | null;
+    freqMax?: number | null;
+}
+
+export interface CallMeasurements {
+    peakFreq: number;     // Hz
+    peakTime: number;     // s (file time)
+    peakPowerDb: number;  // dB FS
+    avgPowerDb: number;   // dB FS, mean frame power in band
+    centerFreq: number;   // Hz, 50 %
+    freq5: number;
+    freq25: number;
+    freq75: number;
+    freq95: number;
+    bw90: number;         // Hz, freq95 − freq5
+    iqrBw: number;        // Hz, freq75 − freq25
+    centerTime: number;   // s (file time), 50 %
+    time5: number;
+    time95: number;
+    dur90: number;        // s, time95 − time5
+    aggEntropy: number;   // bits, entropy of S(f)
+    avgEntropy: number;   // bits, mean entropy of the frames
+    slope: number;        // Hz/s, peak-frequency contour (frames within 20 dB of the loudest)
+    frames: number;
+    bins: number;
+}
+
+const hannCache = new Map<number, Float32Array>();
+function hann(n: number): Float32Array {
+    let w = hannCache.get(n);
+    if (!w) {
+        w = new Float32Array(n);
+        for (let i = 0; i < n; i++) w[i] = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / (n - 1));
+        hannCache.set(n, w);
+    }
+    return w;
+}
+
+function quantileIndex(cum: Float64Array, total: number, q: number): number {
+    const target = q * total;
+    for (let i = 0; i < cum.length; i++) if (cum[i] >= target) return i;
+    return cum.length - 1;
+}
+
+function entropyBits(p: ArrayLike<number>, from: number, to: number): number {
+    let sum = 0;
+    for (let i = from; i < to; i++) sum += p[i];
+    if (!(sum > 0)) return 0;
+    let h = 0;
+    for (let i = from; i < to; i++) {
+        const x = p[i] / sum;
+        if (x > 0) h -= x * Math.log2(x);
+    }
+    return h;
+}
+
+/**
+ * Measure one selection. Returns null when the selection is empty or silent.
+ * `samples` is the whole channel; times are file times in seconds.
+ */
+export function measureCall(
+    samples: Float32Array,
+    sampleRate: number,
+    sel: MeasureSelection,
+    params: MeasureParams = DEFAULT_MEASURE_PARAMS,
+): CallMeasurements | null {
+    const { fftSize, hop } = params;
+    if (!(fftSize > 0) || (fftSize & (fftSize - 1)) !== 0 || !(hop > 0)) throw new Error('fftSize must be a power of two, hop > 0');
+    const s0 = Math.max(0, Math.floor(Math.min(sel.start, sel.end) * sampleRate));
+    const s1 = Math.min(samples.length, Math.ceil(Math.max(sel.start, sel.end) * sampleRate));
+    if (s1 - s0 < 2) return null;
+
+    const nyquist = sampleRate / 2;
+    const hzPerBin = sampleRate / fftSize;
+    const lo = Number(sel.freqMin) > 0 ? Number(sel.freqMin) : 0;
+    const hi = Number(sel.freqMax) > 0 && Number(sel.freqMax) > lo ? Math.min(Number(sel.freqMax), nyquist) : nyquist;
+    const k0 = Math.max(1, Math.ceil(lo / hzPerBin));                 // skip DC
+    const k1 = Math.min(fftSize / 2, Math.floor(hi / hzPerBin));      // inclusive
+    if (k1 < k0) return null;
+    const bins = k1 - k0 + 1;
+
+    // Frames: window starts inside the selection; a selection shorter than
+    // one window gets one frame centred on it.
+    const starts: number[] = [];
+    if (s1 - s0 <= fftSize) starts.push(Math.round((s0 + s1) / 2 - fftSize / 2));
+    else for (let a = s0; a + fftSize <= s1; a += hop) starts.push(a);
+    const frames = starts.length;
+
+    const w = hann(fftSize);
+    let wSum = 0;
+    for (let i = 0; i < fftSize; i++) wSum += w[i];
+    const norm = (2 / wSum) ** 2;                                     // sine amplitude A → A²
+
+    const P = new Float64Array(frames * bins);
+    const re = new Float32Array(fftSize), im = new Float32Array(fftSize);
+    for (let t = 0; t < frames; t++) {
+        const a = starts[t];
+        for (let i = 0; i < fftSize; i++) {
+            const j = a + i;
+            re[i] = j >= 0 && j < samples.length ? samples[j] * w[i] : 0;
+            im[i] = 0;
+        }
+        iterativeFFT(re, im);
+        for (let b = 0; b < bins; b++) {
+            const k = k0 + b;
+            P[t * bins + b] = (re[k] * re[k] + im[k] * im[k]) * norm;
+        }
+    }
+
+    const S = new Float64Array(bins), E = new Float64Array(frames);
+    let total = 0, peak = -1, peakIdx = 0;
+    for (let t = 0; t < frames; t++) {
+        for (let b = 0; b < bins; b++) {
+            const p = P[t * bins + b];
+            S[b] += p; E[t] += p; total += p;
+            if (p > peak) { peak = p; peakIdx = t * bins + b; }
+        }
+    }
+    if (!(total > 1e-20)) return null;
+
+    const freqOf = (b: number) => (k0 + b) * hzPerBin;
+    const timeOf = (t: number) => (starts[t] + fftSize / 2) / sampleRate;
+    const cumS = new Float64Array(bins), cumE = new Float64Array(frames);
+    for (let b = 0, c = 0; b < bins; b++) cumS[b] = c += S[b];
+    for (let t = 0, c = 0; t < frames; t++) cumE[t] = c += E[t];
+    const fq = (q: number) => freqOf(quantileIndex(cumS, total, q));
+    const tq = (q: number) => timeOf(quantileIndex(cumE, total, q));
+
+    let avgEntropy = 0;
+    for (let t = 0; t < frames; t++) avgEntropy += entropyBits(P, t * bins, (t + 1) * bins);
+    avgEntropy /= frames;
+
+    // Peak-frequency contour → least-squares slope over loud frames.
+    let maxE = 0;
+    for (let t = 0; t < frames; t++) if (E[t] > maxE) maxE = E[t];
+    let n = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
+    for (let t = 0; t < frames; t++) {
+        if (E[t] < maxE * 0.01) continue;                             // 20 dB below loudest
+        let best = 0;
+        for (let b = 1; b < bins; b++) if (P[t * bins + b] > P[t * bins + best]) best = b;
+        const x = timeOf(t), y = freqOf(best);
+        n++; sx += x; sy += y; sxx += x * x; sxy += x * y;
+    }
+    const den = n * sxx - sx * sx;
+    const slope = n >= 2 && den > 0 ? (n * sxy - sx * sy) / den : 0;
+
+    const db = (p: number) => (p > 0 ? 10 * Math.log10(p) : -Infinity);
+    const freq5 = fq(0.05), freq25 = fq(0.25), freq75 = fq(0.75), freq95 = fq(0.95);
+    const time5 = tq(0.05), time95 = tq(0.95);
+    return {
+        peakFreq: freqOf(peakIdx % bins),
+        peakTime: timeOf(Math.floor(peakIdx / bins)),
+        peakPowerDb: db(peak),
+        avgPowerDb: db(total / frames),
+        centerFreq: fq(0.5),
+        freq5, freq25, freq75, freq95,
+        bw90: freq95 - freq5,
+        iqrBw: freq75 - freq25,
+        centerTime: tq(0.5),
+        time5, time95,
+        dur90: time95 - time5,
+        aggEntropy: entropyBits(S, 0, bins),
+        avgEntropy,
+        slope,
+        frames,
+        bins,
+    };
+}
+
+// ── Stored form (label.measure) and the fields shown / exported ──────────
+
+export type MeasureKey = Exclude<keyof CallMeasurements, 'frames' | 'bins'>;
+
+export interface MeasureField {
+    key: MeasureKey;
+    label: string;
+    /** Short table title (unit in it) */
+    short: string;
+    /** Raven Pro measurement column name (export, Raven table). */
+    raven: string;
+    unit: 'Hz' | 's' | 'dB' | 'bits' | 'Hz/s';
+    digits: number;
+    /** Time values relative to the file; shown as is. */
+    hint: string;
+    /** Part of the default set (properties panel, suggested table columns). */
+    standard?: boolean;
+}
+
+export const MEASURE_FIELDS: MeasureField[] = [
+    { key: 'peakFreq', label: 'Peak freq', short: 'Peak Hz', raven: 'Peak Freq (Hz)', unit: 'Hz', digits: 0, standard: true, hint: 'Frequency of the loudest cell in the box' },
+    { key: 'centerFreq', label: 'Center freq', short: 'Center Hz', raven: 'Center Freq (Hz)', unit: 'Hz', digits: 0, standard: true, hint: 'Frequency dividing the box energy into two halves' },
+    { key: 'freq5', label: 'Freq 5 %', short: 'F5 Hz', raven: 'Freq 5% (Hz)', unit: 'Hz', digits: 0, standard: true, hint: '5 % of the energy lies below' },
+    { key: 'freq95', label: 'Freq 95 %', short: 'F95 Hz', raven: 'Freq 95% (Hz)', unit: 'Hz', digits: 0, standard: true, hint: '95 % of the energy lies below' },
+    { key: 'bw90', label: 'Bandwidth 90 %', short: 'BW90 Hz', raven: 'BW 90% (Hz)', unit: 'Hz', digits: 0, standard: true, hint: 'Freq 95 % − Freq 5 %' },
+    { key: 'dur90', label: 'Duration 90 %', short: 'Dur90 s', raven: 'Dur 90% (s)', unit: 's', digits: 4, standard: true, hint: 'Time 95 % − Time 5 %' },
+    { key: 'freq25', label: 'Freq 25 % (Q1)', short: 'Q1 Hz', raven: 'Q1 Freq (Hz)', unit: 'Hz', digits: 0, hint: '25 % of the energy lies below' },
+    { key: 'freq75', label: 'Freq 75 % (Q3)', short: 'Q3 Hz', raven: 'Q3 Freq (Hz)', unit: 'Hz', digits: 0, hint: '75 % of the energy lies below' },
+    { key: 'iqrBw', label: 'IQR bandwidth', short: 'IQR BW Hz', raven: 'IQR BW (Hz)', unit: 'Hz', digits: 0, hint: 'Q3 − Q1' },
+    { key: 'peakTime', label: 'Peak time', short: 'Peak t s', raven: 'Peak Time (s)', unit: 's', digits: 4, hint: 'Time of the loudest cell (file time)' },
+    { key: 'centerTime', label: 'Center time', short: 'Center t s', raven: 'Center Time (s)', unit: 's', digits: 4, hint: 'Time dividing the box energy into two halves (file time)' },
+    { key: 'time5', label: 'Time 5 %', short: 'T5 s', raven: 'Time 5% (s)', unit: 's', digits: 4, hint: '5 % of the energy lies before (file time)' },
+    { key: 'time95', label: 'Time 95 %', short: 'T95 s', raven: 'Time 95% (s)', unit: 's', digits: 4, hint: '95 % of the energy lies before (file time)' },
+    { key: 'peakPowerDb', label: 'Peak power', short: 'Peak dB', raven: 'Peak Power Density (dB FS)', unit: 'dB', digits: 1, hint: 'Loudest cell, dB re full-scale sine' },
+    { key: 'avgPowerDb', label: 'Avg power', short: 'Avg dB', raven: 'Avg Power Density (dB FS)', unit: 'dB', digits: 1, hint: 'Mean frame power in the band, dB re full-scale sine' },
+    { key: 'aggEntropy', label: 'Agg entropy', short: 'Agg H', raven: 'Agg Entropy (bits)', unit: 'bits', digits: 2, hint: 'Entropy of the box spectrum: low = tonal, high = noisy' },
+    { key: 'avgEntropy', label: 'Avg entropy', short: 'Avg H', raven: 'Avg Entropy (bits)', unit: 'bits', digits: 2, hint: 'Mean entropy of the frames' },
+    { key: 'slope', label: 'Slope', short: 'Slope Hz/s', raven: 'Peak Freq Slope (Hz/s)', unit: 'Hz/s', digits: 0, hint: 'Slope of the peak-frequency contour (loud frames)' },
+];
+
+/** What a label keeps: values (rounded) plus the parameters they were measured with. */
+export interface StoredMeasure extends Partial<Record<MeasureKey, number>> {
+    v: number;
+    fftSize: number;
+    hop: number;
+    /** measureKey() of the box when measured — values are stale when it differs. */
+    box?: string;
+}
+
+const round = (x: number, d: number) => Math.round(x * 10 ** d) / 10 ** d;
+
+export function toStoredMeasure(m: CallMeasurements, params: MeasureParams = DEFAULT_MEASURE_PARAMS, box?: string): StoredMeasure {
+    const out: StoredMeasure = { v: CALL_MEASUREMENTS_VERSION, fftSize: params.fftSize, hop: params.hop, ...(box ? { box } : {}) };
+    for (const f of MEASURE_FIELDS) if (Number.isFinite(m[f.key])) out[f.key] = round(m[f.key], f.digits);
+    return out;
+}
+
+/** Clean a stored measure from a file: undefined unless it has the current version and parameters. */
+export function normalizeStoredMeasure(v: unknown): StoredMeasure | undefined {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return undefined;
+    const src = v as Record<string, unknown>;
+    const fftSize = Number(src.fftSize), hop = Number(src.hop);
+    if (Number(src.v) !== CALL_MEASUREMENTS_VERSION || !(fftSize > 0) || !(hop > 0)) return undefined;
+    const out: StoredMeasure = { v: CALL_MEASUREMENTS_VERSION, fftSize, hop, ...(typeof src.box === 'string' ? { box: src.box } : {}) };
+    for (const f of MEASURE_FIELDS) {
+        const x = src[f.key];
+        if (typeof x === 'number' && Number.isFinite(x)) out[f.key] = x;
+    }
+    return out;
+}
+
+export function formatMeasure(f: MeasureField, v: unknown): string {
+    return typeof v === 'number' && Number.isFinite(v) ? v.toFixed(f.digits) : '';
+}
+
+/** Box + channel the stored values belong to: when it changes, they are stale. */
+export function measureKey(l: { start?: unknown; end?: unknown; freqMin?: unknown; freqMax?: unknown; channel?: unknown }): string {
+    return [l.start, l.end, l.freqMin, l.freqMax, l.channel ?? ''].map((x) => (typeof x === 'number' ? round(x, 6) : String(x ?? ''))).join('|');
+}
+
+/** label.measure when it still belongs to the label's box, else undefined. */
+export function freshMeasure(l: any): StoredMeasure | undefined {
+    const m = normalizeStoredMeasure(l?.measure);
+    return m && m.box === measureKey(l) ? m : undefined;
+}

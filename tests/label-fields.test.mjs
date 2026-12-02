@@ -39,11 +39,11 @@ test('property fields survive the label layers and the player', () => {
     p._linkedLabels.set(linked.id, linked);
     for (const f of PROP_FIELDS) {
         const want = f.normalize(f.example);
-        assert.equal(spec._normalize(src)[f.key], want, `${f.key}: SpectrogramLabelLayer._normalize`);
-        assert.equal(wave._normalize(src)[f.key], want, `${f.key}: AnnotationLayer._normalize`);
-        assert.equal(linked[f.key], want, `${f.key}: player _normalizeLinkedLabel`);
-        assert.equal(p._toSpectrogramLabel(linked)[f.key], want, `${f.key}: player → spectrogram layer`);
-        assert.equal(p._toAnnotation(linked)[f.key], want, `${f.key}: player → waveform layer`);
+        assert.deepEqual(spec._normalize(src)[f.key], want, `${f.key}: SpectrogramLabelLayer._normalize`);
+        assert.deepEqual(wave._normalize(src)[f.key], want, `${f.key}: AnnotationLayer._normalize`);
+        assert.deepEqual(linked[f.key], want, `${f.key}: player _normalizeLinkedLabel`);
+        assert.deepEqual(p._toSpectrogramLabel(linked)[f.key], want, `${f.key}: player → spectrogram layer`);
+        assert.deepEqual(p._toAnnotation(linked)[f.key], want, `${f.key}: player → waveform layer`);
     }
 });
 
@@ -51,9 +51,11 @@ test('property fields: JSON export, Raven export, table column', () => {
     const l = { ...BASE, ...withProps() };
     const json = JSON.parse(buildLabelsJson([l])).labels[0];
     for (const f of PROP_FIELDS) {
-        assert.equal(json[f.key], f.normalize(f.example), `${f.key}: JSON export`);
-        assert.ok(LABEL_GRID_COLUMN_KEYS.includes(f.key), `${f.key}: label table column`);
-        assert.ok(PROPERTIES_LABEL_KEYS.includes(f.key), `${f.key}: properties panel row`);
+        assert.deepEqual(json[f.key], f.normalize(f.example), `${f.key}: JSON export`);
+        // Object fields (expand) show as `${key}:${sub}` columns / rows.
+        const has = (keys) => keys.includes(f.key) || (f.expand && keys.some((k) => k.startsWith(`${f.key}:`)));
+        assert.ok(has(LABEL_GRID_COLUMN_KEYS), `${f.key}: label table column`);
+        assert.ok(has(PROPERTIES_LABEL_KEYS), `${f.key}: properties panel row`);
         if (f.raven) {
             assert.ok(RAVEN_COLUMNS.includes(f.raven.column), `${f.key}: Raven column ${f.raven.column}`);
             const [head, row] = buildRavenSelectionTable([l]).trim().split('\n').map((r) => r.split('\t'));

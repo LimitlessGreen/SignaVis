@@ -12,6 +12,7 @@
 
 import { ravenFieldValue } from '../../domain/labelFields.ts';
 import { RAVEN_CLOCK_COLUMNS, ravenClock, type RecordingStart } from '../../domain/recordingTime.ts';
+import { MEASURE_FIELDS, formatMeasure, freshMeasure } from '../../domain/callMeasurements.ts';
 
 export const RAVEN_COLUMNS = [
     'Selection', 'View', 'Channel', 'Begin Time (s)', 'End Time (s)',
@@ -38,6 +39,8 @@ export interface RavenOptions {
 export function buildRavenSelectionTable(labels: any[], opts: RavenOptions = {}): string {
     const nyquist = opts.sampleRate ? opts.sampleRate / 2 : null;
     const start = opts.recordingStart ?? null;
+    // Measurement columns (Raven names) only when some label has current measurements.
+    const measured = (labels || []).some((l) => freshMeasure(l));
     const rows = [...(labels || [])]
         .filter((l) => Number.isFinite(Number(l?.start)) && Number.isFinite(Number(l?.end)))
         .sort((a, b) => Number(a.start) - Number(b.start) || Number(a.end) - Number(b.end))
@@ -54,9 +57,10 @@ export function buildRavenSelectionTable(labels: any[], opts: RavenOptions = {})
                 clean(l.author || l.annotator), clean(l.setId ? (opts.setName?.(l.setId) || l.setId) : ''),
                 clean(tags.remarks), clean(l.id),
                 ...(start ? ravenClock(start, Number(l.start), Number(l.end)) : []),
+                ...(measured ? MEASURE_FIELDS.map((f) => formatMeasure(f, freshMeasure(l)?.[f.key])) : []),
             ].join('\t');
         });
-    const header = start ? [...RAVEN_COLUMNS, ...RAVEN_CLOCK_COLUMNS] : RAVEN_COLUMNS;
+    const header = [...RAVEN_COLUMNS, ...(start ? RAVEN_CLOCK_COLUMNS : []), ...(measured ? MEASURE_FIELDS.map((f) => f.raven) : [])];
     return [header.join('\t'), ...rows].join('\n') + '\n';
 }
 
