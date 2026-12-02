@@ -3,7 +3,7 @@
 import type {
     CatalogCursor, CatalogFilter, CatalogPage, CatalogSort, Facets, HashProgress, HeatCell, ImportResult, Integrity, Preview, ProfileSpec, RootInfo, Suggestion, SiteInfo, ClockReport, ClockPeriod, ClockShift, DeviceInfo,
     SiteFields, DeviceFields, DeploymentInfo, DeriveReport, TagInfo, Selection, BulkEdit, BulkReport, RecordingDetail, CatalogStats,
-    MapData, TrackInfo, MatchReport, TrackImport, DatasetInfo, DatasetEdit, Membership, BnlScan, BnlImportReport,
+    MapData, TrackInfo, MatchReport, TrackImport, DatasetInfo, DatasetEdit, Membership, BnlScan, BnlImportReport, BnlDavInput, BnlDavProbe, BnlDavSync,
 } from '../../domain/catalog/catalog-types.ts';
 import type { ThumbResult, ThumbSpec } from '../../domain/catalog/thumb-grid.ts';
 
@@ -25,6 +25,12 @@ export const catalogApi = {
     /** Import its sessions; audio is unpacked into the project, the folder is only read. */
     birdnetLiveImport: (projectRoot: string, source: string) =>
         call<BnlImportReport>('catalog_birdnet_live_import', { projectRoot, source }),
+    /** List a WebDAV upload folder (nothing downloaded). */
+    birdnetLiveDavProbe: (input: BnlDavInput) => call<BnlDavProbe>('birdnet_live_webdav_probe', { input }),
+    /** Download new session ZIPs into the project mirror; import the mirror with birdnetLiveImport. */
+    birdnetLiveDavSync: (projectRoot: string, input: BnlDavInput) =>
+        call<BnlDavSync>('birdnet_live_webdav_sync', { projectRoot, input }),
+    birdnetLiveDavForget: (address: string, user?: string) => call<void>('birdnet_live_webdav_forget', { address, user }),
     profiles: (projectRoot: string) => call<ProfileSpec[]>('catalog_profiles', { projectRoot }),
     roots: (projectRoot: string) => call<RootInfo[]>('catalog_roots', { projectRoot }),
     /** The project has a catalog (asking does not create one, unlike the other calls). */

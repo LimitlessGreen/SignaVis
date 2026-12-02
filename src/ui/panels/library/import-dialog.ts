@@ -11,10 +11,11 @@
 
 import {
     emptyProfile, fixedClockLabel, formatBytes, profileFromFile, profileFromSuggestions, profileToFile, syncMappings,
-    type BnlImportReport, type BnlScan, type FieldRole, type ImportResult, type Preview, type ProfileSpec, type Suggestion,
+    type BnlDavInput, type BnlDavProbe, type BnlImportReport, type BnlScan, type FieldRole, type ImportResult, type Preview, type ProfileSpec, type Suggestion,
 } from '../../../domain/catalog/catalog-types.ts';
 import { catalogApi, pickFolder } from '../../../infrastructure/tauri/catalogApi.ts';
 import { saveFile } from '../../../infrastructure/saveFile.ts';
+import { prefs } from '../../../infrastructure/storage/prefs.ts';
 
 const esc = (s: unknown) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
 
@@ -65,6 +66,11 @@ export class ImportDialog {
     #suggestions: Suggestion[] = [];
     /** The chosen folder holds BirdNET Live session ZIPs. */
     #bnl: BnlScan | null = null;
+    /** Form for a WebDAV upload folder (null = not shown). The password is never kept here after use. */
+    #dav: BnlDavInput | null = null;
+    #davProbe: BnlDavProbe | null = null;
+    /** The BirdNET Live folder shown is the mirror of this WebDAV source: "Sync again" offered. */
+    #davSynced: BnlDavInput | null = null;
 
     constructor(o: ImportDialogOptions) {
         this.#o = o;
@@ -125,6 +131,7 @@ export class ImportDialog {
             this.#rootName = p.split(/[\\/]/).filter(Boolean).pop() || 'source';
             this.#status = 'Scanning folder…';
             this.#bnl = null;
+            this.#davSynced = null;
             this.#render();
             try {
                 const bnl = await catalogApi.birdnetLiveScan(p).catch(() => null);
@@ -145,6 +152,27 @@ export class ImportDialog {
             await this.#runPreview(true);
         } else if (act === 'run-import') {
             await this.#import();
+        } else if (act === 'dav-open') {
+            this.#dav = { ...loadDavSource(this.#o.projectRoot), password: '' };
+            this.#davProbe = null;
+            this.#status = '';
+            this.#render();
+        } else if (act === 'dav-back') {
+            this.#dav = null;
+            this.#status = '';
+            this.#render();
+        } else if (act === 'dav-check') {
+            await this.#davCheck();
+        } else if (act === 'dav-sync') {
+            await this.#davSync(this.#dav);
+        } else if (act === 'dav-resync') {
+            await this.#davSync(this.#davSynced);
+        } else if (act === 'dav-forget') {
+            if (!this.#dav) return;
+            await catalogApi.birdnetLiveDavForget(this.#dav.address, this.#dav.user).catch(() => {});
+            if (this.#davProbe) this.#davProbe.hasStoredPassword = false;
+            this.#status = 'Stored password removed.';
+            this.#render();
         } else if (act === 'bnl-import') {
             await this.#importBirdnetLive();
         } else if (act === 'bnl-as-folder') {
@@ -206,6 +234,15 @@ export class ImportDialog {
         const p = this.#profile;
         // Any change of folder or profile makes the shown preview stale: Import waits for a new one.
         queueMicrotask(() => this.#renderPreviewArea());
+        if (this.#dav && t.dataset.dav) {
+            const k = t.dataset.dav as 'address' | 'user' | 'password' | 'remember';
+            if (k === 'remember') this.#dav.remember = (t as HTMLInputElement).checked;
+            else this.#dav[k] = t.value;
+            if (k !== 'password' && k !== 'remember') this.#davProbe = null;
+            const sync = this.el.querySelector<HTMLButtonElement>('[data-act="dav-sync"]');
+            if (sync) sync.disabled = this.#busy || !this.#dav.address.trim();
+            return;
+        }
         switch (t.dataset.k) {
             case 'patterns': {
                 const patterns = (t as HTMLTextAreaElement).value.split('\n').map((s) => s.trim()).filter(Boolean);
@@ -280,6 +317,88 @@ export class ImportDialog {
         }
     }
 
+    /** Typed password, or none = the one in the keychain. */
+    #davInput(d: BnlDavInput): BnlDavInput {
+        return { address: d.address.trim(), user: d.user?.trim() || undefined, password: d.password || undefined, remember: d.remember };
+    }
+
+    async #davCheck() {
+        if (!this.#dav?.address.trim()) return;
+        this.#busy = true;
+        this.#status = 'Connecting…';
+        this.#render();
+        try {
+            this.#davProbe = await catalogApi.birdnetLiveDavProbe(this.#davInput(this.#dav));
+            const p = this.#davProbe;
+            this.#status = p.sessions
+                ? `Found ${p.sessions.toLocaleString()} session ${p.sessions === 1 ? 'file' : 'files'} (${formatBytes(p.bytes)}) and ${p.registrations} phone ${p.registrations === 1 ? 'registration' : 'registrations'}.`
+                : 'Connected, but the folder holds no BirdNET Live sessions yet.';
+        } catch (e) {
+            this.#davProbe = null;
+            this.#status = `${e}`;
+        } finally {
+            this.#busy = false;
+            this.#render();
+        }
+    }
+
+    /** Download new sessions into the project mirror, then import the mirror like a local upload folder. */
+    async #davSync(d: BnlDavInput | null) {
+        if (!d?.address.trim()) return;
+        const input = this.#davInput(d);
+        this.#busy = true;
+        this.#status = 'Downloading new sessions…';
+        this.#render();
+        let summary = '';
+        try {
+            const r = await catalogApi.birdnetLiveDavSync(this.#o.projectRoot, input);
+            saveDavSource(this.#o.projectRoot, { address: input.address, user: input.user, remember: input.remember });
+            summary = `Downloaded ${r.downloaded.toLocaleString()} ${r.downloaded === 1 ? 'file' : 'files'} (${formatBytes(r.bytes)})`
+                + (r.unchanged ? `, ${r.unchanged.toLocaleString()} unchanged` : '')
+                + (r.failed.length ? `, ${r.failed.length} failed: ${r.failed.slice(0, 3).map(([f, e]) => `${f}: ${e}`).join('; ')}` : '') + '. ';
+            this.#source = r.mirror;
+            this.#bnl = await catalogApi.birdnetLiveScan(r.mirror);
+            // Without "remember", the password is asked again next time; with it, the keychain has it.
+            this.#davSynced = { ...input, password: input.remember ? undefined : input.password };
+            this.#dav = null;
+        } catch (e) {
+            this.#busy = false;
+            this.#status = `${e}`;
+            this.#render();
+            return;
+        }
+        this.#busy = false;
+        if (!this.#bnl.bundles.length) { this.#status = summary + 'No sessions yet.'; this.#render(); return; }
+        await this.#importBirdnetLive();
+        this.#status = summary + this.#status;
+        this.#render();
+    }
+
+    #renderDav(): string {
+        const d = this.#dav!;
+        const stored = this.#davProbe?.hasStoredPassword;
+        return `
+          <div class="lib-import-form">
+            <label class="lib-field lib-field--wide"><span>WebDAV address or share link</span>
+              <input class="input" data-dav="address" value="${esc(d.address)}" spellcheck="false"
+                placeholder="https://cloud.example.org/remote.php/dav/files/you/Survey  or  https://cloud.example.org/s/…"></label>
+            <label class="lib-field"><span>User</span><input class="input" data-dav="user" value="${esc(d.user ?? '')}" autocomplete="off"
+              placeholder="not needed for a share link" spellcheck="false"></label>
+            <label class="lib-field"><span>Password</span><input class="input" type="password" data-dav="password" value="${esc(d.password ?? '')}"
+              autocomplete="off" placeholder="${stored ? 'stored in the keychain' : 'app password or share password'}"></label>
+            <label class="lib-check"><input type="checkbox" data-dav="remember"${d.remember ? ' checked' : ''}> Remember the password (system keychain)</label>
+            <p class="lib-hint">Use your own read access to the folder the phones upload to – a Nextcloud app password, or a share link that allows
+              viewing. The upload-only invite the phones got cannot list the folder. New session files are downloaded into the project
+              (<code>.signavis/webdav/</code>) and imported; run it again later to fetch new uploads.</p>
+            <div class="lib-row">
+              <button class="btn btn--sm" data-act="dav-check"${this.#busy ? ' disabled' : ''}>Check</button>
+              <button class="btn btn--primary" data-act="dav-sync"${this.#busy || !d.address.trim() ? ' disabled' : ''}>Download and import</button>
+              ${stored ? '<button class="btn btn--sm btn--ghost" data-act="dav-forget">Forget password</button>' : ''}
+              <button class="btn btn--sm btn--ghost" data-act="dav-back">Back</button></div>
+            <p class="lib-import-status">${esc(this.#status)}</p>
+          </div>`;
+    }
+
     async #importBirdnetLive() {
         if (!this.#source || !this.#bnl) return;
         this.#busy = true;
@@ -312,9 +431,11 @@ export class ImportDialog {
         const bytes = b.bundles.reduce((a, x) => a + x.size, 0);
         return `
           <div class="lib-import-form">
-            <label class="lib-field"><span>Folder</span>
+            ${this.#davSynced ? `<label class="lib-field"><span>WebDAV folder</span>
+              <span class="lib-row"><input class="input" readonly value="${esc(this.#davSynced.address)}" title="Downloaded to ${esc(this.#source)}">
+              <button class="btn btn--sm" data-act="pick">Local folder…</button></span></label>` : `<label class="lib-field"><span>Folder</span>
               <span class="lib-row"><input class="input" readonly value="${esc(this.#source)}">
-              <button class="btn btn--sm" data-act="pick">Choose…</button></span></label>
+              <button class="btn btn--sm" data-act="pick">Choose…</button></span></label>`}
             <div class="lib-field lib-field--wide"><span>BirdNET Live upload folder</span>
               <div class="lib-summary">
                 <span><b>${b.bundles.length.toLocaleString()}</b> sessions (${formatBytes(bytes)})</span>
@@ -323,9 +444,11 @@ export class ImportDialog {
                 ${b.olderCopies ? `<span>${b.olderCopies} older ${b.olderCopies === 1 ? 'copy' : 'copies'} skipped</span>` : ''}
               </div>
               <p class="lib-hint">Each session becomes recordings with its detections as a result run; detections confirmed in the app become labels,
-                rejected ones stay rejected. The audio is unpacked into the project folder (<code>BirdNET Live/</code>); this folder is only read.
-                Choose it again later to add new uploads.</p></div>
+                rejected ones stay rejected. The audio is unpacked into the project folder (<code>BirdNET Live/</code>); ${this.#davSynced
+                    ? 'nothing on the server is changed. Use “Sync again” later to fetch new uploads.'
+                    : 'this folder is only read. Choose it again later to add new uploads.'}</p></div>
             <div class="lib-row"><button class="btn btn--primary" data-act="bnl-import"${this.#busy ? ' disabled' : ''}>Import sessions</button>
+              ${this.#davSynced ? `<button class="btn btn--sm" data-act="dav-resync"${this.#busy ? ' disabled' : ''} title="Download new uploads from ${esc(this.#davSynced.address)} and import them">Sync again</button>` : ''}
               <button class="btn btn--sm btn--ghost" data-act="bnl-as-folder" title="Ignore the BirdNET Live format and import the folder with path patterns">Import as plain folder instead</button></div>
             <p class="lib-import-status">${esc(this.#status)}</p>
           </div>`;
@@ -394,6 +517,7 @@ export class ImportDialog {
     }
 
     #render() {
+        if (this.#dav) { this.el.innerHTML = this.#renderDav(); return; }
         if (this.#bnl) { this.el.innerHTML = this.#renderBirdnetLive(); return; }
         const p = this.#profile;
         const canImport = !!(this.#source && this.#rootName && this.#previewCurrent() && !this.#busy);
@@ -402,7 +526,8 @@ export class ImportDialog {
             <label class="lib-field"><span>Folder</span>
               <span class="lib-row"><input class="input" readonly value="${esc(this.#source)}" placeholder="Choose a folder…">
               <button class="btn btn--sm" data-act="pick">Choose…</button>
-              ${this.#source ? '<button class="btn btn--sm btn--ghost" data-act="rescan" title="Scan the folder again">Rescan</button>' : ''}</span></label>
+              ${this.#source ? '<button class="btn btn--sm btn--ghost" data-act="rescan" title="Scan the folder again">Rescan</button>' : ''}
+              <button class="btn btn--sm btn--ghost" data-act="dav-open" title="Fetch BirdNET Live uploads from a WebDAV folder (Nextcloud …)">BirdNET Live via WebDAV…</button></span></label>
             <label class="lib-field"><span>Source name</span><input class="input" data-k="rootName" value="${esc(this.#rootName)}"
               title="Name of this source in the project. If the folder moves (other drive, other computer), only its location changes."></label>
             <p class="lib-hint">The files stay where they are; the project only references them.</p>
@@ -445,4 +570,16 @@ export class ImportDialog {
           <div class="lib-import-preview">${this.#renderPreview()}</div>`;
         this.#renderMappings();
     }
+}
+
+// ── Last WebDAV source per project (address + user; never the password) ──
+
+const DAV_KEY = 'signavis.lite.bnlDav:';
+function loadDavSource(projectRoot: string): BnlDavInput {
+    const v = prefs.json<{ address?: unknown; user?: unknown; remember?: unknown } | null>(DAV_KEY + projectRoot, null);
+    if (v && typeof v.address === 'string') return { address: v.address, user: typeof v.user === 'string' ? v.user : undefined, remember: !!v.remember };
+    return { address: '', remember: true };
+}
+function saveDavSource(projectRoot: string, d: BnlDavInput) {
+    prefs.setJson(DAV_KEY + projectRoot, { address: d.address, user: d.user, remember: d.remember });
 }

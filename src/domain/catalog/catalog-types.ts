@@ -49,6 +49,11 @@ export interface MovedFile { from: string; to: string; by: 'hash' | 'sha256' | '
 /** BirdNET Live upload folder (src-tauri/crates/aw-catalog/src/birdnet_live.rs). */
 export interface BnlRegistration { deviceCode: string; participant: string | null; platform: string | null; appVersion: string | null; joinedAt: string | null }
 export interface BnlBundle { relPath: string; deviceCode: string | null; stem: string; size: number; mtimeMs: number }
+/** WebDAV folder a BirdNET Live project uploads to, read with the lead's access. Password: OS keychain. */
+export interface BnlDavInput { address: string; user?: string; password?: string; remember: boolean }
+export interface BnlDavSource { url: string; user?: string; name: string; kind: 'share' | 'webdav' }
+export interface BnlDavProbe { source: BnlDavSource; sessions: number; registrations: number; bytes: number; hasStoredPassword: boolean }
+export interface BnlDavSync { source: BnlDavSource; mirror: string; downloaded: number; unchanged: number; bytes: number; failed: [string, string][] }
 export interface BnlScan { bundles: BnlBundle[]; registrations: BnlRegistration[]; olderCopies: number }
 export interface BnlImportReport {
     sessions: number; alreadyKnown: number; withoutAudio: string[]; failed: [string, string][];

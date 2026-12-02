@@ -22,6 +22,7 @@ mod mcp;
 mod menu;
 mod project_fs;
 mod updater;
+mod webdav_source;
 mod xc_rank;
 
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
@@ -119,6 +120,9 @@ pub fn run() {
             catalog::catalog_import,
             catalog::catalog_birdnet_live_scan,
             catalog::catalog_birdnet_live_import,
+            webdav_source::birdnet_live_webdav_probe,
+            webdav_source::birdnet_live_webdav_sync,
+            webdav_source::birdnet_live_webdav_forget,
             jobs::birdnet_model_status,
             jobs::birdnet_model_download,
             jobs::jobs_birdnet_start,
