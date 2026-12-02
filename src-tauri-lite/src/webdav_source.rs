@@ -40,6 +40,9 @@ pub struct ResolvedSource {
     /// Short name for the mirror/import folder.
     pub name: String,
     pub kind: &'static str,
+    /// Nextcloud 28+ share endpoint (`public.php/dav/files/<token>/`), tried when `url` refuses.
+    #[serde(skip)]
+    pub fallback_url: Option<String>,
 }
 
 pub fn resolve_source(input: &str) -> Result<ResolvedSource, String> {
@@ -68,13 +71,14 @@ pub fn resolve_source(input: &str) -> Result<ResolvedSource, String> {
                 user: Some((*token).to_string()),
                 name: format!("{} share", host_name(host)),
                 kind: "share",
+                fallback_url: Some(format!("{scheme}://{host}{prefix}/public.php/dav/files/{token}/")),
             });
         }
     }
     let mut url = format!("{scheme}://{host}/{}", segs.join("/"));
     if !url.ends_with('/') { url.push('/'); }
     let name = segs.last().and_then(|s| percent_decode(s)).unwrap_or_else(|| host_name(host));
-    Ok(ResolvedSource { url, user: None, name, kind: "webdav" })
+    Ok(ResolvedSource { url, user: None, name, kind: "webdav", fallback_url: None })
 }
 
 fn host_name(host: &str) -> String { host.rsplit_once('@').map_or(host, |(_, h)| h).split(':').next().unwrap_or(host).to_string() }
@@ -182,7 +186,11 @@ fn changed(e: &DavEntry, known: Option<&ManifestEntry>, local: &Path) -> bool {
 
 // ── HTTP ─────────────────────────────────────────────────────────────────
 
-pub struct Remote { client: reqwest::Client, url: String, user: Option<String>, password: Option<String> }
+pub struct Remote {
+    client: reqwest::Client, url: String, user: Option<String>, password: Option<String>,
+    /// Second endpoint for the same folder (Nextcloud 28+ shares); used from then on if it answers.
+    fallback: Option<String>,
+}
 
 impl Remote {
     pub fn new(url: String, user: Option<String>, password: Option<String>) -> Result<Self, String> {
@@ -190,8 +198,10 @@ impl Remote {
             .user_agent(concat!("SignaVis-Lite/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(std::time::Duration::from_secs(15))
             .build().map_err(|e| e.to_string())?;
-        Ok(Self { client, url, user, password })
+        Ok(Self { client, url, user, password, fallback: None })
     }
+
+    pub fn with_fallback(mut self, url: Option<String>) -> Self { self.fallback = url; self }
 
     fn req(&self, method: reqwest::Method, url: &str) -> reqwest::RequestBuilder {
         let r = self.client.request(method, url);
@@ -227,7 +237,18 @@ impl Remote {
     }
 
     /// The wanted files of the folder (registrations + device folders walked).
-    pub async fn list(&self) -> Result<Vec<DavEntry>, String> {
+    pub async fn list(&mut self) -> Result<Vec<DavEntry>, String> {
+        // Old share endpoint refused (newer Nextcloud): the token is in the path, no user; a share
+        // password goes with the user name "anonymous".
+        if let Err(e) = self.propfind("").await {
+            let Some(alt) = self.fallback.take() else { return Err(e) };
+            let old = (std::mem::replace(&mut self.url, alt), self.user.clone());
+            if self.password.is_some() { self.user = Some("anonymous".into()); } else { self.user = None; }
+            if self.propfind("").await.is_err() {
+                (self.url, self.user) = old;
+                return Err(e);
+            }
+        }
         let mut out = Vec::new();
         let mut stack = vec![(String::new(), 0usize)];
         while let Some((rel, depth)) = stack.pop() {
@@ -272,7 +293,7 @@ fn stored_password(url: &str, user: &str) -> Option<String> {
 
 // ── Commands ─────────────────────────────────────────────────────────────
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceInput {
     pub address: String,
@@ -302,7 +323,7 @@ fn prepare(input: &SourceInput) -> Result<Prepared, String> {
         }
     }
     let from_keychain = from_keychain && password.is_some();
-    let remote = Remote::new(src.url.clone(), src.user.clone(), password)?;
+    let remote = Remote::new(src.url.clone(), src.user.clone(), password)?.with_fallback(src.fallback_url.clone());
     Ok(Prepared { src, remote, from_keychain })
 }
 
@@ -319,7 +340,7 @@ pub struct ProbeResult {
 /// List the remote folder (nothing downloaded).
 #[tauri::command]
 pub async fn birdnet_live_webdav_probe(input: SourceInput) -> Result<ProbeResult, String> {
-    let p = prepare(&input)?;
+    let mut p = prepare(&input)?;
     let files = p.remote.list().await?;
     let has_stored_password = p.from_keychain;
     Ok(ProbeResult {
@@ -360,9 +381,14 @@ fn url_path_host(url: &str) -> &str {
 /// Download new/changed session ZIPs and registrations into the project mirror.
 #[tauri::command]
 pub async fn birdnet_live_webdav_sync(project_root: String, input: SourceInput) -> Result<SyncResult, String> {
-    let p = prepare(&input)?;
+    sync(Path::new(&project_root), &input).await
+}
+
+/// Download new/changed files of the online folder into the project's mirror.
+pub async fn sync(project_root: &Path, input: &SourceInput) -> Result<SyncResult, String> {
+    let mut p = prepare(input)?;
     let files = p.remote.list().await?;
-    let mirror = mirror_dir(Path::new(&project_root), &p.src);
+    let mirror = mirror_dir(project_root, &p.src);
     tokio::fs::create_dir_all(&mirror).await.map_err(|e| e.to_string())?;
     let manifest_path = mirror.join(MANIFEST);
     let mut manifest: HashMap<String, ManifestEntry> = std::fs::read(&manifest_path).ok()
@@ -407,6 +433,9 @@ mod tests {
         let s = resolve_source("https://cloud.example.org/nc/s/Tok?dir=/").unwrap();
         assert_eq!(s.url, "https://cloud.example.org/nc/public.php/webdav/");
         assert_eq!(s.kind, "share");
+        // Nextcloud 28+: token in the path
+        assert_eq!(s.fallback_url.as_deref(), Some("https://cloud.example.org/nc/public.php/dav/files/Tok/"));
+        assert_eq!(resolve_source("https://h.example/remote.php/dav/files/u/x").unwrap().fallback_url, None);
     }
 
     #[test]

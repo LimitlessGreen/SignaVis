@@ -53,6 +53,12 @@ export interface BnlBundle { relPath: string; deviceCode: string | null; stem: s
 export interface BnlDavInput { address: string; user?: string; password?: string; remember: boolean }
 export interface BnlDavSource { url: string; user?: string; name: string; kind: 'share' | 'webdav' }
 export interface BnlDavProbe { source: BnlDavSource; sessions: number; registrations: number; bytes: number; hasStoredPassword: boolean }
+/** Online folder that stays connected (src-tauri-lite/src/online_sources.rs). */
+export interface OnlineSource {
+    id: string; projectRoot: string; address: string; user?: string | null; name: string;
+    /** Minutes between fetches; 0 = only by hand. */
+    intervalMin: number; lastRunMs?: number | null; lastError?: string | null; lastNew: number; totalNew: number; fetching: boolean;
+}
 export interface BnlDavSync { source: BnlDavSource; mirror: string; downloaded: number; unchanged: number; bytes: number; failed: [string, string][] }
 /** Lite receives uploads itself (write-only WebDAV for the BirdNET Live app). */
 export interface DropInvite { id: string; label: string; createdAt: string; revoked: boolean; uploads: number; lastUpload?: string | null }

@@ -11,7 +11,7 @@
 
 import {
     emptyProfile, fixedClockLabel, formatBytes, profileFromFile, profileFromSuggestions, profileToFile, syncMappings,
-    type BnlDavInput, type BnlDavProbe, type BnlImportReport, type BnlScan, type FieldRole, type ImportResult, type Preview, type ProfileSpec, type Suggestion,
+    type BnlDavInput, type BnlDavProbe, type BnlImportReport, type BnlScan, type FieldRole, type ImportResult, type OnlineSource, type Preview, type ProfileSpec, type Suggestion,
 } from '../../../domain/catalog/catalog-types.ts';
 import { catalogApi, pickFolder } from '../../../infrastructure/tauri/catalogApi.ts';
 import { saveFile } from '../../../infrastructure/saveFile.ts';
@@ -75,6 +75,10 @@ export class ImportDialog {
     #davProbe: BnlDavProbe | null = null;
     /** The BirdNET Live folder shown is the mirror of this WebDAV source: "Sync again" offered. */
     #davSynced: BnlDavInput | null = null;
+    /** Keep the folder connected: fetch every N minutes (0 = only by hand). */
+    #davInterval = 15;
+    /** Connected online folders of this project. */
+    #online: OnlineSource[] = [];
 
     constructor(o: ImportDialogOptions) {
         this.#o = o;
@@ -89,7 +93,36 @@ export class ImportDialog {
             this.#render();
         }).catch(() => {});
         if (o.start === 'webdav') this.#dav = { ...loadDavSource(o.projectRoot), password: '' };
+        void this.#loadOnline();
         this.#render();
+    }
+
+    async #loadOnline() {
+        try { this.#online = await catalogApi.onlineSources(this.#o.projectRoot); } catch { this.#online = []; }
+        if (this.#dav) this.#renderOnline();
+    }
+
+    /** List of connected folders (right side of the online-folder form). */
+    #renderOnline() {
+        const host = this.el.querySelector('.lib-online');
+        if (host) host.innerHTML = this.#onlineHtml();
+    }
+
+    #onlineHtml(): string {
+        if (!this.#online.length) {
+            return `<h4>Connected online folders</h4><p class="lib-hint">None yet. A folder you fetch can stay connected: Lite then
+              fetches new sessions on its own – also with the window closed, if background work is on (Phones → Background).</p>`;
+        }
+        const when = (ms: number | null | undefined) => ms ? new Date(ms).toLocaleString() : 'never';
+        return `<h4>Connected online folders</h4>${this.#online.map((c) => `<div class="lib-online-item">
+            <b class="lib-online-name" title="${esc(c.address)}"><span class="lib-src-icon" aria-hidden="true">☁</span> ${esc(c.name)}</b>
+            ${intervalSelect(c.intervalMin, `data-online-interval="${esc(c.id)}"`)}
+            <small class="lib-hint">${c.fetching ? 'Fetching…' : `Last fetch ${esc(when(c.lastRunMs))}${c.lastNew ? ` · ${c.lastNew} new` : ''}`}
+              · ${c.totalNew.toLocaleString()} ${c.totalNew === 1 ? 'session' : 'sessions'} since connected</small>
+            ${c.lastError ? `<small class="lib-hint lib-warn">${esc(c.lastError)}</small>` : ''}
+            <div class="lib-row"><button class="btn btn--sm" data-act="online-sync" data-id="${esc(c.id)}"${c.fetching ? ' disabled' : ''}>Fetch now</button>
+              <button class="btn btn--sm btn--ghost" data-act="online-off" data-id="${esc(c.id)}" title="Stop fetching; imported recordings stay">Disconnect</button></div>
+          </div>`).join('')}`;
     }
 
     /** Scan `p` (a folder or a dropped one): BirdNET Live is recognised, otherwise path patterns are suggested. */
@@ -176,6 +209,23 @@ export class ImportDialog {
             await this.#davCheck();
         } else if (act === 'dav-sync') {
             await this.#davSync(this.#dav);
+        } else if (act === 'online-sync' || act === 'online-off') {
+            const id = (e.target as HTMLElement).closest<HTMLElement>('[data-id]')!.dataset.id!;
+            if (act === 'online-off') {
+                await catalogApi.onlineDisconnect(id).catch((err) => { this.#status = `${err}`; });
+                this.#status = 'Disconnected. Recordings imported from it stay in the project.';
+            } else {
+                const c = this.#online.find((x) => x.id === id);
+                if (c) c.fetching = true;
+                this.#renderOnline();
+                try {
+                    const n = await catalogApi.onlineSyncNow(id);
+                    this.#status = n ? `${n} new ${n === 1 ? 'session' : 'sessions'} imported.` : 'No new sessions.';
+                    if (n) this.#o.onImported({ sessions: n } as BnlImportReport);
+                } catch (err) { this.#status = `${err}`; }
+            }
+            this.#renderStatus();
+            await this.#loadOnline();
         } else if (act === 'dav-resync') {
             await this.#davSync(this.#davSynced);
         } else if (act === 'dav-forget') {
@@ -245,6 +295,13 @@ export class ImportDialog {
         const p = this.#profile;
         // Any change of folder or profile makes the shown preview stale: Import waits for a new one.
         queueMicrotask(() => this.#renderPreviewArea());
+        if (t.dataset.onlineInterval && e.type === 'change') {
+            const id = t.dataset.onlineInterval;
+            void catalogApi.onlineSetInterval(id, Number(t.value)).then(() => this.#loadOnline())
+                .catch((err) => { this.#status = `${err}`; this.#renderStatus(); });
+            return;
+        }
+        if (this.#dav && t.dataset.dav === 'interval') { this.#davInterval = Number(t.value); return; }
         if (this.#dav && t.dataset.dav) {
             const k = t.dataset.dav as 'address' | 'user' | 'password' | 'remember';
             if (k === 'remember') this.#dav.remember = (t as HTMLInputElement).checked;
@@ -379,10 +436,21 @@ export class ImportDialog {
             return;
         }
         this.#busy = false;
-        if (!this.#bnl.bundles.length) { this.#status = summary + 'No sessions yet.'; this.#render(); return; }
+        const connected = await this.#connect(input);
+        if (!this.#bnl.bundles.length) { this.#status = summary + 'No sessions yet. ' + connected; this.#render(); return; }
         await this.#importBirdnetLive();
-        this.#status = summary + this.#status;
+        this.#status = summary + this.#status + ' ' + connected;
         this.#render();
+    }
+
+    /** Keep the folder connected after a fetch (background fetching needs the password in the keychain). */
+    async #connect(input: BnlDavInput): Promise<string> {
+        if (this.#davInterval <= 0) return '';
+        if (input.password && !input.remember) return 'Not kept connected: fetching on its own needs “Remember the password”.';
+        try {
+            this.#online = await catalogApi.onlineConnect(this.#o.projectRoot, input.address, input.user, this.#davInterval);
+            return `Connected: new sessions are fetched ${intervalText(this.#davInterval)}.`;
+        } catch (e) { return `Not kept connected: ${e}`; }
     }
 
     #renderDav(): string {
@@ -398,16 +466,18 @@ export class ImportDialog {
             <label class="lib-field"><span>Password</span><input class="input" type="password" data-dav="password" value="${esc(d.password ?? '')}"
               autocomplete="off" placeholder="${stored ? 'stored in the keychain' : 'app password or share password'}"></label>
             <label class="lib-check"><input type="checkbox" data-dav="remember"${d.remember ? ' checked' : ''}> Remember the password (system keychain)</label>
+            <label class="lib-field"><span>Fetch new sessions</span>${intervalSelect(this.#davInterval, 'data-dav="interval"')}</label>
             <p class="lib-hint">Use your own read access to the folder the phones upload to – a Nextcloud app password, or a share link that allows
               viewing. The upload-only invite the phones got cannot list the folder. New session files are downloaded into the project
-              (<code>.signavis/webdav/</code>) and imported; run it again later to fetch new uploads.</p>
+              (<code>.signavis/webdav/</code>) and imported. Connected folders are fetched again on their own while Lite runs.</p>
             <div class="lib-row">
               <button class="btn btn--sm" data-act="dav-check"${this.#busy ? ' disabled' : ''}>Check</button>
               <button class="btn btn--primary" data-act="dav-sync"${this.#busy || !d.address.trim() ? ' disabled' : ''}>Download and import</button>
               ${stored ? '<button class="btn btn--sm btn--ghost" data-act="dav-forget">Forget password</button>' : ''}
               <button class="btn btn--sm btn--ghost" data-act="dav-back">Back</button></div>
             <p class="lib-import-status">${esc(this.#status)}</p>
-          </div>`;
+          </div>
+          <div class="lib-import-preview lib-online">${this.#onlineHtml()}</div>`;
     }
 
     async #importBirdnetLive() {
@@ -598,4 +668,17 @@ export function bnlImportSummary(r: BnlImportReport): string {
         + (r.withoutAudio.length ? `; ${n(r.withoutAudio.length, 'session')} uploaded without audio (skipped)` : '')
         + (r.unplaced ? `; ${n(r.unplaced, 'detection')} without an audio clip` : '')
         + (r.failed.length ? `; ${r.failed.length} failed: ${r.failed.slice(0, 3).map(([f, e]) => `${f}: ${e}`).join('; ')}` : '') + '.';
+}
+
+// ── Connected online folders ──────────────────────────────────────────────
+
+const INTERVALS: [number, string][] = [[15, 'every 15 minutes'], [60, 'every hour'], [360, 'every 6 hours'], [1440, 'once a day'], [0, 'only by hand']];
+
+function intervalText(min: number): string {
+    return INTERVALS.find(([m]) => m === min)?.[1] ?? `every ${min} minutes`;
+}
+
+function intervalSelect(min: number, attr: string): string {
+    const opts = INTERVALS.some(([m]) => m === min) ? INTERVALS : [...INTERVALS, [min, intervalText(min)] as [number, string]];
+    return `<select class="field-select" ${attr}>${opts.map(([m, t]) => `<option value="${m}"${m === min ? ' selected' : ''}>${esc(t[0].toUpperCase() + t.slice(1))}</option>`).join('')}</select>`;
 }

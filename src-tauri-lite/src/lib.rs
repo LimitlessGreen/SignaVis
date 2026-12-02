@@ -14,6 +14,7 @@ mod catalog;
 mod data_cache;
 mod drop_server;
 mod receiver;
+mod online_sources;
 mod embed_map;
 mod hdbscan;
 mod jobs;
@@ -168,6 +169,11 @@ pub fn run() {
             drop_server::drop_server_import,
             receiver::receiver_settings,
             receiver::receiver_set_settings,
+            online_sources::online_sources,
+            online_sources::online_connect,
+            online_sources::online_set_interval,
+            online_sources::online_sync_now,
+            online_sources::online_disconnect,
             jobs::birdnet_model_status,
             jobs::birdnet_model_download,
             jobs::jobs_birdnet_start,
@@ -263,6 +269,7 @@ pub fn run() {
         .manage(jobs::JobsState::default())
         .manage(mcp::McpState::default())
         .manage(drop_server::DropState::default())
+        .manage(online_sources::OnlineState::default())
         .setup(|app| {
             // Installers register signavis:// ; an AppImage, and a dev build on
             // Windows, have to do it themselves at run time.
@@ -284,6 +291,7 @@ pub fn run() {
             let background = std::env::args().any(|a| a == receiver::BACKGROUND_ARG);
             let probe = std::env::var_os(PROBE_ENV).is_some();
             let stay_hidden = !probe && receiver::on_startup(app.handle(), background);
+            if !probe { online_sources::spawn_worker(app.handle().clone()); }
             if !stay_hidden { open_main_window(app.handle())?; }
             Ok(())
         })

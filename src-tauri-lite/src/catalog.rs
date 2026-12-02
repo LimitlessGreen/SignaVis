@@ -754,19 +754,23 @@ pub async fn catalog_birdnet_live_import(
 ) -> Result<aw_catalog::birdnet_live::ImportReport, String> {
     let cat = state.get(&project_root)?;
     blocking(move || {
-        let src = PathBuf::from(&source);
-        if !src.is_dir() { return Err(format!("not a folder: {source}")); }
-        let managed = aw_catalog::birdnet_live::default_managed_dir(Path::new(&project_root), &src);
-        let name = format!("BirdNET Live: {}", managed.file_name().map_or_else(String::new, |n| n.to_string_lossy().to_string()));
-        // The mirror of an online folder is an online source, not a folder you chose.
-        let kind = if src.starts_with(Path::new(&project_root).join(crate::webdav_source::MIRROR_DIR)) {
-            aw_catalog::sources::Kind::Webdav
-        } else {
-            aw_catalog::sources::Kind::Folder
-        };
         let mut cat = cat.lock().map_err(err)?;
-        aw_catalog::birdnet_live::import_source(&mut cat, &src, &managed, &name, &machine_name(), kind).map_err(err)
+        import_birdnet_live_folder(&mut cat, Path::new(&project_root), Path::new(&source))
     }).await
+}
+
+/// BirdNET Live folder → catalog; also used without a window (online folders in the background).
+pub(crate) fn import_birdnet_live_folder(cat: &mut aw_catalog::Catalog, project_root: &Path, src: &Path) -> Result<aw_catalog::birdnet_live::ImportReport, String> {
+    if !src.is_dir() { return Err(format!("not a folder: {}", src.display())); }
+    let managed = aw_catalog::birdnet_live::default_managed_dir(project_root, src);
+    let name = format!("BirdNET Live: {}", managed.file_name().map_or_else(String::new, |n| n.to_string_lossy().to_string()));
+    // The mirror of an online folder is an online source, not a folder you chose.
+    let kind = if src.starts_with(project_root.join(crate::webdav_source::MIRROR_DIR)) {
+        aw_catalog::sources::Kind::Webdav
+    } else {
+        aw_catalog::sources::Kind::Folder
+    };
+    aw_catalog::birdnet_live::import_source(cat, src, &managed, &name, &machine_name(), kind).map_err(err)
 }
 
 /// Where the project's recordings came from (folders, online folders, phones).

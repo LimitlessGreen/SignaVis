@@ -3,7 +3,7 @@
 import type {
     CatalogCursor, CatalogFilter, CatalogPage, CatalogSort, Facets, HashProgress, HeatCell, ImportResult, Integrity, Preview, ProfileSpec, RootInfo, Suggestion, SiteInfo, ClockReport, ClockPeriod, ClockShift, DeviceInfo,
     SiteFields, DeviceFields, DeploymentInfo, DeriveReport, TagInfo, Selection, BulkEdit, BulkReport, RecordingDetail, CatalogStats,
-    MapData, TrackInfo, MatchReport, TrackImport, DatasetInfo, DatasetEdit, Membership, BnlScan, BnlImportReport, BnlDavInput, BnlDavProbe, BnlDavSync, DropStatus, DropNewInvite, DropImported, SourceInfo, ReceiverSettings, ReceiverSettingsPatch,
+    MapData, TrackInfo, MatchReport, TrackImport, DatasetInfo, DatasetEdit, Membership, BnlScan, BnlImportReport, BnlDavInput, BnlDavProbe, BnlDavSync, OnlineSource, DropStatus, DropNewInvite, DropImported, SourceInfo, ReceiverSettings, ReceiverSettingsPatch,
 } from '../../domain/catalog/catalog-types.ts';
 import type { ThumbResult, ThumbSpec } from '../../domain/catalog/thumb-grid.ts';
 
@@ -30,6 +30,12 @@ export const catalogApi = {
     /** Download new session ZIPs into the project mirror; import the mirror with birdnetLiveImport. */
     birdnetLiveDavSync: (projectRoot: string, input: BnlDavInput) =>
         call<BnlDavSync>('birdnet_live_webdav_sync', { projectRoot, input }),
+    onlineSources: (projectRoot: string) => call<OnlineSource[]>('online_sources', { projectRoot }),
+    onlineConnect: (projectRoot: string, address: string, user: string | undefined, intervalMin: number) =>
+        call<OnlineSource[]>('online_connect', { projectRoot, address, user: user ?? null, intervalMin }),
+    onlineSetInterval: (id: string, intervalMin: number) => call<void>('online_set_interval', { id, intervalMin }),
+    onlineSyncNow: (id: string) => call<number>('online_sync_now', { id }),
+    onlineDisconnect: (id: string) => call<void>('online_disconnect', { id }),
     birdnetLiveDavForget: (address: string, user?: string) => call<void>('birdnet_live_webdav_forget', { address, user }),
     /** Where the project's recordings came from (folders, online folders, phones). */
     sources: (projectRoot: string) => call<SourceInfo[]>('catalog_sources', { projectRoot }),

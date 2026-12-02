@@ -66,7 +66,11 @@ pub fn save(app: &AppHandle, s: &ReceiverSettings) -> Result<(), String> {
 pub fn is_running(app: &AppHandle) -> bool { crate::drop_server::running_info(app).is_some() }
 
 /// Lite stays alive without a window (the last window closed, or started for the receiver only).
-pub fn keeps_app_alive(app: &AppHandle) -> bool { is_running(app) && load(app).keep_in_background }
+/// Online folders that fetch on their own count as background work too.
+pub fn keeps_app_alive(app: &AppHandle) -> bool { has_work(app) && load(app).keep_in_background }
+
+/// Something runs in the background: the receiver, or connected online folders.
+fn has_work(app: &AppHandle) -> bool { is_running(app) || crate::online_sources::has_active(app) }
 
 /// At start: receive again if it was on. `background`: started at login, no window wanted.
 pub fn on_startup(app: &AppHandle, background: bool) -> bool {
@@ -82,22 +86,24 @@ pub fn on_startup(app: &AppHandle, background: bool) -> bool {
     }
     refresh_tray(app);
     spawn_watchdog(app.clone());
-    // A background start without receiving has nothing to do in the background: show the window.
-    background && running && s.keep_in_background
+    // A background start without work has nothing to do in the background: show the window.
+    background && (running || crate::online_sources::has_active(app)) && s.keep_in_background
 }
 
 // ── Tray ─────────────────────────────────────────────────────────────────
 
 fn status_line(app: &AppHandle) -> String {
-    match crate::drop_server::running_info(app) {
+    let rx = match crate::drop_server::running_info(app) {
         Some((host, port, n, _)) => format!("Receiving at {host}:{port} · {n} {}", if n == 1 { "project" } else { "projects" }),
         None => "Not receiving".into(),
-    }
+    };
+    let online = crate::online_sources::load(app).iter().filter(|c| c.interval_min > 0).count();
+    if online == 0 { rx } else { format!("{rx} · {online} online {}", if online == 1 { "folder" } else { "folders" }) }
 }
 
 /// Tray icon while receiving (gone when it stops), with a status line and the main actions.
 pub fn refresh_tray(app: &AppHandle) {
-    if !is_running(app) {
+    if !has_work(app) {
         let _ = app.remove_tray_by_id(TRAY_ID);
         return;
     }
@@ -105,7 +111,7 @@ pub fn refresh_tray(app: &AppHandle) {
         let status = MenuItem::with_id(app, "rx-status", status_line(app), false, None::<&str>)?;
         let open = MenuItem::with_id(app, "rx-open", "Open SignaVis Lite", true, None::<&str>)?;
         let pause = MenuItem::with_id(app, "rx-pause", "Pause receiving", true, None::<&str>)?;
-        let quit = MenuItem::with_id(app, "rx-quit", "Quit (stops receiving)", true, None::<&str>)?;
+        let quit = MenuItem::with_id(app, "rx-quit", "Quit (stops receiving and fetching)", true, None::<&str>)?;
         Menu::with_items(app, &[&status, &PredefinedMenuItem::separator(app)?, &open, &pause, &PredefinedMenuItem::separator(app)?, &quit])
     };
     let Ok(menu) = build() else { return };
@@ -124,7 +130,7 @@ pub fn refresh_tray(app: &AppHandle) {
                 let _ = save(app, &s);
                 refresh_tray(app);
                 // Nothing keeps Lite alive without a window now.
-                if app.get_webview_window("main").is_none() { app.exit(0); }
+                if app.get_webview_window("main").is_none() && !has_work(app) { app.exit(0); }
             }
             "rx-quit" => app.exit(0),
             _ => {}
@@ -164,7 +170,7 @@ fn spawn_watchdog(app: AppHandle) {
         refresh_tray(&app);
         let _ = app.notification().builder().title("Receiving paused")
             .body(format!("No uploads for {} days. Start it again in the library.", s.pause_after_days)).show();
-        if app.get_webview_window("main").is_none() { app.exit(0); }
+        if app.get_webview_window("main").is_none() && !has_work(&app) { app.exit(0); }
     }).ok();
 }
 
