@@ -230,3 +230,28 @@ CREATE TABLE IF NOT EXISTS thumb (
     w INTEGER NOT NULL, h INTEGER NOT NULL, max_hz REAL NOT NULL, data BLOB NOT NULL, created_ms INTEGER NOT NULL,
     PRIMARY KEY (recording_id, w, h, max_hz)
 );
+
+-- Where recordings come from (plan: SignaVis-lab/plans/import-sources/plan.md). One source per root:
+-- kind = transport (folder / webdav / phones), format = how files are read (profile / birdnet-live).
+-- No secrets here: passwords stay in the system keychain.
+CREATE TABLE IF NOT EXISTS source (
+    id          INTEGER PRIMARY KEY,
+    uid         TEXT NOT NULL UNIQUE,
+    root_id     INTEGER NOT NULL UNIQUE REFERENCES root(id) ON DELETE CASCADE,
+    kind        TEXT NOT NULL CHECK (kind IN ('folder', 'webdav', 'phones')),
+    format      TEXT NOT NULL,
+    name        TEXT NOT NULL,
+    config_json TEXT,
+    created_at  INTEGER NOT NULL,
+    last_run_ms INTEGER,
+    last_error  TEXT
+);
+-- Provenance, n:m: the same BirdNET Live session can arrive via an online folder and from the phone.
+CREATE TABLE IF NOT EXISTS source_recording (
+    source_id     INTEGER NOT NULL REFERENCES source(id) ON DELETE CASCADE,
+    recording_id  INTEGER NOT NULL REFERENCES recording(id) ON DELETE CASCADE,
+    import_id     INTEGER REFERENCES import_batch(id),
+    first_seen_ms INTEGER NOT NULL,
+    PRIMARY KEY (source_id, recording_id)
+);
+CREATE INDEX IF NOT EXISTS source_recording_rec ON source_recording(recording_id);

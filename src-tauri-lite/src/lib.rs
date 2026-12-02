@@ -121,6 +121,7 @@ pub fn run() {
             catalog::catalog_import,
             catalog::catalog_birdnet_live_scan,
             catalog::catalog_birdnet_live_import,
+            catalog::catalog_sources,
             webdav_source::birdnet_live_webdav_probe,
             webdav_source::birdnet_live_webdav_sync,
             webdav_source::birdnet_live_webdav_forget,

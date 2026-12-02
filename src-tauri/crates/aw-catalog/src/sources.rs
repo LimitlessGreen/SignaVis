@@ -1,0 +1,201 @@
+//! Import sources: where recordings come from (folder, online folder, phones) and which source
+//! brought which recording. Plan: SignaVis-lab/plans/import-sources/plan.md (step 1).
+//!
+//! One source per root. Every import batch belongs to a source (`import_batch.source_id`); every
+//! recording has one or more origins (`source_recording`), so a BirdNET Live session that arrives
+//! twice (online folder and phone) is stored once and shows both origins.
+
+use crate::{Catalog, Result, new_uid, now_ms};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::Serialize;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind { Folder, Webdav, Phones }
+
+impl Kind {
+    pub fn as_str(self) -> &'static str {
+        match self { Kind::Folder => "folder", Kind::Webdav => "webdav", Kind::Phones => "phones" }
+    }
+}
+
+/// Source of `root_id`, created on first use. A later call may name the transport more precisely
+/// (a folder that turns out to be an online mirror) and refresh name/format/config.
+pub fn ensure(conn: &Connection, root_id: i64, kind: Kind, format: &str, name: &str, config: Option<&serde_json::Value>) -> Result<i64> {
+    let cfg = config.map(|c| c.to_string());
+    conn.execute(
+        "INSERT INTO source(uid, root_id, kind, format, name, config_json, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT(root_id) DO UPDATE SET kind = excluded.kind, format = excluded.format, name = excluded.name,
+           config_json = COALESCE(excluded.config_json, source.config_json)",
+        params![new_uid(), root_id, kind.as_str(), format, name, cfg, now_ms()])?;
+    Ok(conn.query_row("SELECT id FROM source WHERE root_id = ?1", [root_id], |r| r.get(0))?)
+}
+
+/// Source of a root without changing it (folder by default, named after the root).
+pub(crate) fn of_root(conn: &Connection, root_id: i64, format: &str) -> Result<i64> {
+    if let Some(id) = conn.query_row("SELECT id FROM source WHERE root_id = ?1", [root_id], |r| r.get(0)).optional()? {
+        return Ok(id);
+    }
+    let name: String = conn.query_row("SELECT name FROM root WHERE id = ?1", [root_id], |r| r.get(0))?;
+    ensure(conn, root_id, Kind::Folder, format, &name, None)
+}
+
+/// Batch `import_id` came from `source_id`: mark it and record the origin of its recordings.
+pub(crate) fn attach_batch(conn: &Connection, source_id: i64, import_id: i64) -> Result<()> {
+    conn.execute("UPDATE import_batch SET source_id = ?1 WHERE id = ?2", params![source_id, import_id])?;
+    conn.execute(
+        "INSERT OR IGNORE INTO source_recording(source_id, recording_id, import_id, first_seen_ms)
+         SELECT ?1, r.id, a.import_id, b.created_at FROM asset a JOIN recording r ON r.asset_id = a.id
+         JOIN import_batch b ON b.id = a.import_id WHERE a.import_id = ?2",
+        params![source_id, import_id])?;
+    Ok(())
+}
+
+/// Recordings already in the catalog that `source_id` delivered again (e.g. the same session).
+pub(crate) fn attach_recordings(conn: &Connection, source_id: i64, recording_ids: &[i64]) -> Result<usize> {
+    let mut st = conn.prepare_cached(
+        "INSERT OR IGNORE INTO source_recording(source_id, recording_id, import_id, first_seen_ms) VALUES (?1, ?2, NULL, ?3)")?;
+    let t = now_ms();
+    let mut n = 0;
+    for id in recording_ids { n += st.execute(params![source_id, id, t])?; }
+    Ok(n)
+}
+
+/// A run of the source finished (`error` = why it failed).
+pub fn mark_run(cat: &Catalog, source_id: i64, error: Option<&str>) -> Result<()> {
+    cat.conn.execute("UPDATE source SET last_run_ms = ?2, last_error = ?3 WHERE id = ?1", params![source_id, now_ms(), error])?;
+    Ok(())
+}
+
+/// Sources of catalogs written before sources existed: one per root that has import batches.
+/// Kind is a guess from the root: phone uploads by their fixed root name, everything else a folder.
+pub(crate) fn backfill(conn: &Connection) -> Result<()> {
+    let roots: Vec<(i64, String, String)> = conn.prepare(
+        "SELECT DISTINCT b.root_id, r.name, b.source FROM import_batch b JOIN root r ON r.id = b.root_id
+         WHERE b.source_id IS NULL")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<std::result::Result<_, _>>()?;
+    if roots.is_empty() { return Ok(()); }
+    let tx = conn.unchecked_transaction()?;
+    for (root_id, name, batch_source) in roots {
+        let format = if batch_source == "birdnet-live" { "birdnet-live" } else { "profile" };
+        let kind = if name == PHONES_ROOT { Kind::Phones } else { Kind::Folder };
+        let sid = match tx.query_row("SELECT id FROM source WHERE root_id = ?1", [root_id], |r| r.get::<_, i64>(0)).optional()? {
+            Some(id) => id,
+            None => ensure(&tx, root_id, kind, format, &name, None)?,
+        };
+        let batches: Vec<i64> = tx.prepare("SELECT id FROM import_batch WHERE root_id = ?1 AND source_id IS NULL")?
+            .query_map([root_id], |r| r.get(0))?.collect::<std::result::Result<_, _>>()?;
+        for b in batches { attach_batch(&tx, sid, b)?; }
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// Root name of the sessions phones upload to Lite.
+pub const PHONES_ROOT: &str = "BirdNET Live: phone uploads";
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceInfo {
+    pub id: i64,
+    pub uid: String,
+    pub kind: String,
+    pub format: String,
+    pub name: String,
+    pub root_id: i64,
+    pub config: Option<serde_json::Value>,
+    pub recordings: i64,
+    pub last_run_ms: Option<i64>,
+    pub last_error: Option<String>,
+    /// Newest import batch of this source and how many recordings it brought.
+    pub last_import_ms: Option<i64>,
+    pub last_import_recordings: i64,
+}
+
+pub fn list(cat: &Catalog) -> Result<Vec<SourceInfo>> {
+    let mut st = cat.conn.prepare(
+        "SELECT s.id, s.uid, s.kind, s.format, s.name, s.root_id, s.config_json, s.last_run_ms, s.last_error,
+                (SELECT COUNT(*) FROM source_recording sr WHERE sr.source_id = s.id),
+                (SELECT MAX(created_at) FROM import_batch b WHERE b.source_id = s.id)
+         FROM source s ORDER BY s.created_at, s.id")?;
+    let mut out: Vec<SourceInfo> = st.query_map([], |r| Ok(SourceInfo {
+        id: r.get(0)?, uid: r.get(1)?, kind: r.get(2)?, format: r.get(3)?, name: r.get(4)?, root_id: r.get(5)?,
+        config: r.get::<_, Option<String>>(6)?.and_then(|s| serde_json::from_str(&s).ok()),
+        last_run_ms: r.get(7)?, last_error: r.get(8)?, recordings: r.get(9)?, last_import_ms: r.get(10)?, last_import_recordings: 0,
+    }))?.collect::<std::result::Result<_, _>>()?;
+    for s in &mut out {
+        if let Some(t) = s.last_import_ms {
+            // A run imports in several batches (one per BirdNET Live session): count those of the last minute.
+            s.last_import_recordings = cat.conn.query_row(
+                "SELECT COUNT(*) FROM source_recording sr JOIN import_batch b ON b.id = sr.import_id
+                 WHERE sr.source_id = ?1 AND b.created_at >= ?2", params![s.id, t - 60_000], |r| r.get(0))?;
+        }
+    }
+    Ok(out)
+}
+
+/// Recordings with an origin in any of `source_ids` (for the Origin filter).
+pub fn recordings_of(cat: &Catalog, source_ids: &[i64]) -> Result<Vec<i64>> {
+    let mut st = cat.conn.prepare_cached("SELECT recording_id FROM source_recording WHERE source_id = ?1")?;
+    let mut ids = Vec::new();
+    for s in source_ids { ids.extend(st.query_map([s], |r| r.get::<_, i64>(0))?.collect::<std::result::Result<Vec<_>, _>>()?); }
+    ids.sort_unstable();
+    ids.dedup();
+    Ok(ids)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scan::ScannedFile;
+    use crate::{import_scanned, profile_spec::ProfileSpec};
+
+    fn profile() -> crate::ImportProfile {
+        let spec: ProfileSpec = serde_json::from_value(serde_json::json!({
+            "name": "p", "patterns": ["{site}/{start:%Y%m%d_%H%M%S}.wav"],
+            "mappings": [{ "field": "site", "role": "site" }, { "field": "start", "role": "start", "format": "%Y%m%d_%H%M%S" }],
+            "utcOffsetMin": 0 })).unwrap();
+        spec.build().unwrap()
+    }
+    fn f(p: &str) -> ScannedFile { ScannedFile { rel_path: p.into(), size: 1, mtime_ms: 0 } }
+
+    #[test]
+    fn folder_import_records_its_source() {
+        let mut cat = Catalog::open_in_memory().unwrap();
+        let root = cat.add_root("Moor", "referenced", "m", "/disk/moor").unwrap();
+        import_scanned(&mut cat, root, &[f("A/20260501_050000.wav"), f("A/20260501_060000.wav")], &profile()).unwrap();
+        import_scanned(&mut cat, root, &[f("A/20260502_050000.wav")], &profile()).unwrap();
+        let s = list(&cat).unwrap();
+        assert_eq!(s.len(), 1, "one source per root, however often it is imported");
+        assert_eq!((s[0].kind.as_str(), s[0].format.as_str(), s[0].name.as_str(), s[0].recordings), ("folder", "profile", "Moor", 3));
+        assert_eq!(recordings_of(&cat, &[s[0].id]).unwrap().len(), 3);
+        let unattached = crate::count(&cat, "SELECT COUNT(*) FROM import_batch WHERE source_id IS NULL").unwrap();
+        assert_eq!(unattached, 0);
+    }
+
+    #[test]
+    fn old_catalog_is_backfilled() {
+        let mut cat = Catalog::open_in_memory().unwrap();
+        let a = cat.add_root("Moor", "referenced", "m", "/disk/moor").unwrap();
+        let b = cat.add_root(PHONES_ROOT, "managed", "m", "/p/BirdNET Live/Phone uploads").unwrap();
+        import_scanned(&mut cat, a, &[f("A/20260501_050000.wav")], &profile()).unwrap();
+        import_scanned(&mut cat, b, &[f("A/20260501_070000.wav")], &profile()).unwrap();
+        // as written before sources existed
+        cat.conn.execute_batch("DELETE FROM source_recording; UPDATE import_batch SET source_id = NULL; DELETE FROM source;
+                                UPDATE import_batch SET source = 'birdnet-live' WHERE root_id = 2;").unwrap();
+        backfill(&cat.conn).unwrap();
+        backfill(&cat.conn).unwrap();   // idempotent
+        let s = list(&cat).unwrap();
+        let got: Vec<(&str, &str, &str, i64)> = s.iter().map(|s| (s.name.as_str(), s.kind.as_str(), s.format.as_str(), s.recordings)).collect();
+        assert_eq!(got, vec![("Moor", "folder", "profile", 1), (PHONES_ROOT, "phones", "birdnet-live", 1)]);
+    }
+
+    #[test]
+    fn ensure_refines_kind_keeps_config() {
+        let cat = Catalog::open_in_memory().unwrap();
+        let r = cat.add_root("x", "managed", "m", "/x").unwrap();
+        let id = ensure(&cat.conn, r, Kind::Folder, "birdnet-live", "x", Some(&serde_json::json!({ "path": "/a" }))).unwrap();
+        assert_eq!(ensure(&cat.conn, r, Kind::Webdav, "birdnet-live", "x", None).unwrap(), id);
+        let s = &list(&cat).unwrap()[0];
+        assert_eq!((s.kind.as_str(), s.config.as_ref().unwrap()["path"].as_str()), ("webdav", Some("/a")));
+    }
+}

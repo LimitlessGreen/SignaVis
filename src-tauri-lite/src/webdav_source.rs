@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 
 const KEYRING_SERVICE: &str = "SignaVis Lite WebDAV";
-const MIRROR_DIR: &str = ".signavis/webdav";
+pub const MIRROR_DIR: &str = ".signavis/webdav";
 const MANIFEST: &str = ".sync.json";
 /// Device folders sit one level below the root; registrations one level in `.birdnet-live`.
 const MAX_DEPTH: usize = 2;
@@ -522,7 +522,7 @@ mod tests {
         let mirror = PathBuf::from(&a.mirror);
         let mut cat = aw_catalog::Catalog::open(&proj.join(".signavis/catalog.sqlite")).unwrap();
         let managed = aw_catalog::birdnet_live::default_managed_dir(&proj, &mirror);
-        let rep = aw_catalog::birdnet_live::import_source(&mut cat, &mirror, &managed, "BirdNET Live: test", "test").unwrap();
+        let rep = aw_catalog::birdnet_live::import_source(&mut cat, &mirror, &managed, "BirdNET Live: test", "test", aw_catalog::sources::Kind::Webdav).unwrap();
         println!("import: {rep:?}");
         assert!(rep.sessions > 0 && rep.failed.is_empty());
         std::fs::remove_dir_all(&proj).unwrap();

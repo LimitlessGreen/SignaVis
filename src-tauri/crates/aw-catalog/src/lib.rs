@@ -18,6 +18,7 @@ pub mod query;
 pub mod review;
 pub mod runs;
 pub mod scan;
+pub mod sources;
 pub mod stats;
 pub mod suggest;
 pub mod suggest_review;
@@ -55,6 +56,7 @@ const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
     ("recording", "review_ms", "INTEGER"),
     ("label", "layer", "TEXT"),
     ("detection", "review", "TEXT"),
+    ("import_batch", "source_id", "INTEGER REFERENCES source(id)"),
 ];
 
 /// Recorder wall time of a recording (ms, as if UTC): stored since `wall_ms` exists; for older rows
@@ -74,6 +76,7 @@ fn migrate(conn: &Connection) -> Result<()> {
             "SELECT COUNT(*) > 0 FROM pragma_table_info(?1) WHERE name = ?2", params![table, col], |r| r.get(0))?;
         if !has { conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {col} {decl}"))?; }
     }
+    sources::backfill(conn)?;
     Ok(())
 }
 
@@ -282,6 +285,8 @@ pub fn import_scanned(cat: &mut Catalog, root_id: i64, files: &[scan::ScannedFil
         }
     }
     tx.execute("UPDATE import_batch SET n_assets = ?1 WHERE id = ?2", params![rep.inserted as i64, import_id])?;
+    let source_id = sources::of_root(&tx, root_id, "profile")?;
+    sources::attach_batch(&tx, source_id, import_id)?;
     tx.commit()?;
     // New recordings of a recorder with saved clock periods follow those periods, like the others.
     if rep.inserted > 0 {

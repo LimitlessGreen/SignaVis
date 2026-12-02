@@ -475,16 +475,20 @@ fn read_entry(zip: &mut zip::ZipArchive<std::fs::File>, name: &str) -> Option<St
 
 /// Import the sessions of `source` (a BirdNET Live upload folder or any folder with session ZIPs).
 /// Audio goes to `<managed_dir>/<device>/<session>/`, registered as managed root `root_name`.
-pub fn import_source(cat: &mut Catalog, source: &Path, managed_dir: &Path, root_name: &str, machine: &str) -> Result<ImportReport> {
+/// `kind`: how the folder got here (a folder you chose, an online mirror, phone uploads); recorded as
+/// the source of the imported sessions.
+pub fn import_source(cat: &mut Catalog, source: &Path, managed_dir: &Path, root_name: &str, machine: &str, kind: crate::sources::Kind) -> Result<ImportReport> {
     let scanned = scan_source(source)?;
     let mut rep = ImportReport { older_copies: scanned.older_copies, ..Default::default() };
     let regs: HashMap<&str, &Registration> = scanned.registrations.iter().map(|r| (r.device_code.as_str(), r)).collect();
     std::fs::create_dir_all(managed_dir)?;
     let root_id = cat.add_root(root_name, "managed", machine, &managed_dir.to_string_lossy())?;
+    let source_id = crate::sources::ensure(&cat.conn, root_id, kind, "birdnet-live", root_name,
+        Some(&serde_json::json!({ "path": source.to_string_lossy() })))?;
     let mut devices = HashSet::new();
     let mut runs = Vec::new();
     for b in &scanned.bundles {
-        match import_bundle(cat, source, managed_dir, root_id, b, &regs, &mut rep) {
+        match import_bundle(cat, source, managed_dir, root_id, source_id, b, &regs, &mut rep) {
             Ok(Some((dev, run))) => { devices.extend(dev); if !runs.contains(&run) { runs.push(run); } }
             Ok(None) => {}
             Err(e) => rep.failed.push((b.rel_path.clone(), e.to_string())),
@@ -492,10 +496,11 @@ pub fn import_source(cat: &mut Catalog, source: &Path, managed_dir: &Path, root_
     }
     rep.devices = devices.len();
     rep.run_ids = runs;
+    crate::sources::mark_run(cat, source_id, rep.failed.first().map(|(f, e)| format!("{f}: {e}")).as_deref())?;
     Ok(rep)
 }
 
-fn import_bundle(cat: &mut Catalog, source: &Path, managed_dir: &Path, root_id: i64, b: &Bundle,
+fn import_bundle(cat: &mut Catalog, source: &Path, managed_dir: &Path, root_id: i64, source_id: i64, b: &Bundle,
                  regs: &HashMap<&str, &Registration>, rep: &mut ImportReport) -> Result<Option<(Option<i64>, i64)>> {
     let mut zip = zip::ZipArchive::new(std::fs::File::open(source.join(&b.rel_path))?)?;
     let names: Vec<String> = zip.file_names().filter_map(|n| n.ok().map(|c| c.to_string())).collect();
@@ -505,7 +510,14 @@ fn import_bundle(cat: &mut Catalog, source: &Path, managed_dir: &Path, root_id: 
     let json = read_entry(&mut zip, &json_name).ok_or("session JSON unreadable")?;
     let meta = read_entry(&mut zip, &format!("{prefix}.metadata.json"));
     let s = parse_session(&json, meta.as_deref())?;
-    if known_session(cat, &s.uuid)? { rep.already_known += 1; return Ok(None); }
+    if known_session(cat, &s.uuid)? {
+        // Same session from another source (online folder and phone): one copy, both origins.
+        let ids: Vec<i64> = cat.conn.prepare("SELECT recording_id FROM meta WHERE key = 'bnl:session' AND value = ?1")?
+            .query_map([&s.uuid], |r| r.get(0))?.collect::<std::result::Result<_, _>>()?;
+        crate::sources::attach_recordings(&cat.conn, source_id, &ids)?;
+        rep.already_known += 1;
+        return Ok(None);
+    }
     let plan = plan(&s, &prefix, &names);
     if plan.recs.is_empty() { rep.without_audio.push(b.rel_path.clone()); return Ok(None); }
 
@@ -573,6 +585,7 @@ fn import_bundle(cat: &mut Catalog, source: &Path, managed_dir: &Path, root_id: 
         rep.recordings += 1;
     }
     tx.execute("UPDATE import_batch SET n_assets = ?1 WHERE id = ?2", params![plan.recs.len() as i64, import_id])?;
+    crate::sources::attach_batch(&tx, source_id, import_id)?;
     tx.commit()?;
     if !labels.is_empty() { crate::labels::add_labels(cat, "own", "Mine", &labels)?; }
     rep.unplaced += plan.unplaced;
@@ -760,7 +773,7 @@ mod tests {
 
         let mut cat = Catalog::open_in_memory().unwrap();
         let managed = tmp.join("proj").join("BirdNET Live").join("drop");
-        let rep = import_source(&mut cat, &src, &managed, "BirdNET Live: drop", "m").unwrap();
+        let rep = import_source(&mut cat, &src, &managed, "BirdNET Live: drop", "m", crate::sources::Kind::Folder).unwrap();
         assert_eq!((rep.sessions, rep.recordings, rep.detections, rep.older_copies), (1, 1, 3, 1));
         assert_eq!((rep.confirmed, rep.rejected, rep.tracks, rep.devices), (1, 1, 1, 1));
         assert_eq!(rep.without_audio, vec!["1a2b3c4d__BirdNET_Live_2026-05-02_07-00-00.zip".to_string()]);
@@ -780,8 +793,22 @@ mod tests {
         assert_eq!(model, "BirdNET+ V3.0");
 
         // second import: nothing new
-        let rep2 = import_source(&mut cat, &src, &managed, "BirdNET Live: drop", "m").unwrap();
+        let rep2 = import_source(&mut cat, &src, &managed, "BirdNET Live: drop", "m", crate::sources::Kind::Folder).unwrap();
         assert_eq!((rep2.sessions, rep2.already_known), (0, 1));
+
+        // The same session from an online mirror: no second copy, a second origin.
+        let mirror = tmp.join("mirror");
+        std::fs::create_dir_all(mirror.join("1a2b3c4d")).unwrap();
+        std::fs::copy(src.join("1a2b3c4d").join(format!("{P}.zip")), mirror.join("1a2b3c4d").join(format!("{P}.zip"))).unwrap();
+        let rep3 = import_source(&mut cat, &mirror, &tmp.join("proj").join("BirdNET Live").join("mirror"), "BirdNET Live: mirror", "m",
+            crate::sources::Kind::Webdav).unwrap();
+        assert_eq!((rep3.sessions, rep3.already_known), (0, 1));
+        assert_eq!(crate::count(&cat, "SELECT COUNT(*) FROM recording").unwrap(), 1);
+        let srcs = crate::sources::list(&cat).unwrap();
+        let kinds: Vec<(&str, &str, i64)> = srcs.iter().map(|s| (s.kind.as_str(), s.format.as_str(), s.recordings)).collect();
+        assert_eq!(kinds, vec![("folder", "birdnet-live", 1), ("webdav", "birdnet-live", 1)]);
+        assert_eq!(srcs[0].last_import_recordings, 1);
+        assert!(srcs.iter().all(|s| s.last_run_ms.is_some() && s.last_error.is_none()));
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

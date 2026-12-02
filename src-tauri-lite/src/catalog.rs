@@ -758,7 +758,20 @@ pub async fn catalog_birdnet_live_import(
         if !src.is_dir() { return Err(format!("not a folder: {source}")); }
         let managed = aw_catalog::birdnet_live::default_managed_dir(Path::new(&project_root), &src);
         let name = format!("BirdNET Live: {}", managed.file_name().map_or_else(String::new, |n| n.to_string_lossy().to_string()));
+        // The mirror of an online folder is an online source, not a folder you chose.
+        let kind = if src.starts_with(Path::new(&project_root).join(crate::webdav_source::MIRROR_DIR)) {
+            aw_catalog::sources::Kind::Webdav
+        } else {
+            aw_catalog::sources::Kind::Folder
+        };
         let mut cat = cat.lock().map_err(err)?;
-        aw_catalog::birdnet_live::import_source(&mut cat, &src, &managed, &name, &machine_name()).map_err(err)
+        aw_catalog::birdnet_live::import_source(&mut cat, &src, &managed, &name, &machine_name(), kind).map_err(err)
     }).await
+}
+
+/// Where the project's recordings came from (folders, online folders, phones).
+#[tauri::command]
+pub async fn catalog_sources(state: tauri::State<'_, CatalogState>, project_root: String) -> Result<Vec<aw_catalog::sources::SourceInfo>, String> {
+    let cat = state.get(&project_root)?;
+    blocking(move || { let cat = cat.lock().map_err(err)?; aw_catalog::sources::list(&cat).map_err(err) }).await
 }

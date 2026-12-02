@@ -412,7 +412,8 @@ fn import_uploads(app: &tauri::AppHandle, project_root: &Path) -> Result<aw_cata
     let cat = app.state::<crate::catalog::CatalogState>().get(&project_root.to_string_lossy())?;
     let managed = project_root.join("BirdNET Live").join("Phone uploads");
     let mut cat = cat.lock().map_err(|e| e.to_string())?;
-    aw_catalog::birdnet_live::import_source(&mut cat, &src, &managed, "BirdNET Live: phone uploads", &aw_catalog::machine_name())
+    aw_catalog::birdnet_live::import_source(&mut cat, &src, &managed, aw_catalog::sources::PHONES_ROOT, &aw_catalog::machine_name(),
+        aw_catalog::sources::Kind::Phones)
         .map_err(|e| e.to_string())
 }
 

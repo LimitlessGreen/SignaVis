@@ -64,6 +64,24 @@ export interface DropStatus {
 export interface DropNewInvite { id: string; label: string; link: string; qrSvg: string }
 export interface DropImported { projectRoot: string; report?: BnlImportReport | null; error?: string | null }
 export interface BnlScan { bundles: BnlBundle[]; registrations: BnlRegistration[]; olderCopies: number }
+/** Where recordings came from: one per root (src-tauri/crates/aw-catalog/src/sources.rs). */
+export interface SourceInfo {
+    id: number;
+    uid: string;
+    /** Transport: a folder you chose, an online folder (WebDAV mirror), phones uploading to Lite. */
+    kind: 'folder' | 'webdav' | 'phones';
+    /** How files are read: 'profile' (path patterns) or 'birdnet-live'. */
+    format: string;
+    name: string;
+    rootId: number;
+    config: Record<string, unknown> | null;
+    recordings: number;
+    lastRunMs: number | null;
+    lastError: string | null;
+    lastImportMs: number | null;
+    lastImportRecordings: number;
+}
+
 export interface BnlImportReport {
     sessions: number; alreadyKnown: number; withoutAudio: string[]; failed: [string, string][];
     recordings: number; detections: number; unplaced: number; confirmed: number; rejected: number;
