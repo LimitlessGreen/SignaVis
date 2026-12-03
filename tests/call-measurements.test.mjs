@@ -151,3 +151,35 @@ test('plot specs: 90 % band and markers from the stored values; dB range', () =>
     assert.deepEqual(dbRange([-Infinity, -10, -3, NaN]), [-63, -3]);
     assert.equal(dbRange([-Infinity]), null);
 });
+
+import { sliceAt, MAX_SLICE_CELLS } from '../src/domain/callMeasurements.ts';
+import { timeAtX } from '../src/ui/components/call-analysis/call-analysis.ts';
+
+test('spectrum slice: the chirp frame at time t peaks at its instantaneous frequency', () => {
+    // linear chirp 2→6 kHz over 1 s starting at 0.5 s: f(t) = 2000 + 4000·(t − 0.5)
+    const x = new Float32Array(SR * 2);
+    for (let i = 0; i < SR; i++) { const u = i / SR; x[Math.round(0.5 * SR) + i] = 0.5 * Math.sin(2 * Math.PI * (2000 * u + 2000 * u * u)); }
+    const { curves: c } = analyzeCall(x, SR, { start: 0.5, end: 1.5, freqMin: 1000, freqMax: 8000 });
+    assert.equal(c.frameDb.length, c.times.length * c.freqs.length);
+    for (const t of [0.7, 1.0, 1.3]) {
+        const s = sliceAt(c, t);
+        assert.ok(Math.abs(s.time - t) <= 256 / SR, `nearest frame ${s.time}`);
+        let best = 0;
+        for (let i = 1; i < s.db.length; i++) if (s.db[i] > s.db[best]) best = i;
+        const want = 2000 + 4000 * (s.time - 0.5);
+        assert.ok(Math.abs(c.freqs[best] - want) <= 2 * BIN, `t ${t}: ${c.freqs[best]} vs ${want}`);
+    }
+    assert.equal(sliceAt(c, NaN), null);
+    assert.equal(sliceAt({ ...c, frameDb: undefined }, 1), null);
+    assert.ok(MAX_SLICE_CELLS >= 1e6);
+});
+
+test('envelope x → time: plot edges map to first/last frame, clamped outside', () => {
+    const c = { times: Float32Array.from([1, 2, 3]) };
+    const rect = { left: 100, width: 208 };          // plot area 104…304
+    assert.equal(timeAtX(c, 104, rect), 1);
+    assert.equal(timeAtX(c, 304, rect), 3);
+    assert.equal(timeAtX(c, 204, rect), 2);
+    assert.equal(timeAtX(c, 0, rect), 1);
+    assert.equal(timeAtX(c, 999, rect), 3);
+});

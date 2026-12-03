@@ -65,6 +65,20 @@ export interface MeasureCurves {
     envelopeDb: Float32Array;
     /** Peak frequency per frame (Hz); NaN for frames > 20 dB below the loudest (not used for the slope). */
     contour: Float32Array;
+    /** Power per frame and bin in dB FS (frames × bins, row = frame) for spectrum slices; left off for very large boxes. */
+    frameDb?: Float32Array;
+}
+
+/** Above this many cells (frames × bins) the curves carry no per-frame spectra. */
+export const MAX_SLICE_CELLS = 2_000_000;
+
+/** Spectrum of the frame nearest to time t (file time, as curves.times): null without per-frame spectra. */
+export function sliceAt(c: MeasureCurves, t: number): { index: number; time: number; db: Float32Array } | null {
+    const n = c.times.length, bins = c.freqs.length;
+    if (!c.frameDb || !n || !Number.isFinite(t)) return null;
+    let best = 0;
+    for (let i = 1; i < n; i++) if (Math.abs(c.times[i] - t) < Math.abs(c.times[best] - t)) best = i;
+    return { index: best, time: c.times[best], db: c.frameDb.subarray(best * bins, (best + 1) * bins) };
 }
 
 const hannCache = new Map<number, Float32Array>();
@@ -207,6 +221,7 @@ export function analyzeCall(
         times: Float32Array.from({ length: frames }, (_, t) => timeOf(t)),
         envelopeDb: Float32Array.from(E, db),
         contour,
+        ...(P.length <= MAX_SLICE_CELLS ? { frameDb: Float32Array.from(P, db) } : {}),
     };
     const m: CallMeasurements = {
         peakFreq: freqOf(peakIdx % bins),

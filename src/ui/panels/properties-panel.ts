@@ -22,7 +22,7 @@ import { buildQualityLight } from '../components/quality-light.ts';
 import { appPrompt } from '../components/modal/dialogs.ts';
 import { ANNOTA_FIELDS, ANNOTA_FIELD_KEYS, PROP_FIELDS, formatAnnotaValue, toYN } from '../../domain/labelFields.ts';
 import { MEASURE_FIELDS, formatMeasure, freshMeasure, measureKey, type MeasureCurves } from '../../domain/callMeasurements.ts';
-import { buildCallAnalysis } from '../components/call-analysis/call-analysis.ts';
+import { buildCallAnalysis, type CallAnalysisView } from '../components/call-analysis/call-analysis.ts';
 import { prefs } from '../../infrastructure/storage/prefs.ts';
 
 // ── Field definitions ────────────────────────────────────────────────
@@ -109,6 +109,9 @@ export class PropertiesPanel {
     _snrDd: any;
     /** Curves behind a label's measurements, by label id (box key they belong to). Few, newest last. */
     _curves = new Map<string, { box: string; curves: MeasureCurves }>();
+    /** The analysis view on screen and the slice time chosen per label (kept across re-renders). */
+    _analysisView: CallAnalysisView | null = null;
+    _sliceTimes = new Map<string, number>();
     _tagStore: any;
     el: any;
     getSetInfo: any;
@@ -307,6 +310,18 @@ export class PropertiesPanel {
       while (this._curves.size > 8) this._curves.delete(this._curves.keys().next().value as string);
     }
     if (this.displayedLabel?.id === id) this._renderLabel();
+  }
+
+  /**
+   * Playback position: inside the shown label's box the spectrum slice follows it (like Raven's slice view).
+   */
+  setPlayhead(t: number) {
+    const lbl = this.displayedLabel, view = this._analysisView;
+    if (!lbl || !view || !view.isConnected) return;
+    const a = Math.min(lbl.start, lbl.end), b = Math.max(lbl.start, lbl.end);
+    if (!(t >= a && t <= b)) return;
+    this._sliceTimes.set(lbl.id, t);
+    view.setSlice(t);
   }
 
   /** @private */
@@ -557,7 +572,13 @@ export class PropertiesPanel {
     wrap.appendChild(header);
     const body = document.createElement('div');
     body.className = 'props-annota-grid';
-    if (curves) body.appendChild(buildCallAnalysis(curves, m));
+    this._analysisView = null;
+    if (curves) {
+      const id = lbl.id;
+      const view = buildCallAnalysis(curves, m, { sliceTime: this._sliceTimes.get(id), onSlice: (t) => this._sliceTimes.set(id, t) });
+      this._analysisView = view;
+      body.appendChild(view);
+    }
     if (m) {
       const dl = document.createElement('dl');
       dl.className = 'props-grid';

@@ -3255,7 +3255,7 @@ if (labelTable) {
   // Every place that redraws the label list redraws the table as well.
   const renderList = labelList.render.bind(labelList);
   labelList.render = (labels) => { renderList(labels); labelTable.render(labels); };
-  player.on('timeupdate', (e) => labelTable.setPlayhead(Number(e.detail?.currentTime) || 0));
+  player.on('timeupdate', (e) => { const t = Number(e.detail?.currentTime) || 0; labelTable.setPlayhead(t); propsPanel.setPlayhead(t); });
   player.on('labelfocus', (e) => {
     const d = e.detail || {};
     if (d.source === 'table') return;

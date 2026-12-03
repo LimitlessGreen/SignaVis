@@ -8,7 +8,7 @@
 // Pure drawing: curves + values in, canvases out (domain/callMeasurements.ts).
 // ═══════════════════════════════════════════════════════════════════════
 
-import type { MeasureCurves, StoredMeasure } from '../../../domain/callMeasurements.ts';
+import { sliceAt, type MeasureCurves, type StoredMeasure } from '../../../domain/callMeasurements.ts';
 
 /** Floor of the plots: the curve's maximum minus this many dB. */
 export const PLOT_RANGE_DB = 60;
@@ -23,6 +23,10 @@ export interface PlotSpec {
     markers: PlotMarker[];
     xFmt: (x: number) => string;
     title: string;
+    /** Second curve on the same x (spectrum slice), drawn over the first. */
+    ys2?: ArrayLike<number>;
+    /** Movable cursor (slice time on the envelope). */
+    cursor?: number;
 }
 
 /** Display range [lo, hi] of finite dB values (hi = max, lo = max − range). */
@@ -53,7 +57,9 @@ export function drawPlot(canvas: HTMLCanvasElement, spec: PlotSpec) {
     g.font = '10px system-ui, sans-serif';
 
     const n = spec.xs.length;
-    const yr = dbRange(spec.ys);
+    let yr = dbRange(spec.ys);
+    const yr2 = spec.ys2 ? dbRange(spec.ys2) : null;
+    if (yr && yr2 && yr2[1] > yr[1]) yr = yr2;
     const padL = 4, padR = 4, padT = 14, padB = 14;
     const pw = w - padL - padR, ph = h - padT - padB;
     g.fillStyle = fg;
@@ -92,11 +98,31 @@ export function drawPlot(canvas: HTMLCanvasElement, spec: PlotSpec) {
     if (n === 1) { g.moveTo(X(x0), Y(yr[0])); g.lineTo(X(x0), Y(spec.ys[0])); }
     g.stroke();
 
+    if (spec.ys2) {
+        g.strokeStyle = signal;
+        g.lineWidth = 1;
+        g.beginPath();
+        let on = false;
+        for (let i = 0; i < n; i++) {
+            const y = spec.ys2[i];
+            if (!Number.isFinite(y)) { on = false; continue; }
+            if (!on) { g.moveTo(X(spec.xs[i]), Y(y)); on = true; } else g.lineTo(X(spec.xs[i]), Y(y));
+        }
+        g.stroke();
+    }
+    if (spec.cursor != null && Number.isFinite(spec.cursor)) {
+        const px = Math.round(X(spec.cursor)) + 0.5;
+        g.strokeStyle = signal;
+        g.lineWidth = 2;
+        g.beginPath(); g.moveTo(px, padT); g.lineTo(px, padT + ph); g.stroke();
+        g.lineWidth = 1;
+    }
+
     // markers
     for (const m of spec.markers) {
         if (!Number.isFinite(m.x)) continue;
         const px = Math.round(X(m.x)) + 0.5;
-        g.strokeStyle = m.strong ? signal : fg;
+        g.strokeStyle = m.strong ? accent : fg;
         g.setLineDash(m.strong ? [] : [2, 2]);
         g.beginPath(); g.moveTo(px, padT); g.lineTo(px, padT + ph); g.stroke();
     }
@@ -137,20 +163,77 @@ export function envelopeSpec(c: MeasureCurves, m: StoredMeasure | undefined): Pl
     };
 }
 
-/** Both plots for one label; redraws when the element is resized. */
-export function buildCallAnalysis(c: MeasureCurves, m: StoredMeasure | undefined): HTMLElement {
-    const wrap = document.createElement('div');
+/** Time on the envelope plot under a client x (inverse of drawPlot's x mapping). */
+export function timeAtX(c: MeasureCurves, clientX: number, rect: { left: number; width: number }): number {
+    const n = c.times.length;
+    if (!n) return NaN;
+    const padL = 4, padR = 4, pw = Math.max(1, rect.width - padL - padR);
+    const t0 = c.times[0], t1 = n > 1 ? c.times[n - 1] : t0 + 1;
+    const f = Math.min(1, Math.max(0, (clientX - rect.left - padL) / pw));
+    return t0 + f * (t1 - t0);
+}
+
+export interface CallAnalysisView extends HTMLElement {
+    /** Show the spectrum slice at time t (file time); NaN hides it. */
+    setSlice(t: number): void;
+    sliceTime: number;
+}
+
+/**
+ * Both plots for one label; redraws when resized. With per-frame spectra the
+ * spectrum also shows the slice at one time (orange; blue line: peak, dotted: center): click or drag on the
+ * envelope to move it; onSlice reports the chosen time.
+ */
+export function buildCallAnalysis(c: MeasureCurves, m: StoredMeasure | undefined, opts: { sliceTime?: number; onSlice?: (t: number) => void } = {}): CallAnalysisView {
+    const wrap = document.createElement('div') as unknown as CallAnalysisView;
     wrap.className = 'call-analysis';
-    const specs = [spectrumSpec(c, m), envelopeSpec(c, m)];
-    const canvases = specs.map((s) => {
+    const canvases = [0, 1].map((i) => {
         const cv = document.createElement('canvas');
         cv.className = 'call-analysis-plot';
         cv.setAttribute('role', 'img');
-        cv.setAttribute('aria-label', `${s.title} of the label box; shaded: 90 % of the energy`);
+        cv.setAttribute('aria-label', i ? 'Envelope of the label box; shaded: 90 % of the energy; click to pick the spectrum slice' : 'Spectrum of the label box; shaded: 90 % of the energy; orange: slice at one time');
         wrap.appendChild(cv);
         return cv;
     });
-    const draw = () => { if (wrap.isConnected) canvases.forEach((cv, i) => drawPlot(cv, specs[i])); };
+    const canSlice = !!c.frameDb && c.times.length > 1;
+    wrap.sliceTime = canSlice ? (opts.sliceTime ?? m?.peakTime ?? NaN) : NaN;
+    const draw = () => {
+        if (!wrap.isConnected) return;
+        const sp = spectrumSpec(c, m), en = envelopeSpec(c, m);
+        const sl = canSlice ? sliceAt(c, wrap.sliceTime) : null;
+        if (sl) {
+            sp.ys2 = sl.db;
+            sp.title = `Spectrum · slice ${sl.time.toFixed(3)} s`;
+            en.cursor = sl.time;
+        }
+        drawPlot(canvases[0], sp);
+        drawPlot(canvases[1], en);
+    };
+    wrap.setSlice = (t: number) => {
+        if (!canSlice) return;
+        const before = sliceAt(c, wrap.sliceTime)?.index;
+        wrap.sliceTime = t;
+        if (sliceAt(c, t)?.index !== before) draw();
+    };
+    if (canSlice) {
+        const env = canvases[1];
+        env.style.cursor = 'ew-resize';
+        env.title = 'Click or drag: spectrum slice at this time';
+        const pick = (e: PointerEvent) => {
+            const t = timeAtX(c, e.clientX, env.getBoundingClientRect());
+            wrap.setSlice(t);
+            opts.onSlice?.(t);
+        };
+        env.addEventListener('pointerdown', (e) => {
+            env.setPointerCapture(e.pointerId);
+            pick(e);
+            const move = (ev: PointerEvent) => pick(ev);
+            const up = () => { env.removeEventListener('pointermove', move); env.removeEventListener('pointerup', up); env.removeEventListener('pointercancel', up); };
+            env.addEventListener('pointermove', move);
+            env.addEventListener('pointerup', up);
+            env.addEventListener('pointercancel', up);
+        });
+    }
     if (typeof ResizeObserver !== 'undefined') new ResizeObserver(draw).observe(wrap);
     requestAnimationFrame(draw);
     return wrap;
