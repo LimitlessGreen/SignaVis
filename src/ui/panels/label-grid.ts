@@ -47,6 +47,8 @@ interface Column {
   fixed?: boolean;
   /** Hidden until switched on in the column menu. */
   hiddenByDefault?: boolean;
+  /** Column-menu submenu the column is listed in (e.g. the measurement columns). */
+  group?: { title: string; standard?: boolean };
   /** Where a 'text' / 'yn' / 'date' edit is stored: tags[tagKey], or the label field `author`. */
   tagKey?: string;
 }
@@ -127,7 +129,7 @@ function propCols(f: PropField): Column[] {
   // Object field (measure): one hidden-by-default column per value; stale values stay empty.
   return f.expand.map((m) => ({
     key: `${f.key}:${m.key}`, title: m.short, width: 70, align: 'right' as const, edit: null,
-    tip: `${m.label} — ${m.hint}`, hiddenByDefault: true,
+    tip: `${m.label} — ${m.hint}`, hiddenByDefault: true, group: { title: f.label, standard: !!m.standard },
     text: (l: Lbl) => formatMeasure(m, freshMeasure(l)?.[m.key]),
     sort: (l: Lbl) => freshMeasure(l)?.[m.key] ?? -Infinity,
     csv: () => [{ title: m.raven, value: (l: Lbl) => formatMeasure(m, freshMeasure(l)?.[m.key]) }],
@@ -715,16 +717,41 @@ export class LabelGrid {
     if (this.cursor && !this.visCols.includes(this.cursor.col)) this.cursor.col = this.visCols[1];
   }
 
+  /** Show exactly the columns of `cols` for which `on` is true. */
+  private setColumns(cols: Column[], on: (c: Column) => boolean) {
+    for (const c of cols) this.prefs.vis[c.key] = on(c);
+    savePrefs(this.prefs, this.storeKey);
+    this.applyColumns();
+    if (this.cursor && !this.visCols.includes(this.cursor.col)) this.cursor.col = this.visCols[1];
+  }
+
   private showColumnMenu(x: number, y: number) {
     const check = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3,8.5 6.5,12 13,4.5"/></svg>';
+    const item = (c: Column) => ({
+      label: c.tip ? `${c.title} (${c.tip})` : c.title,
+      icon: this.isColVisible(c) ? check : '',
+      action: () => this.toggleColumn(c.key),
+    });
+    const groups = [...new Set(COLUMNS.map((c) => c.group?.title).filter((t): t is string => !!t))];
     showContextMenu({
       x, y,
       items: [
-        ...COLUMNS.filter((c) => !c.fixed).map((c) => ({
-          label: c.tip ? `${c.title} (${c.tip})` : c.title,
-          icon: this.isColVisible(c) ? check : '',
-          action: () => this.toggleColumn(c.key),
-        })),
+        ...COLUMNS.filter((c) => !c.fixed && !c.group).map(item),
+        ...groups.map((g) => {
+          const cols = COLUMNS.filter((c) => c.group?.title === g);
+          const shown = cols.filter((c) => this.isColVisible(c)).length;
+          return {
+            label: `${g} (${shown}/${cols.length})`,
+            icon: shown ? check : '',
+            submenu: () => [
+              { label: 'Standard set', action: () => this.setColumns(cols, (c) => !!c.group?.standard) },
+              { label: 'All', action: () => this.setColumns(cols, () => true) },
+              { label: 'None', action: () => this.setColumns(cols, () => false) },
+              { separator: true },
+              ...cols.map(item),
+            ],
+          };
+        }),
         { separator: true },
         { label: 'Reset columns', action: () => { this.prefs.vis = {}; this.prefs.widths = {}; savePrefs(this.prefs, this.storeKey); this.applyColumns(); } },
       ],
