@@ -63,7 +63,7 @@ import { spectrogramCache } from '../../infrastructure/SpectrogramCache.js';
 import { PropertiesPanel } from '../../ui/panels/properties-panel.ts';
 import { SnrComputer } from '../../ui/components/snr-computer/snr-computer.ts';
 import { CallMeasureComputer } from '../callMeasureComputer.ts';
-import { freshMeasure } from '../../domain/callMeasurements.ts';
+import { freshMeasure, measureKey } from '../../domain/callMeasurements.ts';
 import { CustomTagStore } from '../../app/custom-tag-store.ts';
 import { TAG_PRESETS, setTagPresetOptions } from '../../ui/panels/label-table.ts';
 import { createTemplateTags } from '../../ui/components/label-template/template-tags.ts';
@@ -1019,6 +1019,8 @@ const measureComputer = new CallMeasureComputer();
 measureComputer.setOnResult((id, m, curves) => {
   const lbl = state.labels.find((l) => l.id === id);
   if (!lbl || lbl.readonly) return;
+  // measured for a box the label no longer has (moved, undone meanwhile): the sweep measures again
+  if (m && m.box !== measureKey(lbl)) { scheduleMeasureSweep(); return; }
   propsPanel.setMeasureCurves(id, m?.box ?? '', curves);
   if (JSON.stringify(lbl.measure ?? null) === JSON.stringify(m)) return;
   if (m) lbl.measure = m; else delete lbl.measure;
@@ -1026,6 +1028,18 @@ measureComputer.setOnResult((id, m, curves) => {
   if (propsPanel.displayedLabel?.id === id) propsPanel.refreshLabel(lbl);
   saveCurrentAnnotationsIfNeeded();   // not an edit: updatedAt stays
 });
+/** Measure own labels whose values are missing or belong to an older box (debounced). */
+let measureSweepTimer = null;
+function scheduleMeasureSweep() {
+  clearTimeout(measureSweepTimer);
+  measureSweepTimer = setTimeout(() => {
+    const ab = player._state?.audioBuffer;
+    if (!ab) return;
+    for (const l of state.labels) {
+      if (!l.readonly && !freshMeasure(l) && !measureComputer.isPending(l.id)) measureComputer.request(l, ab);
+    }
+  }, 400);
+}
 /** SNR + measurements of a label's box (both debounced per label). */
 function requestBoxStats(lbl, ab) {
   if (!lbl || !ab) return;
@@ -1345,6 +1359,8 @@ const ALL_LABEL_VIEWS = ['player', 'list', 'badge', 'explore', 'props'];
 const EDIT_VIEWS = ['player', 'list', 'badge', 'props'];
 labelStore.subscribe((change) => {
   if (change.kind !== 'load' && change.kind !== 'clear') saveCurrentAnnotationsIfNeeded();
+  // Labels added or changed by any path (adopt, undo/redo, import, …): measure what is missing or stale.
+  if (change.kind !== 'remove' && change.kind !== 'clear' && change.kind !== 'touch') scheduleMeasureSweep();
   labelViews.invalidate(...(change.views ?? ALL_LABEL_VIEWS));
   scheduleProjectAutosave();
 });
