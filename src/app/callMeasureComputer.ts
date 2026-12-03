@@ -1,14 +1,14 @@
 // ═══════════════════════════════════════════════════════════════════════
 // app/callMeasureComputer.ts — measures labels (domain/callMeasurements.ts)
 //
-// Debounced per label like SnrComputer; the box is cut from the selected
-// channel (with one window of margin) and measured in a worker. Where
+// Debounced per label like SnrComputer; the box is cut from the label's
+// channel (mix when it has none) (with one window of margin) and measured in a worker. Where
 // workers are unavailable (Node tests) it measures in place.
 // The result goes to onResult(id, StoredMeasure | null).
 // ═══════════════════════════════════════════════════════════════════════
 
 import { DEFAULT_MEASURE_PARAMS, measureCall, measureKey, toStoredMeasure, type CallMeasurements, type MeasureParams, type StoredMeasure } from '../domain/callMeasurements.ts';
-import { selectedSamples } from '../shared/channels.ts';
+import { selectedSamples, validLabelChannel } from '../shared/channels.ts';
 
 const TIME_KEYS = ['peakTime', 'centerTime', 'time5', 'time95'] as const;
 
@@ -68,7 +68,10 @@ export class CallMeasureComputer {
         const start = Math.min(label.start, label.end), end = Math.max(label.start, label.end);
         if (!Number.isFinite(start) || !(end > start)) return;
         const sr = audioBuffer.sampleRate;
-        const channel = selectedSamples(audioBuffer);
+        // The label's own channel; labels without one were made on all channels → mix.
+        // Independent of the channel shown, so values match measureKey() (which holds the channel).
+        const ch = validLabelChannel(label.channel);
+        const channel = selectedSamples(audioBuffer, ch === undefined ? { mode: 'mix' } : { mode: 'single', channel: ch });
         const pad = this.params.fftSize;
         const i0 = Math.max(0, Math.floor(start * sr) - pad);
         const i1 = Math.min(channel.length, Math.ceil(end * sr) + pad);

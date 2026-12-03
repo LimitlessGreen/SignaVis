@@ -106,3 +106,19 @@ test('computer: measures a label in file time (no worker in Node), drops stale r
     assert.ok(m.time5 >= 2.98 && m.time95 <= 3.22, `t5 ${m.time5} t95 ${m.time95}`);
     assert.equal(m.box, measureKey(lbl));
 });
+
+test('computer: measures the label channel, not the channel shown', async () => {
+    const left = tone(0.2, 3000, 0.5, 1.0, 2), right = tone(0.2, 7000, 0.5, 1.0, 2);
+    const ab = { sampleRate: SR, numberOfChannels: 2, length: left.length, duration: 2, getChannelData: (i) => (i ? right : left) };
+    const { setChannelSelection } = await import('../src/shared/channels.ts');
+    setChannelSelection({ mode: 'single', channel: 0 });   // view shows left
+    const c = new CallMeasureComputer();
+    const got = new Map();
+    c.setOnResult((id, m) => got.set(id, m));
+    c.request({ id: 'r', start: 0.9, end: 1.3, channel: 1 }, ab, 0);
+    c.request({ id: 'l', start: 0.9, end: 1.3, channel: 0 }, ab, 0);
+    await new Promise((r) => setTimeout(r, 50));
+    assert.ok(Math.abs(got.get('r').peakFreq - 7000) <= BIN, `right ${got.get('r').peakFreq}`);
+    assert.ok(Math.abs(got.get('l').peakFreq - 3000) <= BIN, `left ${got.get('l').peakFreq}`);
+    setChannelSelection({ mode: 'mix' });
+});
