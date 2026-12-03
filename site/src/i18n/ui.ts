@@ -20,7 +20,6 @@ export const ui = {
     useCases: [
       ['audio-lines', 'Analyse a recording', 'Identify the species present with BirdNET.', '/docs/use-cases/listen/'],
       ['tag', 'Annotate calls', 'Mark calls in time and frequency.', '/docs/use-cases/label-calls/'],
-      ['smartphone', 'Mobile review (experimental)', 'Inspect recordings in the field.', '/docs/use-cases/mobile/'],
       ['list-checks', 'Regional species lists', 'Restrict results to species expected on site.', '/docs/use-cases/species-lists/'],
       ['scan-search', 'Similar-call search', 'Find all occurrences of a reference call.', '/docs/use-cases/similar-calls/'],
     ],
@@ -36,8 +35,6 @@ export const ui = {
       ['species-lists.webp', 'Species lists', 'Spatio-temporal species filter', 'Species lists from the BirdNET area model for the recording location and date, from existing annotations or from a file; export in BirdNET format.', '/docs/use-cases/species-lists/', 'Species list options next to the area model’s range of the Tree Pipit in Europe in week 22'],
       ['light.webp', 'Light', 'Light conditions', 'Solar elevation, civil, nautical and astronomical twilight, and day length for the location and time of recording.', '/docs/features/light/', 'Spectrogram next to a chart of sun altitude and twilight phases over the day'],
     ],
-    mobileKicker: 'Mobile · experimental', mobileTitle: 'Early mobile version',
-    mobileText: 'An experiment, not yet optimised for phones: load Xeno-canto recordings, play them back and review the detected species.', mobileCta: 'Try mobile version',
     desktopAlt: 'SignaVis with a Tree Pipit recording from Lapland: spectrogram, waveform and overview, Properties with map and light charts (midnight sun)',
     getBrowser: ['Web app', 'No installation required.'],
     getLite: ['SignaVis Lite', 'Desktop app for Windows, macOS and Linux. Works offline.'],
@@ -79,7 +76,6 @@ export const ui = {
     useCases: [
       ['audio-lines', 'Aufnahme auswerten', 'Vorkommende Arten mit BirdNET bestimmen.', '/docs/use-cases/listen/'],
       ['tag', 'Rufe annotieren', 'Rufe in Zeit und Frequenz markieren.', '/docs/use-cases/label-calls/'],
-      ['smartphone', 'Mobile Sichtung (experimentell)', 'Aufnahmen direkt im Feld prüfen.', '/docs/use-cases/mobile/'],
       ['list-checks', 'Regionale Artenlisten', 'Ergebnisse auf am Standort erwartete Arten begrenzen.', '/docs/use-cases/species-lists/'],
       ['scan-search', 'Suche nach ähnlichen Rufen', 'Alle Vorkommen eines Referenzrufs finden.', '/docs/use-cases/similar-calls/'],
     ],
@@ -93,8 +89,6 @@ export const ui = {
       ['species-lists.webp', 'Artenlisten', 'Räumlich-zeitlicher Artfilter', 'Artenlisten aus dem BirdNET-Gebietsmodell für Aufnahmeort und -datum, aus vorhandenen Annotationen oder aus einer Datei; Export im BirdNET-Format.', '/docs/use-cases/species-lists/', 'Optionen für Artenlisten neben der Verbreitung des Baumpiepers in Europa in Woche 22 laut Gebietsmodell'],
       ['light.webp', 'Licht', 'Lichtverhältnisse', 'Sonnenhöhe, bürgerliche, nautische und astronomische Dämmerung sowie Tageslänge für Ort und Zeitpunkt der Aufnahme.', '/docs/features/light/', 'Spektrogramm neben einem Diagramm von Sonnenhöhe und Dämmerungsphasen über den Tag'],
     ],
-    mobileKicker: 'Mobil · experimentell', mobileTitle: 'Frühe Mobilversion',
-    mobileText: 'Ein Experiment, noch nicht für Smartphones optimiert: Xeno-canto-Aufnahmen laden, abspielen und erkannte Arten prüfen.', mobileCta: 'Mobilversion ausprobieren',
     desktopAlt: 'SignaVis mit einer Baumpieper-Aufnahme aus Lappland: Spektrogramm, Wellenform und Übersicht, Properties mit Karte und Lichtdiagrammen (Mitternachtssonne)',
     getBrowser: ['Web-App', 'Keine Installation erforderlich.'],
     getLite: ['SignaVis Lite', 'Desktop-App für Windows, macOS und Linux. Offline nutzbar.'],

@@ -97,7 +97,7 @@ p { margin: 0; }
 
 .section { padding: 3.5rem 0; }
 .section-head { max-width: 40rem; margin-bottom: 2rem; }
-.section-head h2, .mobile-band h2 { font-size: clamp(1.8rem, 5vw, 2.6rem); font-weight: 700; margin-bottom: .75rem; }
+.section-head h2 { font-size: clamp(1.8rem, 5vw, 2.6rem); font-weight: 700; margin-bottom: .75rem; }
 .section-head p { color: var(--md-on-surface-variant); font-size: 1.1rem; }
 
 /* Use-case cards */
@@ -128,9 +128,6 @@ p { margin: 0; }
 .feature-text p { color: var(--md-on-surface-variant); font-size: 1.08rem; }
 
 /* Mobile band */
-.mobile-band { background: var(--md-primary-container); color: var(--md-on-primary-container); border-radius: 36px; padding: 2.5rem 1.5rem; }
-.mobile-band .kicker { color: inherit; opacity: .8; }
-.mobile-band p { margin: .5rem 0 1.5rem; max-width: 60ch; font-size: 1.08rem; opacity: .9; }
 
 /* Get cards */
 .get-grid { display: grid; gap: .9rem; }
@@ -166,7 +163,6 @@ p { margin: 0; }
   .get-grid { grid-template-columns: repeat(4, 1fr); }
   .feature { grid-template-columns: 7fr 5fr; gap: 3.5rem; padding: 2.5rem 0; }
   .feature.flip .feature-media { order: 2; }
-  .mobile-band { padding: 3.5rem; }
   .footer-inner { grid-template-columns: 1fr auto; align-items: start; }
 }
 .footer .credit { font-size: .8rem; opacity: .75; } .footer .credit a { text-decoration: underline; }
