@@ -177,6 +177,8 @@ export interface CallAnalysisView extends HTMLElement {
     /** Show the spectrum slice at time t (file time); NaN hides it. */
     setSlice(t: number): void;
     sliceTime: number;
+    /** Stop observing size changes (call before discarding the view). */
+    destroy(): void;
 }
 
 /**
@@ -217,13 +219,35 @@ export function buildCallAnalysis(c: MeasureCurves, m: StoredMeasure | undefined
     };
     if (canSlice) {
         const env = canvases[1];
-        env.style.cursor = 'ew-resize';
-        env.title = 'Click or drag: spectrum slice at this time';
-        const pick = (e: PointerEvent) => {
-            const t = timeAtX(c, e.clientX, env.getBoundingClientRect());
-            wrap.setSlice(t);
-            opts.onSlice?.(t);
+        const n = c.times.length;
+        const choose = (t: number) => { wrap.setSlice(t); opts.onSlice?.(t); aria(); };
+        // Keyboard / assistive tech: the envelope is a slider over the frames.
+        env.tabIndex = 0;
+        env.setAttribute('role', 'slider');
+        env.setAttribute('aria-label', 'Spectrum slice time');
+        env.setAttribute('aria-valuemin', c.times[0].toFixed(3));
+        env.setAttribute('aria-valuemax', c.times[n - 1].toFixed(3));
+        const aria = () => {
+            const sl = sliceAt(c, wrap.sliceTime);
+            if (!sl) return;
+            env.setAttribute('aria-valuenow', sl.time.toFixed(3));
+            env.setAttribute('aria-valuetext', `${sl.time.toFixed(3)} s`);
         };
+        aria();
+        env.addEventListener('keydown', (e) => {
+            const i = sliceAt(c, wrap.sliceTime)?.index ?? 0;
+            const step = e.shiftKey ? 10 : 1;
+            const to = e.key === 'ArrowLeft' || e.key === 'ArrowDown' ? i - step
+                : e.key === 'ArrowRight' || e.key === 'ArrowUp' ? i + step
+                : e.key === 'Home' ? 0 : e.key === 'End' ? n - 1 : null;
+            if (to == null) return;
+            e.preventDefault();
+            e.stopPropagation();   // arrows/Home/End also move the player
+            choose(c.times[Math.max(0, Math.min(n - 1, to))]);
+        });
+        env.style.cursor = 'ew-resize';
+        env.title = 'Click, drag or arrow keys: spectrum slice at this time';
+        const pick = (e: PointerEvent) => choose(timeAtX(c, e.clientX, env.getBoundingClientRect()));
         env.addEventListener('pointerdown', (e) => {
             env.setPointerCapture(e.pointerId);
             pick(e);
@@ -234,7 +258,9 @@ export function buildCallAnalysis(c: MeasureCurves, m: StoredMeasure | undefined
             env.addEventListener('pointercancel', up);
         });
     }
-    if (typeof ResizeObserver !== 'undefined') new ResizeObserver(draw).observe(wrap);
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(draw) : null;
+    ro?.observe(wrap);
+    wrap.destroy = () => ro?.disconnect();
     requestAnimationFrame(draw);
     return wrap;
 }

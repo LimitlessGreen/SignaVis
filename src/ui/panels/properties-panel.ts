@@ -53,6 +53,8 @@ const RECORDING_FIELDS = [
  * @typedef {'text'|'number'|'color'} EditType
  */
 
+const isEmpty = (v: any) => v == null || v === '';
+
 interface LabelRow { key: string; label: string; get?: (lbl: any) => any; tip?: string; fmt?: (v: any) => string; edit?: 'text' | 'number' | 'color'; step?: number; suffix?: string }
 const LABEL_FIELDS: LabelRow[] = [
   { key: 'label',            label: 'Name',            edit: 'text' },
@@ -111,6 +113,11 @@ export class PropertiesPanel {
     _curves = new Map<string, { box: string; curves: MeasureCurves }>();
     /** The analysis view on screen and the slice time chosen per label (kept across re-renders). */
     _analysisView: CallAnalysisView | null = null;
+    /** Label the analysis view on screen belongs to, and the key of what it shows. */
+    _analysisLabel: any = null;
+    _analysisKey = '';
+    /** Read-only value cells of the label grid by field key (patched in place). */
+    _roDds = new Map<string, HTMLElement>();
     _sliceTimes = new Map<string, number>();
     _tagStore: any;
     el: any;
@@ -316,8 +323,9 @@ export class PropertiesPanel {
    * Playback position: inside the shown label's box the spectrum slice follows it (like Raven's slice view).
    */
   setPlayhead(t: number) {
-    const lbl = this.displayedLabel, view = this._analysisView;
-    if (!lbl || !view || !view.isConnected) return;
+    const lbl = this._analysisLabel, view = this._analysisView;
+    // only the view of the label shown now (a focused input can keep an older one on screen)
+    if (!lbl || !view || !view.isConnected || this.displayedLabel?.id !== lbl.id) return;
     const a = Math.min(lbl.start, lbl.end), b = Math.max(lbl.start, lbl.end);
     if (!(t >= a && t <= b)) return;
     this._sliceTimes.set(lbl.id, t);
@@ -494,14 +502,14 @@ export class PropertiesPanel {
     const customTagKeys = editable && lbl
       ? Object.keys(lbl.tags || {}).filter(k => !PRESET_MAP.has(k)).sort().join('\0')
       : '';
-    // Read-only text (all rows when not editable; measurements, SNR-free analysis always)
-    // is not patched in place, so its values belong to the structure.
-    const readonlyVals = lbl
-      ? LABEL_FIELDS.filter((f) => !editable || !f.edit).map((f) => { const v = f.get ? f.get(lbl) : lbl[f.key]; return v == null ? '' : String(typeof v === 'object' ? JSON.stringify(v) : v); }).join('\0')
+    // Which read-only rows exist and whether the analysis section exists shape the form;
+    // their values are patched in place (_patchValues), so a measurement arriving while
+    // someone types does not rebuild the inputs.
+    const roRows = lbl
+      ? LABEL_FIELDS.filter((f) => (!editable || !f.edit) && !isEmpty(f.get ? f.get(lbl) : lbl[f.key])).map((f) => f.key).join('\0')
       : '';
-    const c = lbl ? this._curves.get(lbl.id) : undefined;
-    const analysisKey = lbl ? `${JSON.stringify(freshMeasure(lbl) ?? null)}\0${c && c.box === measureKey(lbl) ? c.box : ''}` : '';
-    const sig = `${lbl?.id ?? ''}\0${isHover}\0${isLocked}\0${lbl?.setId ?? ''}\0${customTagKeys}\0${readonlyVals}\0${analysisKey}`;
+    const hasAnalysis = lbl ? String(!!this._analysisFor(lbl)) : '';
+    const sig = `${lbl?.id ?? ''}\0${isHover}\0${isLocked}\0${lbl?.setId ?? ''}\0${customTagKeys}\0${roRows}\0${hasAnalysis}`;
 
     if (sig === this._renderSig && lbl !== null) {
       // Same structure — just update values in place without touching the DOM.
@@ -512,6 +520,8 @@ export class PropertiesPanel {
     this._renderSig = sig;
 
     // ── Full rebuild ────────────────────────────────────────────────
+    this._dropAnalysisView();
+    this._roDds.clear();
     for (const es of this._esInstances) es.destroy();
     this._esInstances = [];
     this._lblBody.innerHTML = '';
@@ -551,11 +561,28 @@ export class PropertiesPanel {
   }
 
   /** Collapsible "Call analysis": spectrum + envelope plots and every measurement. */
-  _buildAnalysisSection(lbl: any): HTMLElement | null {
+  /** What the analysis section shows for a label (null: nothing) and a key that changes with it. */
+  _analysisFor(lbl: any): { m: any; curves: MeasureCurves | null; key: string } | null {
     const m = freshMeasure(lbl);
     const c = this._curves.get(lbl.id);
     const curves = c && c.box === measureKey(lbl) ? c.curves : null;
     if (!m && !curves) return null;
+    return { m, curves, key: `${lbl.id}\0${JSON.stringify(m ?? null)}\0${curves ? c!.box : ''}` };
+  }
+
+  _dropAnalysisView() {
+    this._analysisView?.destroy();
+    this._analysisView = null;
+    this._analysisLabel = null;
+    this._analysisKey = '';
+  }
+
+  _buildAnalysisSection(lbl: any): HTMLElement | null {
+    this._dropAnalysisView();
+    const a = this._analysisFor(lbl);
+    if (!a) return null;
+    const { m, curves } = a;
+    this._analysisKey = a.key;
     const wrap = document.createElement('div');
     wrap.className = 'props-annota props-analysis';
     const header = document.createElement('button');
@@ -572,11 +599,11 @@ export class PropertiesPanel {
     wrap.appendChild(header);
     const body = document.createElement('div');
     body.className = 'props-annota-grid';
-    this._analysisView = null;
     if (curves) {
       const id = lbl.id;
       const view = buildCallAnalysis(curves, m, { sliceTime: this._sliceTimes.get(id), onSlice: (t) => this._sliceTimes.set(id, t) });
       this._analysisView = view;
+      this._analysisLabel = lbl;
       body.appendChild(view);
     }
     if (m) {
@@ -633,6 +660,21 @@ export class PropertiesPanel {
           else input.value = v ?? '';
         }
       }
+    }
+
+    // Read-only cells (measurements, and every row of a hovered/locked label)
+    for (const f of LABEL_FIELDS) {
+      const dd = this._roDds.get(f.key);
+      if (dd) this._fillReadonly(dd, f, f.get ? f.get(lbl) : lbl[f.key]);
+    }
+    // Analysis section: replaced when what it shows changed (it holds no inputs)
+    const a = this._analysisFor(lbl);
+    const key = a ? a.key : '';
+    if (this._analysisLabel?.id === lbl.id) this._analysisLabel = lbl;
+    if (key !== this._analysisKey) {
+      const old = this._lblBody.querySelector('.props-analysis');
+      const next = this._buildAnalysisSection(lbl);
+      if (old && next) old.replaceWith(next);
     }
 
     this._updateSeason(lbl);
@@ -768,6 +810,20 @@ export class PropertiesPanel {
   }
 
   /** Label grid with editable / read-only fields. */
+  /** Text (or colour swatch) of a read-only cell. */
+  _fillReadonly(dd: HTMLElement, f: LabelRow, raw: any) {
+    dd.textContent = '';
+    if (f.key === 'color' && typeof raw === 'string' && raw.startsWith('#')) {
+      const swatch = document.createElement('span');
+      swatch.className = 'props-color-swatch';
+      swatch.style.background = raw;
+      dd.appendChild(swatch);
+      dd.appendChild(document.createTextNode(raw));
+    } else {
+      dd.textContent = f.fmt ? f.fmt(raw) : String(raw ?? '');
+    }
+  }
+
   _buildLabelGrid(lbl: any, editable: any) {
     const dl = document.createElement('dl');
     dl.className = 'props-grid';
@@ -787,15 +843,10 @@ export class PropertiesPanel {
       if (editable && f.edit) {
         dd.classList.add('props-editable');
         dd.appendChild(this._buildInput(f, raw, lbl));
-      } else if (f.key === 'color' && typeof raw === 'string' && raw.startsWith('#')) {
-        const swatch = document.createElement('span');
-        swatch.className = 'props-color-swatch';
-        swatch.style.background = raw;
-        dd.appendChild(swatch);
-        dd.appendChild(document.createTextNode(raw));
       } else {
-        dd.textContent = f.fmt ? f.fmt(raw) : String(raw ?? '');
+        this._fillReadonly(dd, f, raw);
         if (!f.edit) dd.classList.add('props-readonly');
+        this._roDds.set(f.key, dd);
       }
 
       dl.appendChild(dt);
