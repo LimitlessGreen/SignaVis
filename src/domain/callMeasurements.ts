@@ -55,6 +55,18 @@ export interface CallMeasurements {
     bins: number;
 }
 
+/** Curves behind the values, for the analysis view (not stored). Times are file times when shifted. */
+export interface MeasureCurves {
+    /** Bin frequencies (Hz) and box spectrum S(f) in dB FS (summed power / frames). */
+    freqs: Float32Array;
+    spectrumDb: Float32Array;
+    /** Frame centre times (s) and envelope E(t) in dB FS. */
+    times: Float32Array;
+    envelopeDb: Float32Array;
+    /** Peak frequency per frame (Hz); NaN for frames > 20 dB below the loudest (not used for the slope). */
+    contour: Float32Array;
+}
+
 const hannCache = new Map<number, Float32Array>();
 function hann(n: number): Float32Array {
     let w = hannCache.get(n);
@@ -94,6 +106,16 @@ export function measureCall(
     sel: MeasureSelection,
     params: MeasureParams = DEFAULT_MEASURE_PARAMS,
 ): CallMeasurements | null {
+    return analyzeCall(samples, sampleRate, sel, params)?.m ?? null;
+}
+
+/** measureCall() plus the spectrum, envelope and peak-frequency contour it is computed from. */
+export function analyzeCall(
+    samples: Float32Array,
+    sampleRate: number,
+    sel: MeasureSelection,
+    params: MeasureParams = DEFAULT_MEASURE_PARAMS,
+): { m: CallMeasurements; curves: MeasureCurves } | null {
     const { fftSize, hop } = params;
     if (!(fftSize > 0) || (fftSize & (fftSize - 1)) !== 0 || !(hop > 0)) throw new Error('fftSize must be a power of two, hop > 0');
     const s0 = Math.max(0, Math.floor(Math.min(sel.start, sel.end) * sampleRate));
@@ -164,11 +186,13 @@ export function measureCall(
     let maxE = 0;
     for (let t = 0; t < frames; t++) if (E[t] > maxE) maxE = E[t];
     let n = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
+    const contour = new Float32Array(frames).fill(NaN);
     for (let t = 0; t < frames; t++) {
         if (E[t] < maxE * 0.01) continue;                             // 20 dB below loudest
         let best = 0;
         for (let b = 1; b < bins; b++) if (P[t * bins + b] > P[t * bins + best]) best = b;
         const x = timeOf(t), y = freqOf(best);
+        contour[t] = y;
         n++; sx += x; sy += y; sxx += x * x; sxy += x * y;
     }
     const den = n * sxx - sx * sx;
@@ -177,7 +201,14 @@ export function measureCall(
     const db = (p: number) => (p > 0 ? 10 * Math.log10(p) : -Infinity);
     const freq5 = fq(0.05), freq25 = fq(0.25), freq75 = fq(0.75), freq95 = fq(0.95);
     const time5 = tq(0.05), time95 = tq(0.95);
-    return {
+    const curves: MeasureCurves = {
+        freqs: Float32Array.from({ length: bins }, (_, b) => freqOf(b)),
+        spectrumDb: Float32Array.from(S, (p) => db(p / frames)),
+        times: Float32Array.from({ length: frames }, (_, t) => timeOf(t)),
+        envelopeDb: Float32Array.from(E, db),
+        contour,
+    };
+    const m: CallMeasurements = {
         peakFreq: freqOf(peakIdx % bins),
         peakTime: timeOf(Math.floor(peakIdx / bins)),
         peakPowerDb: db(peak),
@@ -195,6 +226,7 @@ export function measureCall(
         frames,
         bins,
     };
+    return { m, curves };
 }
 
 // ── Stored form (label.measure) and the fields shown / exported ──────────

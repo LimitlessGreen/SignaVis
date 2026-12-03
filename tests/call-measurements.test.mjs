@@ -122,3 +122,32 @@ test('computer: measures the label channel, not the channel shown', async () => 
     assert.ok(Math.abs(got.get('l').peakFreq - 3000) <= BIN, `left ${got.get('l').peakFreq}`);
     setChannelSelection({ mode: 'mix' });
 });
+
+import { analyzeCall } from '../src/domain/callMeasurements.ts';
+import { dbRange, spectrumSpec, envelopeSpec } from '../src/ui/components/call-analysis/call-analysis.ts';
+
+test('curves: spectrum peaks at the tone, envelope spans the frames, contour on loud frames only', () => {
+    const r = analyzeCall(tone(0.3, 5000, 0.5, 0.5, 1.5), SR, { start: 0.3, end: 1.0, freqMin: 1000, freqMax: 9000 });
+    const { curves: c, m } = r;
+    assert.equal(c.freqs.length, m.bins);
+    assert.equal(c.times.length, m.frames);
+    let best = 0;
+    for (let i = 1; i < c.spectrumDb.length; i++) if (c.spectrumDb[i] > c.spectrumDb[best]) best = i;
+    assert.ok(Math.abs(c.freqs[best] - 5000) <= BIN);
+    assert.ok(c.freqs[0] >= 1000 - BIN && c.freqs.at(-1) <= 9000);
+    const loud = [...c.contour].filter(Number.isFinite);
+    assert.ok(loud.length > 0 && loud.length < m.frames, `loud ${loud.length}/${m.frames}`);
+    for (const f of loud) assert.ok(Math.abs(f - 5000) <= BIN);
+    // spectrum in dB FS ≈ peak power of a steady tone
+    assert.ok(Math.abs(c.spectrumDb[best] - m.peakPowerDb) < 6);
+});
+
+test('plot specs: 90 % band and markers from the stored values; dB range', () => {
+    const r = analyzeCall(tone(0.3, 5000), SR, { start: 0, end: 0.3 });
+    const m = { v: 1, fftSize: 512, hop: 256, freq5: 4900, freq95: 5100, peakFreq: 5000, centerFreq: 5000, time5: 0.01, time95: 0.29, peakTime: 0.1, centerTime: 0.15 };
+    assert.deepEqual(spectrumSpec(r.curves, m).band, [4900, 5100]);
+    assert.deepEqual(envelopeSpec(r.curves, m).band, [0.01, 0.29]);
+    assert.equal(spectrumSpec(r.curves, undefined).band, undefined);
+    assert.deepEqual(dbRange([-Infinity, -10, -3, NaN]), [-63, -3]);
+    assert.equal(dbRange([-Infinity]), null);
+});

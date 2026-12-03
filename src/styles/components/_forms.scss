@@ -204,6 +204,8 @@
 .props-annota.collapsed .props-annota-grid { display: none; }
 .props-annota-count { font-weight: 600; color: var(--color-accent); letter-spacing: 0; }
 .props-annota-grid { margin-top: 4px; }
+.call-analysis { display: grid; gap: 4px; margin-bottom: 6px; }
+.call-analysis-plot { display: block; width: 100%; height: 84px; }
 .props-yn { margin: 0; accent-color: var(--color-accent); cursor: pointer; }
 .props-yn-wrap { display: inline-flex; align-items: center; gap: 6px; }
 .props-yn-state { font-size: 11px; color: var(--color-text-secondary); }

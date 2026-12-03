@@ -7,7 +7,7 @@
 // The result goes to onResult(id, StoredMeasure | null).
 // ═══════════════════════════════════════════════════════════════════════
 
-import { DEFAULT_MEASURE_PARAMS, measureCall, measureKey, toStoredMeasure, type CallMeasurements, type MeasureParams, type StoredMeasure } from '../domain/callMeasurements.ts';
+import { DEFAULT_MEASURE_PARAMS, analyzeCall, measureKey, toStoredMeasure, type CallMeasurements, type MeasureCurves, type MeasureParams, type StoredMeasure } from '../domain/callMeasurements.ts';
 import { selectedSamples, validLabelChannel } from '../shared/channels.ts';
 
 const TIME_KEYS = ['peakTime', 'centerTime', 'time5', 'time95'] as const;
@@ -19,6 +19,11 @@ export function shiftMeasure(m: CallMeasurements, offset: number): CallMeasureme
     return out;
 }
 
+/** Slice time → file time for the curves. */
+export function shiftCurves(c: MeasureCurves, offset: number): MeasureCurves {
+    return { ...c, times: c.times.map((t) => t + offset) };
+}
+
 let _ctor: any;
 async function workerCtor() {
     if (_ctor !== undefined) return _ctor;
@@ -26,7 +31,9 @@ async function workerCtor() {
     return _ctor;
 }
 
-type OnResult = (id: string, m: StoredMeasure | null) => void;
+/** Stored values (null: nothing measurable) and the curves behind them (for the analysis view). */
+type OnResult = (id: string, m: StoredMeasure | null, curves: MeasureCurves | null) => void;
+type Result = { m: CallMeasurements; curves: MeasureCurves } | null;
 
 export class CallMeasureComputer {
     private timers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -80,26 +87,26 @@ export class CallMeasureComputer {
         const sel = { start, end, freqMin: label.freqMin, freqMax: label.freqMax };
         const box = measureKey(label);
         this.pending.set(id, box);
-        const done = (m: CallMeasurements | null) => {
+        const done = (r: Result) => {
             if (this.pending.get(id) !== box) return;   // invalidated or re-requested meanwhile
             this.pending.delete(id);
-            this.onResult?.(id, m ? toStoredMeasure(m, this.params, box) : null);
+            this.onResult?.(id, r ? toStoredMeasure(r.m, this.params, box) : null, r?.curves ?? null);
         };
 
         const Ctor = await workerCtor();
         if (!Ctor) {
-            const m = measureCall(samples, sr, { ...sel, start: start - offset, end: end - offset }, this.params);
-            done(m && shiftMeasure(m, offset));
+            const r = analyzeCall(samples, sr, { ...sel, start: start - offset, end: end - offset }, this.params);
+            done(r && { m: shiftMeasure(r.m, offset), curves: shiftCurves(r.curves, offset) });
             return;
         }
         if (!this.worker) {
             this.worker = new Ctor() as Worker;
             this.worker.onmessage = (e: MessageEvent) => {
-                const { id: rid, m, error } = e.data;
+                const { id: rid, r, error } = e.data;
                 const cb = this.callbacks.get(rid);
                 this.callbacks.delete(rid);
                 if (error) console.warn('[CallMeasureComputer]', error);
-                cb?.(error ? null : m);
+                cb?.(error ? null : r);
             };
         }
         const rid = `${id}#${++this.seq}`;
@@ -108,5 +115,5 @@ export class CallMeasureComputer {
     }
 
     private seq = 0;
-    private callbacks = new Map<string, (m: CallMeasurements | null) => void>();
+    private callbacks = new Map<string, (r: Result) => void>();
 }

@@ -1016,9 +1016,10 @@ snrComputer.setOnResult((id, status, value) => {
 });
 // Raven-style measurements of the box (domain/callMeasurements.ts), kept on label.measure.
 const measureComputer = new CallMeasureComputer();
-measureComputer.setOnResult((id, m) => {
+measureComputer.setOnResult((id, m, curves) => {
   const lbl = state.labels.find((l) => l.id === id);
   if (!lbl || lbl.readonly) return;
+  propsPanel.setMeasureCurves(id, m?.box ?? '', curves);
   if (JSON.stringify(lbl.measure ?? null) === JSON.stringify(m)) return;
   if (m) lbl.measure = m; else delete lbl.measure;
   try { labelTable?.updateLabel(lbl); } catch (e) { /* table not ready */ }

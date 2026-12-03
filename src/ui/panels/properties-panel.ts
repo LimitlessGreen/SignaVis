@@ -21,7 +21,8 @@ import { formatCoords } from '../../app/recording-context.ts';
 import { buildQualityLight } from '../components/quality-light.ts';
 import { appPrompt } from '../components/modal/dialogs.ts';
 import { ANNOTA_FIELDS, ANNOTA_FIELD_KEYS, PROP_FIELDS, formatAnnotaValue, toYN } from '../../domain/labelFields.ts';
-import { formatMeasure, freshMeasure } from '../../domain/callMeasurements.ts';
+import { MEASURE_FIELDS, formatMeasure, freshMeasure, measureKey, type MeasureCurves } from '../../domain/callMeasurements.ts';
+import { buildCallAnalysis } from '../components/call-analysis/call-analysis.ts';
 import { prefs } from '../../infrastructure/storage/prefs.ts';
 
 // ── Field definitions ────────────────────────────────────────────────
@@ -106,6 +107,8 @@ export class PropertiesPanel {
     _setSection: any;
     _snrCache: any;
     _snrDd: any;
+    /** Curves behind a label's measurements, by label id (box key they belong to). Few, newest last. */
+    _curves = new Map<string, { box: string; curves: MeasureCurves }>();
     _tagStore: any;
     el: any;
     getSetInfo: any;
@@ -291,6 +294,19 @@ export class PropertiesPanel {
     if (this.displayedLabel?.id === id && this._snrDd) {
       this._snrDd.textContent = this._formatSnr(this._snrCache.get(id));
     }
+  }
+
+  /**
+   * Curves of a label's measurement (callMeasureComputer); shown in the
+   * Call analysis section while they match the label's box.
+   */
+  setMeasureCurves(id: string, box: string, curves: MeasureCurves | null) {
+    this._curves.delete(id);
+    if (curves) {
+      this._curves.set(id, { box, curves });
+      while (this._curves.size > 8) this._curves.delete(this._curves.keys().next().value as string);
+    }
+    if (this.displayedLabel?.id === id) this._renderLabel();
   }
 
   /** @private */
@@ -506,8 +522,54 @@ export class PropertiesPanel {
       hint.textContent = '🔒 Label is locked — unlock the set to edit.';
       this._lblBody.appendChild(hint);
     }
+    const analysis = this._buildAnalysisSection(lbl);
+    if (analysis) this._lblBody.appendChild(analysis);
     this._lblBody.appendChild(this._buildTagsSection(lbl, editable));
     this._lblBody.appendChild(this._buildAnnotaSection(lbl, editable));
+  }
+
+  /** Collapsible "Call analysis": spectrum + envelope plots and every measurement. */
+  _buildAnalysisSection(lbl: any): HTMLElement | null {
+    const m = freshMeasure(lbl);
+    const c = this._curves.get(lbl.id);
+    const curves = c && c.box === measureKey(lbl) ? c.curves : null;
+    if (!m && !curves) return null;
+    const wrap = document.createElement('div');
+    wrap.className = 'props-annota props-analysis';
+    const header = document.createElement('button');
+    header.type = 'button';
+    header.className = 'props-tag-header props-annota-toggle';
+    header.innerHTML = '<span class="props-annota-chev" aria-hidden="true">▾</span> Call analysis';
+    header.title = `Spectrum, envelope and all measurements of the box${m ? ` (FFT ${m.fftSize}, hop ${m.hop}, Hann)` : ''}`;
+    const apply = (col: boolean) => {
+      wrap.classList.toggle('collapsed', col);
+      header.setAttribute('aria-expanded', String(!col));
+      prefs.setFlag('aw.props.analysisCollapsed', col);
+    };
+    header.addEventListener('click', () => apply(!wrap.classList.contains('collapsed')));
+    wrap.appendChild(header);
+    const body = document.createElement('div');
+    body.className = 'props-annota-grid';
+    if (curves) body.appendChild(buildCallAnalysis(curves, m));
+    if (m) {
+      const dl = document.createElement('dl');
+      dl.className = 'props-grid';
+      for (const f of MEASURE_FIELDS) {
+        const v = m[f.key];
+        if (v == null) continue;
+        const dt = document.createElement('dt');
+        dt.textContent = f.label;
+        dt.title = `${f.hint} (Raven: ${f.raven})`;
+        const dd = document.createElement('dd');
+        dd.className = 'props-readonly';
+        dd.textContent = `${formatMeasure(f, v)} ${f.unit}`;
+        dl.append(dt, dd);
+      }
+      body.appendChild(dl);
+    }
+    wrap.appendChild(body);
+    apply(prefs.flag('aw.props.analysisCollapsed'));
+    return wrap;
   }
 
   /**
