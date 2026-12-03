@@ -310,9 +310,12 @@ pub struct MapDetections {
     pub classes: Vec<(String, i64)>,
 }
 
-/// Detections of the filtered recordings for the map. The library's species filter (if any) narrows
-/// them to that class and run; rejected ones are left out.
-pub fn map_detections(cat: &Catalog, f: &query::Filter, min_score: f64, limit: i64) -> Result<MapDetections> {
+const DET_LAT: &str = "COALESCE(dt.lat, r.lat, (SELECT lat FROM site WHERE id = r.site_id))";
+const DET_LON: &str = "COALESCE(dt.lon, r.lon, (SELECT lon FROM site WHERE id = r.site_id))";
+
+/// FROM … WHERE for detections with a position: of the filtered recordings, at least `min_score`, not rejected;
+/// the library's species filter and `class` narrow them.
+fn detection_base(cat: &Catalog, f: &query::Filter, min_score: f64, class: Option<&str>) -> Result<(String, Vec<Box<dyn rusqlite::ToSql>>)> {
     let (w, mut p) = query::where_clause(cat, f, query::Skip::None)?;
     let from = query::FROM;
     let mut cond = String::from("dt.score >= ? AND COALESCE(dt.review, '') <> 'rejected'");
@@ -323,9 +326,44 @@ pub fn map_detections(cat: &Catalog, f: &query::Filter, min_score: f64, limit: i
         p.push(Box::new(df.min_score));
         if let Some(run) = df.run_id { cond.push_str(" AND dt.run_id = ?"); p.push(Box::new(run)); }
     }
-    let lat = "COALESCE(dt.lat, r.lat, (SELECT lat FROM site WHERE id = r.site_id))";
-    let lon = "COALESCE(dt.lon, r.lon, (SELECT lon FROM site WHERE id = r.site_id))";
-    let base = format!("{from} JOIN detection dt ON dt.recording_id = r.id WHERE {w} AND {cond} AND {lat} IS NOT NULL");
+    if let Some(c) = class { cond.push_str(" AND dt.class = ?"); p.push(Box::new(c.to_string())); }
+    Ok((format!("{from} JOIN detection dt ON dt.recording_id = r.id WHERE {w} AND {cond} AND {DET_LAT} IS NOT NULL"), p))
+}
+
+/// One heatmap cell: south-west corner, detections and distinct species in it.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DetectionCell { pub lat: f64, pub lon: f64, pub detections: i64, pub species: i64 }
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DetectionGrid { pub cells: Vec<DetectionCell>, pub cell_deg: f64 }
+
+/// Detections binned on a grid (all of them, not only the best shown as points), for one species or all.
+/// Coarser than asked when there would be more than `MAX_CELLS` cells.
+pub fn detection_grid(cat: &Catalog, f: &query::Filter, min_score: f64, class: Option<&str>, cell_deg: f64) -> Result<DetectionGrid> {
+    let (base, p) = detection_base(cat, f, min_score, class)?;
+    let mut cell = if cell_deg > 0.0 { cell_deg } else { 0.001 };
+    let key = |c: f64| format!("CAST({DET_LAT} / {c} + 1e7 AS INTEGER), CAST({DET_LON} / {c} + 1e7 AS INTEGER)");
+    for _ in 0..40 {
+        let n: i64 = cat.conn.query_row(&format!("SELECT COUNT(*) FROM (SELECT 1 {base} GROUP BY {})", key(cell)), params_from_iter(p.iter()), |r| r.get(0))?;
+        if n <= MAX_CELLS { break; }
+        cell *= 2.0;
+    }
+    let mut st = cat.conn.prepare(&format!("SELECT {k}, COUNT(*), COUNT(DISTINCT dt.class) {base} GROUP BY {k}", k = key(cell)))?;
+    let cells = st.query_map(params_from_iter(p.iter()), |r| {
+        let (y, x): (i64, i64) = (r.get(0)?, r.get(1)?);
+        // +1e7 keeps the cast a floor for negative coordinates too
+        Ok(DetectionCell { lat: (y - 10_000_000) as f64 * cell, lon: (x - 10_000_000) as f64 * cell, detections: r.get(2)?, species: r.get(3)? })
+    })?.collect::<std::result::Result<_, _>>()?;
+    Ok(DetectionGrid { cells, cell_deg: cell })
+}
+
+/// Detections of the filtered recordings for the map. The library's species filter (if any) narrows
+/// them to that class and run; rejected ones are left out.
+pub fn map_detections(cat: &Catalog, f: &query::Filter, min_score: f64, limit: i64) -> Result<MapDetections> {
+    let (base, p) = detection_base(cat, f, min_score, None)?;
+    let (lat, lon) = (DET_LAT, DET_LON);
     let total: i64 = cat.conn.query_row(&format!("SELECT COUNT(*) {base}"), params_from_iter(p.iter()), |r| r.get(0))?;
     let classes: Vec<(String, i64)> = cat.conn.prepare(&format!("SELECT dt.class, COUNT(*) AS n {base} GROUP BY dt.class ORDER BY n DESC, dt.class"))?
         .query_map(params_from_iter(p.iter()), |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<std::result::Result<_, _>>()?;

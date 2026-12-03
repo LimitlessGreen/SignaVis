@@ -74,6 +74,15 @@ export function fmtDuration(ms: number): string {
     return min < 60 ? `${min} min` : `${Math.floor(min / 60)} h ${String(min % 60).padStart(2, '0')} min`;
 }
 
+/** Heatmap colours (light yellow → dark red), low to high. */
+export const HEAT_COLORS = ['#ffffb2', '#fed976', '#feb24c', '#fd8d3c', '#f03b20', '#bd0026'];
+/** Colour of a cell with `v` of at most `max` (log scale: a few busy cells do not wash out the rest). */
+export function heatColor(v: number, max: number): string {
+    if (max <= 1) return HEAT_COLORS[HEAT_COLORS.length - 1];
+    const f = Math.log(Math.max(1, v)) / Math.log(max);
+    return HEAT_COLORS[Math.min(HEAT_COLORS.length - 1, Math.max(0, Math.round(f * (HEAT_COLORS.length - 1))))];
+}
+
 /** Distinct colours for the most frequent species; the rest share grey. */
 export const SPECIES_COLORS = ['#e6194b', '#3cb44b', '#4363d8', '#f58231', '#911eb4', '#42d4f4', '#f032e6', '#bfef45', '#469990', '#9a6324', '#800000', '#000075'];
 export const OTHER_SPECIES_COLOR = '#8a8a8a';

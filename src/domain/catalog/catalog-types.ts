@@ -434,6 +434,8 @@ export interface MapDetection {
     tMs: number | null; t0: number; review: 'open' | 'accepted' | 'rejected' | 'unsure' | string; ownPosition: boolean;
 }
 export interface MapDetections { detections: MapDetection[]; total: number; classes: [string, number][] }
+export interface DetectionCell { lat: number; lon: number; detections: number; species: number }
+export interface DetectionGrid { cells: DetectionCell[]; cellDeg: number }
 export interface ProfilePoint { tMs: number; lat: number; lon: number; alt: number | null; distM: number }
 export interface TrackProfile {
     points: ProfilePoint[]; lengthM: number; durationMs: number;

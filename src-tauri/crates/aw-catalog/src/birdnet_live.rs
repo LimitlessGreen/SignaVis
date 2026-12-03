@@ -807,6 +807,12 @@ mod tests {
         assert_eq!((m.total, m.classes.clone()), (2, vec![("Turdus merula".to_string(), 2)]));
         assert_eq!((m.detections[0].score, m.detections[0].review.as_str(), m.detections[0].own_position), (0.91, "accepted", true));
         assert_eq!(m.detections[1].t_ms, Some(1_777_611_780_000));
+        // Heatmap: both blackbirds (50.81/12.91 and 50.803/12.903) in one 0.1° cell, none for the rejected robin.
+        let g = crate::geo::detection_grid(&cat, &crate::query::Filter::default(), 0.0, None, 0.1).unwrap();
+        assert_eq!(g.cells.len(), 1);
+        assert_eq!((g.cells[0].detections, g.cells[0].species), (2, 1));
+        assert!((g.cells[0].lat - 50.8).abs() < 1e-6 && (g.cells[0].lon - 12.9).abs() < 1e-6, "{:?}", g.cells[0]);
+        assert!(crate::geo::detection_grid(&cat, &crate::query::Filter::default(), 0.0, Some("Erithacus rubecula"), 0.1).unwrap().cells.is_empty());
 
         // second import: nothing new
         let rep2 = import_source(&mut cat, &src, &managed, "BirdNET Live: drop", "m", crate::sources::Kind::Folder).unwrap();

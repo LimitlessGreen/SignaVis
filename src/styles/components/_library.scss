@@ -315,6 +315,8 @@ $lib-cols: minmax(240px, 3fr) 150px minmax(90px, 1fr) minmax(90px, 1fr) 70px 54p
     img { width: 100%; height: 100%; object-fit: cover; display: block; }
 }
 .lib-map-pop { min-width: 180px; }
+.lib-map-heat-scale { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--color-text-secondary); }
+.lib-map-heat-bar { flex: 1; height: 8px; border-radius: 4px; }
 .lib-map-pop-img { display: block; width: 220px; height: 147px; object-fit: cover; border-radius: 4px; margin-bottom: 6px; background: #eee; }
 .lib-link { background: none; border: 0; padding: 0; color: inherit; cursor: pointer; text-align: left; font: inherit;
     &:hover { text-decoration: underline; } }

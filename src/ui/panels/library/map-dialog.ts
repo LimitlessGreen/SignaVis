@@ -11,11 +11,11 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import {
-    cellDegForZoom, matchReportText, type CatalogFilter, type FacetValue, type MapData, type MapDetection, type MapDetections,
+    cellDegForZoom, matchReportText, type CatalogFilter, type FacetValue, type MapData, type DetectionGrid, type MapDetection, type MapDetections,
     type TrackInfo, type TrackProfile,
 } from '../../../domain/catalog/catalog-types.ts';
 import {
-    detectionsOnTrack, fmtDist, fmtDuration, nearestByDist, OTHER_SPECIES_COLOR, profilePath, profileScale,
+    detectionsOnTrack, fmtDist, HEAT_COLORS, heatColor, fmtDuration, nearestByDist, OTHER_SPECIES_COLOR, profilePath, profileScale,
     speciesColors, ticks,
 } from '../../../domain/catalog/track-profile.ts';
 import { catalogApi, pickFile } from '../../../infrastructure/tauri/catalogApi.ts';
@@ -50,10 +50,15 @@ export class MapDialog {
     el: HTMLElement;
     #o: MapDialogOptions;
     #map: any = null;
-    #layers: { sites: any; cells: any; tracks: any; dets: any; hover: any } | null = null;
+    #layers: { sites: any; cells: any; tracks: any; heat: any; dets: any; hover: any } | null = null;
     #dets: MapDetections | null = null;
     #colors = new Map<string, string>();
     #showDets = true;
+    /** Birds as points, or as a heatmap of one species ('' = all) counting detections or species. */
+    #detMode: 'points' | 'heat' = 'points';
+    #heatClass = '';
+    #heatMeasure: 'detections' | 'species' = 'detections';
+    #heatGen = 0;
     #minScore = 0.5;
     #detGen = 0;
     /** Track whose profile is shown, with its data. */
@@ -89,6 +94,14 @@ export class MapDialog {
             <label class="lib-check"><input type="checkbox" data-k="show-dets" checked> Show detections where they were heard</label>
             <label class="lib-field"><span>Min. confidence</span>
               <div class="lib-row"><input class="input lib-num" type="number" min="0" max="100" step="5" data-k="min-score" value="50"><span>%</span></div></label>
+            <label class="lib-field"><span>Show as</span><select class="field-select" data-k="det-mode">
+              <option value="points">Points (where each bird was heard)</option><option value="heat">Heatmap (distribution)</option></select></label>
+            <div data-k="heat-opts" hidden>
+              <label class="lib-field"><span>Species</span><select class="field-select" data-k="heat-class"><option value="">All species</option></select></label>
+              <label class="lib-field" data-k="heat-measure-f"><span>Count</span><select class="field-select" data-k="heat-measure">
+                <option value="detections">Detections</option><option value="species">Species (richness)</option></select></label>
+              <div class="lib-map-heat-scale" data-k="heat-scale"></div>
+            </div>
             <p class="lib-hint" data-k="det-summary"></p>
             <div data-k="species"></div>
             <h4>GPS tracks</h4>
@@ -105,10 +118,21 @@ export class MapDialog {
         this.el.addEventListener('click', (e) => void this.#onClick(e));
         this.el.addEventListener('change', (e) => {
             const t = e.target as HTMLInputElement;
-            if (t.dataset.k === 'show-dets') { this.#showDets = t.checked; this.#drawDets(); }
+            if (t.dataset.k === 'show-dets') { this.#showDets = t.checked; this.#drawDets(); void this.#loadHeat(); }
+            else if (t.dataset.k === 'det-mode') {
+                this.#detMode = t.value as 'points' | 'heat';
+                this.el.querySelector<HTMLElement>('[data-k="heat-opts"]')!.hidden = this.#detMode !== 'heat';
+                this.#drawDets();
+                void this.#loadHeat();
+            } else if (t.dataset.k === 'heat-class') {
+                this.#heatClass = t.value;
+                this.el.querySelector<HTMLElement>('[data-k="heat-measure-f"]')!.hidden = !!t.value;
+                void this.#loadHeat();
+            } else if (t.dataset.k === 'heat-measure') { this.#heatMeasure = t.value as 'detections' | 'species'; void this.#loadHeat(); }
             else if (t.dataset.k === 'min-score') {
                 this.#minScore = Math.min(1, Math.max(0, (Number(t.value) || 0) / 100));
                 void this.#loadDets();
+                void this.#loadHeat();
             }
         });
         void this.#init();
@@ -136,10 +160,10 @@ export class MapDialog {
         this.#detRenderer = L.canvas({ pane: 'lib-dets' });
         this.#layers = {
             tracks: L.layerGroup().addTo(this.#map), cells: L.layerGroup().addTo(this.#map), sites: L.layerGroup().addTo(this.#map),
-            dets: L.layerGroup().addTo(this.#map), hover: L.layerGroup().addTo(this.#map),
+            heat: L.layerGroup().addTo(this.#map), dets: L.layerGroup().addTo(this.#map), hover: L.layerGroup().addTo(this.#map),
         };
         this.#drawArea();
-        this.#map.on('zoomend', () => void this.#loadPoints());
+        this.#map.on('zoomend', () => { void this.#loadPoints(); void this.#loadHeat(); });
         // The dialog may get its size after the map was created.
         this.#resize = new ResizeObserver(() => {
             this.#map?.invalidateSize();
@@ -158,6 +182,7 @@ export class MapDialog {
         this.#drawArea();
         void this.#loadPoints();
         void this.#loadDets();
+        void this.#loadHeat();
     }
 
     /** Recorder choices for track import from the current facets; the chosen one stays if still there. */
@@ -388,7 +413,7 @@ export class MapDialog {
         const L = (window as any).L, lay = this.#layers, d = this.#dets;
         if (!L || !lay) return;
         lay.dets.clearLayers();
-        if (!d || !this.#showDets) return;
+        if (!d || !this.#showDets || this.#detMode !== 'points') return;
         // Weakest first, so the best detections lie on top.
         for (const x of [...d.detections].reverse()) {
             const accepted = x.review === 'accepted';
@@ -398,6 +423,39 @@ export class MapDialog {
                 pane: 'lib-dets', renderer: this.#detRenderer,
             }).addTo(lay.dets).bindTooltip(`${esc(this.#name(x.class))} · ${Math.round(x.score * 100)} %`).bindPopup(() => this.#detPopup(x));
         }
+    }
+
+    /** Heatmap cells (all matching detections, binned on the server); cell size follows the zoom. */
+    async #loadHeat() {
+        const gen = ++this.#heatGen;
+        const L = (window as any).L, lay = this.#layers;
+        if (!L || !lay) return;
+        if (this.#detMode !== 'heat' || !this.#showDets) { lay.heat.clearLayers(); this.#heatScale(null); return; }
+        let g: DetectionGrid;
+        try {
+            g = await catalogApi.detectionGrid(this.#o.projectRoot, this.#o.filter, this.#minScore, this.#heatClass || null, cellDegForZoom(this.#map?.getZoom() ?? 5, 24));
+        } catch { return; }
+        if (gen !== this.#heatGen || !this.#layers) return;
+        lay.heat.clearLayers();
+        const species = !this.#heatClass && this.#heatMeasure === 'species';
+        const val = (c: DetectionGrid['cells'][number]) => (species ? c.species : c.detections);
+        const max = Math.max(1, ...g.cells.map(val));
+        const what = this.#heatClass ? this.#name(this.#heatClass) : '';
+        for (const c of g.cells) {
+            const v = val(c);
+            L.rectangle([[c.lat, c.lon], [c.lat + g.cellDeg, c.lon + g.cellDeg]], {
+                stroke: false, fillColor: heatColor(v, max), fillOpacity: 0.65, pane: 'lib-dets', renderer: this.#detRenderer,
+            }).addTo(lay.heat).bindTooltip(`${c.detections.toLocaleString()} detection${c.detections === 1 ? '' : 's'}${what ? ` of ${esc(what)}` : ` · ${c.species} species`}`);
+        }
+        this.#heatScale(max, species ? 'species' : 'detections');
+    }
+
+    /** Colour scale under the heatmap options (null clears it). */
+    #heatScale(max: number | null, unit = '') {
+        const host = this.el.querySelector<HTMLElement>('[data-k="heat-scale"]');
+        if (!host) return;
+        host.innerHTML = max == null ? '' : `<span>1</span><span class="lib-map-heat-bar" style="background:linear-gradient(90deg,${HEAT_COLORS.join(',')})"></span>
+            <span>${max.toLocaleString()} ${esc(unit)} per cell</span>`;
     }
 
     #detPopup(x: MapDetection) {
@@ -417,6 +475,12 @@ export class MapDialog {
         const sum = this.el.querySelector<HTMLElement>('[data-k="det-summary"]');
         const host = this.el.querySelector<HTMLElement>('[data-k="species"]');
         if (!sum || !host || !d) return;
+        const sel = this.el.querySelector<HTMLSelectElement>('[data-k="heat-class"]');
+        if (sel) {
+            sel.innerHTML = `<option value="">All species</option>${d.classes.map(([c, n]) => `<option value="${esc(c)}">${esc(this.#name(c))} (${n})</option>`).join('')}`;
+            if (d.classes.some(([c]) => c === this.#heatClass)) sel.value = this.#heatClass;
+            else if (this.#heatClass) { this.#heatClass = ''; void this.#loadHeat(); }
+        }
         sum.textContent = !d.total ? 'No detections with a position for this filter.'
             : `${d.total.toLocaleString()} detection${d.total === 1 ? '' : 's'} of ${d.classes.length} species`
               + (d.total > d.detections.length ? ` — the best ${d.detections.length.toLocaleString()} are shown` : '')

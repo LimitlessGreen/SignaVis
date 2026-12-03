@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-    detectionsOnTrack, fmtDist, fmtDuration, nearestByDist, nearestByTime, profilePath, profileScale, speciesColors, ticks,
+    detectionsOnTrack, fmtDist, heatColor, HEAT_COLORS, fmtDuration, nearestByDist, nearestByTime, profilePath, profileScale, speciesColors, ticks,
 } from '../src/domain/catalog/track-profile.ts';
 
 const pts = [0, 1, 2, 3].map((i) => ({ tMs: 1000 * i, lat: 50 + i / 100, lon: 10, alt: [100, 110, null, 104][i], distM: 500 * i }));
@@ -43,4 +43,11 @@ test('ticks, formats and species colours', () => {
     const c = speciesColors([['A', 5], ['B', 2]]);
     assert.equal(c.size, 2);
     assert.notEqual(c.get('A'), c.get('B'));
+});
+
+test('heat colours: lowest and highest, log scale in between', () => {
+    assert.equal(heatColor(1, 100), HEAT_COLORS[0]);
+    assert.equal(heatColor(100, 100), HEAT_COLORS.at(-1));
+    assert.equal(heatColor(10, 100), HEAT_COLORS[3]);   // log 10 / log 100 = 0.5 → 2.5 of 5 steps, rounds up
+    assert.equal(heatColor(3, 1), HEAT_COLORS.at(-1));
 });

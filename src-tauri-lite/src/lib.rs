@@ -218,6 +218,7 @@ pub fn run() {
             catalog::catalog_track_line,
             catalog::catalog_track_profile,
             catalog::catalog_map_detections,
+            catalog::catalog_detection_grid,
             catalog::catalog_delete_track,
             catalog::catalog_map,
             catalog::catalog_thumbs,

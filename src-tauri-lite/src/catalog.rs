@@ -509,6 +509,13 @@ pub async fn catalog_map_detections(state: tauri::State<'_, CatalogState>, proje
 }
 
 #[tauri::command]
+pub async fn catalog_detection_grid(state: tauri::State<'_, CatalogState>, project_root: String, filter: Filter, min_score: f64,
+                                    class: Option<String>, cell_deg: f64) -> Result<aw_catalog::geo::DetectionGrid, String> {
+    let cat = state.get(&project_root)?;
+    blocking(move || aw_catalog::geo::detection_grid(&*cat.lock().map_err(err)?, &filter, min_score, class.as_deref(), cell_deg).map_err(err)).await
+}
+
+#[tauri::command]
 pub async fn catalog_delete_track(state: tauri::State<'_, CatalogState>, project_root: String, track_id: i64) -> Result<(), String> {
     let cat = state.get(&project_root)?;
     blocking(move || aw_catalog::geo::delete_track(&mut *cat.lock().map_err(err)?, track_id).map_err(err)).await
