@@ -19,6 +19,7 @@ import {
     speciesColors, ticks,
 } from '../../../domain/catalog/track-profile.ts';
 import { catalogApi, pickFile } from '../../../infrastructure/tauri/catalogApi.ts';
+import { speciesImageUrl } from '../../../infrastructure/tauri/runtime.ts';
 import { loadLeaflet } from '../../components/geo-map-modal/geo-map-modal.ts';
 
 const esc = (s: unknown) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
@@ -33,6 +34,8 @@ export interface MapDialogOptions {
     onArea: (bbox: [number, number, number, number]) => void;
     onSite: (siteId: number) => void;
     onWithoutPosition: () => void;
+    /** Common name of a detection class ('' if unknown); the scientific name is shown beside it. */
+    className?: (cls: string) => string;
     /** Filter the library to recordings with this species (detections of that run, at least that score). */
     onSpecies?: (cls: string, runId: number, minScore: number) => void;
     /** Positions changed (track import/delete). */
@@ -293,6 +296,7 @@ export class MapDialog {
                     const side = this.el.querySelector<HTMLElement>('.lib-map-side')!;
                     side.hidden = !side.hidden;
                     b.setAttribute('aria-expanded', String(!side.hidden));
+                    if (!side.hidden) this.#drawSpecies();   // names: the taxonomy may have loaded since
                     return;
                 }
                 case 'site': this.#o.onSite(Number(b.dataset.site)); return;
@@ -371,6 +375,15 @@ export class MapDialog {
 
     #color(cls: string) { return this.#colors.get(cls) ?? OTHER_SPECIES_COLOR; }
 
+    /** Common name if known, else the class as stored. */
+    #name(cls: string) { return this.#o.className?.(cls) || cls; }
+
+    /** Species photo (BirdNET taxonomy; Lite caches it for offline use); hidden when there is none. */
+    #img(cls: string, cssClass: string) {
+        const sci = cls.split('_')[0];
+        return `<img class="${cssClass}" src="${esc(speciesImageUrl(sci))}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">`;
+    }
+
     #drawDets() {
         const L = (window as any).L, lay = this.#layers, d = this.#dets;
         if (!L || !lay) return;
@@ -383,17 +396,20 @@ export class MapDialog {
                 radius: 4 + 4 * x.score, color: accepted ? '#111' : '#fff', weight: accepted ? 2 : 1,
                 fillColor: this.#color(x.class), fillOpacity: 0.45 + 0.5 * x.score, dashArray: x.ownPosition ? undefined : '2 2',
                 pane: 'lib-dets', renderer: this.#detRenderer,
-            }).addTo(lay.dets).bindTooltip(`${esc(x.class)} · ${Math.round(x.score * 100)} %`).bindPopup(() => this.#detPopup(x));
+            }).addTo(lay.dets).bindTooltip(`${esc(this.#name(x.class))} · ${Math.round(x.score * 100)} %`).bindPopup(() => this.#detPopup(x));
         }
     }
 
     #detPopup(x: MapDetection) {
         const when = x.tMs != null ? new Date(x.tMs).toLocaleString() : `${x.t0.toFixed(1)} s into the recording`;
         const review = { accepted: 'confirmed', rejected: 'rejected', unsure: 'unsure' }[x.review] ?? 'not reviewed';
-        return `<b>${esc(x.class)}</b><br>${Math.round(x.score * 100)} % · ${esc(review)}<br>${esc(when)}
+        const common = this.#name(x.class);
+        return `<div class="lib-map-pop">${this.#img(x.class, 'lib-map-pop-img')}
+            <b>${esc(common)}</b>${common !== x.class ? `<br><i>${esc(x.class.split('_')[0])}</i>` : ''}
+            <br>${Math.round(x.score * 100)} % · ${esc(review)}<br>${esc(when)}
             ${x.alt != null ? `<br>${Math.round(x.alt)} m above sea level` : ''}
             ${x.ownPosition ? '' : '<br><i>Position of the recording (the detection has none of its own)</i>'}
-            ${this.#o.onSpecies ? `<br><button class="btn btn--sm" data-act="species" data-cls="${esc(x.class)}" data-run="${x.runId}">Recordings with this species</button>` : ''}`;
+            ${this.#o.onSpecies ? `<br><button class="btn btn--sm" data-act="species" data-cls="${esc(x.class)}" data-run="${x.runId}">Recordings with this species</button>` : ''}</div>`;
     }
 
     #drawSpecies() {
@@ -407,8 +423,9 @@ export class MapDialog {
               + '. Dashed: position of the recording.';
         host.innerHTML = d.classes.length ? `<ul class="lib-map-species">${d.classes.slice(0, 30).map(([c, n]) => {
             const run = d.detections.find((x) => x.class === c)?.runId;
-            return `<li><span class="lib-dot" style="background:${this.#color(c)}"></span>
-              ${run != null && this.#o.onSpecies ? `<button class="lib-link" data-act="species" data-cls="${esc(c)}" data-run="${run}" title="Show recordings with this species">${esc(c)}</button>` : esc(c)}
+            const label = esc(this.#name(c));
+            return `<li><span class="lib-map-sp-img" style="border-color:${this.#color(c)}">${this.#img(c, '')}</span>
+              ${run != null && this.#o.onSpecies ? `<button class="lib-link" data-act="species" data-cls="${esc(c)}" data-run="${run}" title="${esc(c)} — show recordings with this species">${label}</button>` : label}
               <span class="lib-hint">${n.toLocaleString()}</span></li>`;
         }).join('')}</ul>${d.classes.length > 30 ? `<p class="lib-hint">… and ${d.classes.length - 30} more (grey)</p>` : ''}` : '';
     }
@@ -466,7 +483,7 @@ export class MapDialog {
               ${xTicks.map((v) => `<text class="pf-ax" x="${s.x(v)}" y="${h + 13}" text-anchor="middle">${fmtDist(v)}</text>`).join('')}
               ${hasAlt ? `<path d="${profilePath(p, s, h)}" fill="${pr.color}" fill-opacity="0.25" stroke="${pr.color}" stroke-width="1.5" vector-effect="non-scaling-stroke"/>`
                        : `<line x1="0" x2="${w}" y1="${h / 2}" y2="${h / 2}" stroke="${pr.color}" stroke-width="2" vector-effect="non-scaling-stroke"/>`}
-              ${on.map(({ det, distM }) => `<line class="pf-det" x1="${s.x(distM)}" x2="${s.x(distM)}" y1="-10" y2="-2" stroke="${this.#color(det.class)}"><title>${esc(det.class)} · ${Math.round(det.score * 100)} %</title></line>`).join('')}
+              ${on.map(({ det, distM }) => `<line class="pf-det" x1="${s.x(distM)}" x2="${s.x(distM)}" y1="-10" y2="-2" stroke="${this.#color(det.class)}"><title>${esc(this.#name(det.class))} · ${Math.round(det.score * 100)} %</title></line>`).join('')}
               <line class="pf-cursor" data-k="pf-line" x1="0" x2="0" y1="0" y2="${h}" hidden/>
               <rect data-k="pf-hit" x="0" y="-12" width="${w}" height="${h + 12}" fill="transparent"/>
             </g>

@@ -4155,6 +4155,7 @@ if (isLite()) {
       return;
     }
     libView = new LibraryView({
+      className: detectionClassName,
       projectRoot: root,
       embedded: true,
       split: true,
@@ -4265,6 +4266,7 @@ if (isLite()) {
     libView?.dispose();
     libView?.el.remove();
     libView = new LibraryView({
+      className: detectionClassName,
       projectRoot: root,
       onClose: closeLibrary,
       openRecording: (path) => openCatalogRecording(path, closeLibrary),
@@ -7246,6 +7248,12 @@ function dockHost() {
     setBadge: (id, text) => { if (spaces) spaces.setBadge(panelId(id), text); else pendingBadges.set(panelId(id), text); },
   };
 }
+/** Detection classes may be eBird codes or "Scientific_Common": the label-language name ('' if unknown). */
+function detectionClassName(cls) {
+  if (!taxonomy.data) return '';
+  const rec = taxonomy.byEbird(cls) || taxonomy.resolve(String(cls).split('_')[0]);
+  return rec ? taxonomy.resolveCommonName(rec, taxonomyLangSafe()) : '';
+}
 /** The bar showing the current view above the spaces. */
 async function makeViewBar(view) {
   const { ViewBar } = await import('../../ui/panels/library/view-bar.ts');
@@ -7253,12 +7261,7 @@ async function makeViewBar(view) {
     onAddFilter: () => void spaces?.reveal('lib-fields'),
     onSaveDataset: () => void spaces?.reveal('lib-recordings').then(() => librarySaveAsDataset()),
     onRun: () => void runBirdnetOnView?.(),
-    // Detection classes may be eBird codes or "Scientific_Common": show the label-language name.
-    className: (cls) => {
-      if (!taxonomy.data) return '';
-      const rec = taxonomy.byEbird(cls) || taxonomy.resolve(String(cls).split('_')[0]);
-      return rec ? taxonomy.resolveCommonName(rec, taxonomyLangSafe()) : '';
-    },
+    className: detectionClassName,
   }).el;
 }
 /** Keys (arrows, Enter) go to the library once Browse is shown. */

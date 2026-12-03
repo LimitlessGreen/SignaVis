@@ -73,6 +73,8 @@ export interface LibraryViewOptions {
     projectRoot: string;
     /** Open a recording (absolute path) in the editor. */
     openRecording: (path: string, row: CatalogRow) => Promise<void> | void;
+    /** Readable name of a detection class (eBird code or scientific name → common name), '' if unknown. */
+    className?: (cls: string) => string;
     /** Overlay only: the user closed the library. */
     onClose?: () => void;
     /** Placed in a panel (Lite spaces) instead of covering the window: no close button, Esc does not close. */
@@ -1300,7 +1302,7 @@ export class LibraryView {
     #showMap() {
         const dlg = new MapDialog({
             projectRoot: this.#o.projectRoot, filter: { ...this.#v.filter, bbox: null }, area: this.#v.filter.bbox ?? null, devices: this.#v.facets?.devices ?? [],
-            ...this.#mapActions(() => this.#hideImport()),
+            className: this.#o.className, ...this.#mapActions(() => this.#hideImport()),
         });
         this.#showHost('Map', dlg.el);   // disposes a map shown before
         this.#mapDialog = dlg;
@@ -1357,7 +1359,7 @@ export class LibraryView {
             if (!this.#mapPart) {
                 this.#mapPart = new MapDialog({
                     projectRoot: this.#o.projectRoot, filter: { ...f, bbox: null }, area: f.bbox ?? null,
-                    devices: this.#v.facets?.devices ?? [], panel: true, ...this.#mapActions(() => {}),
+                    devices: this.#v.facets?.devices ?? [], panel: true, className: this.#o.className, ...this.#mapActions(() => {}),
                 });
                 this.parts.map.replaceChildren(this.#mapPart.el);
             } else if (this.#partStale.map) this.#mapPart.setFilter({ ...f, bbox: null }, f.bbox ?? null, this.#v.facets?.devices ?? []);
