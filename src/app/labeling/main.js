@@ -62,6 +62,8 @@ import { SpectrogramSettingsPanel } from '../../ui/panels/spectrogram-panel.ts';
 import { spectrogramCache } from '../../infrastructure/SpectrogramCache.js';
 import { PropertiesPanel } from '../../ui/panels/properties-panel.ts';
 import { SnrComputer } from '../../ui/components/snr-computer/snr-computer.ts';
+import { CallMeasureComputer } from '../callMeasureComputer.ts';
+import { freshMeasure, measureKey } from '../../domain/callMeasurements.ts';
 import { CustomTagStore } from '../../app/custom-tag-store.ts';
 import { TAG_PRESETS, setTagPresetOptions } from '../../ui/panels/label-table.ts';
 import { createTemplateTags } from '../../ui/components/label-template/template-tags.ts';
@@ -1012,10 +1014,49 @@ snrComputer.setOnResult((id, status, value) => {
   try { labelTable?.updateLabel(lbl); } catch (e) { /* table not ready */ }
   saveCurrentAnnotationsIfNeeded();
 });
-/** Compute the SNR of every own label that has none yet (worker, debounced per label). */
+// Raven-style measurements of the box (domain/callMeasurements.ts), kept on label.measure.
+const measureComputer = new CallMeasureComputer();
+measureComputer.setOnResult((id, m, curves) => {
+  const lbl = state.labels.find((l) => l.id === id);
+  if (!lbl || lbl.readonly) return;
+  // measured for a box the label no longer has (moved, undone meanwhile): the sweep measures again
+  if (m && m.box !== measureKey(lbl)) { scheduleMeasureSweep(); return; }
+  propsPanel.setMeasureCurves(id, m?.box ?? '', curves);
+  if (JSON.stringify(lbl.measure ?? null) === JSON.stringify(m)) return;
+  if (m) lbl.measure = m; else delete lbl.measure;
+  try { labelTable?.updateLabel(lbl); } catch (e) { /* table not ready */ }
+  if (propsPanel.displayedLabel?.id === id) propsPanel.refreshLabel(lbl);
+  saveCurrentAnnotationsIfNeeded();   // not an edit: updatedAt stays
+});
+/** Measure own labels whose values are missing or belong to an older box (debounced). */
+let measureSweepTimer = null;
+function scheduleMeasureSweep() {
+  clearTimeout(measureSweepTimer);
+  measureSweepTimer = setTimeout(() => {
+    const ab = player._state?.audioBuffer;
+    if (!ab) return;
+    for (const l of state.labels) {
+      if (!l.readonly && !freshMeasure(l) && !measureComputer.isPending(l.id)) measureComputer.request(l, ab);
+    }
+  }, 400);
+}
+/** SNR + measurements of a label's box (both debounced per label). */
+function requestBoxStats(lbl, ab) {
+  if (!lbl || !ab) return;
+  snrComputer.request(lbl, ab, ab.sampleRate);
+  if (!lbl.readonly) measureComputer.request(lbl, ab);
+}
+function invalidateBoxStats(id) {
+  snrComputer.invalidate(id);
+  measureComputer.invalidate(id);
+}
+/** Compute SNR and measurements of every own label that has none yet (worker, debounced per label). */
 function requestMissingSnr() {
   const ab = player._state?.audioBuffer;
   if (!ab) return;
+  for (const l of state.labels) {
+    if (!l.readonly && !freshMeasure(l) && !measureComputer.isPending(l.id)) measureComputer.request(l, ab);
+  }
   for (const l of state.labels) {
     if (l.readonly || Number.isFinite(l.snr)) continue;
     const st = snrComputer.getStatus(l.id);
@@ -1318,6 +1359,8 @@ const ALL_LABEL_VIEWS = ['player', 'list', 'badge', 'explore', 'props'];
 const EDIT_VIEWS = ['player', 'list', 'badge', 'props'];
 labelStore.subscribe((change) => {
   if (change.kind !== 'load' && change.kind !== 'clear') saveCurrentAnnotationsIfNeeded();
+  // Labels added or changed by any path (adopt, undo/redo, import, …): measure what is missing or stale.
+  if (change.kind !== 'remove' && change.kind !== 'clear' && change.kind !== 'touch') scheduleMeasureSweep();
   labelViews.invalidate(...(change.views ?? ALL_LABEL_VIEWS));
   scheduleProjectAutosave();
 });
@@ -2769,7 +2812,7 @@ function selectLabel(labelId, opts = {}) {
   // Trigger non-blocking SNR computation for the selected label
   const _audioBuffer = player._state?.audioBuffer;
   if (lbl && _audioBuffer) {
-    snrComputer.request(lbl, _audioBuffer, _audioBuffer.sampleRate);
+    requestBoxStats(lbl, _audioBuffer);
   }
 }
 
@@ -3031,7 +3074,7 @@ const mobileApp = new MobileApp({
   discardLabel: (id) => {
     const lbl = state.labels.find((l) => l.id === id);
     if (!lbl) return null;
-    snrComputer.invalidate(id);
+    invalidateBoxStats(id);
     touchOwnSet(lbl.setId);
     labelStore.remove(id);
     return { ...lbl };
@@ -3194,7 +3237,7 @@ const labelTable = labelTableHost ? new LabelGrid({
   onDelete: async (ids) => {
     if (ids.length > 1 && !await appConfirm(`Delete ${ids.length} labels?`, { title: 'Delete labels', okLabel: 'Delete', danger: true })) return;
     const del = new Set(ids);
-    for (const id of ids) { snrComputer.invalidate(id); touchOwnSet(state.labels.find((l) => l.id === id)?.setId); }
+    for (const id of ids) { invalidateBoxStats(id); touchOwnSet(state.labels.find((l) => l.id === id)?.setId); }
     labelStore.remove(del);
     selectionMeta.textContent = `Deleted ${ids.length} label${ids.length > 1 ? 's' : ''}`;
   },
@@ -3228,7 +3271,7 @@ if (labelTable) {
   // Every place that redraws the label list redraws the table as well.
   const renderList = labelList.render.bind(labelList);
   labelList.render = (labels) => { renderList(labels); labelTable.render(labels); };
-  player.on('timeupdate', (e) => labelTable.setPlayhead(Number(e.detail?.currentTime) || 0));
+  player.on('timeupdate', (e) => { const t = Number(e.detail?.currentTime) || 0; labelTable.setPlayhead(t); propsPanel.setPlayhead(t); });
   player.on('labelfocus', (e) => {
     const d = e.detail || {};
     if (d.source === 'table') return;
@@ -5043,7 +5086,7 @@ propsPanel.onChange = (id, updates) => {
     updates.freqMin !== undefined || updates.freqMax !== undefined;
   if (snrAffected) {
     const _ab = player._state?.audioBuffer;
-    if (_ab) snrComputer.request(state.labels[idx], _ab, _ab.sampleRate);
+    if (_ab) requestBoxStats(state.labels[idx], _ab);
   }
 };
 
@@ -5080,7 +5123,7 @@ player.on('spectrogramlabelupdate', (e) => {
   const lbl = e.detail?.label;
   if (lbl) {
     const _ab = player._state?.audioBuffer;
-    if (_ab) snrComputer.request(lbl, _ab, _ab.sampleRate);
+    if (_ab) requestBoxStats(lbl, _ab);
   }
 });
 // Waveform track (player.annotations): moving, resizing, renaming and deleting a label there
@@ -5097,13 +5140,13 @@ player.on('annotationupdate', (e) => {
   if (changes.start !== prev.start || changes.end !== prev.end) {
     const _ab = player._state?.audioBuffer;
     const fresh = state.labels.find((l) => l.id === a.id);
-    if (_ab && fresh) snrComputer.request(fresh, _ab, _ab.sampleRate);
+    if (_ab && fresh) requestBoxStats(fresh, _ab);
   }
 });
 player.on('annotationremove', (e) => {
   const id = e.detail?.annotation?.id;
   if (!id || !state.labels.some((l) => l.id === id)) return;
-  snrComputer.invalidate(id);
+  invalidateBoxStats(id);
   touchOwnSet(state.labels.find((l) => l.id === id)?.setId);
   labelStore.remove(id, { views: EDIT_VIEWS });   // the context-menu path removes it from the track only, not from the spectrogram
 });
@@ -5124,7 +5167,7 @@ player.on('spectrogramlabelremove', (e) => {
   if (!id) return;
   // ✗ on a similar-call suggestion = reject it (not proposed again)
   if (e.detail?.label?.origin === SIMILAR_ORIGIN) { rejectSimilar([id]); return; }
-  snrComputer.invalidate(id);
+  invalidateBoxStats(id);
   const removed = state.labels.find((l) => l.id === id);
   touchOwnSet(removed?.setId);
   // the player removed it already; a deleted copy brings its detection back, so redraw the player then
@@ -5140,7 +5183,7 @@ player.on('labelrestore', (e) => {
   const next = applyPlayerRestore(state.labels, before, after, OWN_SOURCE_ID,
     (l) => ({ ...l, origin: l.origin || 'manual', setId: l.setId ?? (state.activeSetId || OWN_SOURCE_ID) }));
   const nextIds = new Set(next.map((l) => l.id));
-  for (const l of before) if (!nextIds.has(l.id)) snrComputer.invalidate(l.id);
+  for (const l of before) if (!nextIds.has(l.id)) invalidateBoxStats(l.id);
   // One change (one save); the player shows the restored state already
   labelStore.replaceAll(next, { views: ['list', 'badge'] });
 });
