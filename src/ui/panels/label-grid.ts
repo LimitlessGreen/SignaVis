@@ -109,6 +109,22 @@ function sourceOf(l: Lbl): SourceKey {
   return 'imp';
 }
 
+/**
+ * Row order for a sort column: empty keys (NaN) last in both directions, numbers
+ * numerically, text by locale; ties (also ±Infinity pairs) by start time.
+ */
+export function compareRows(a: { k: unknown; s: number }, b: { k: unknown; s: number }, dir: number): number {
+  const ak = a.k, bk = b.k;
+  const an = typeof ak === 'number' && Number.isNaN(ak), bn = typeof bk === 'number' && Number.isNaN(bk);
+  if (an !== bn) return an ? 1 : -1;
+  let c = 0;
+  if (!an) {
+    if (typeof ak === 'number' && typeof bk === 'number') c = ak === bk ? 0 : ak - bk;
+    else c = String(ak).localeCompare(String(bk));
+  }
+  return c ? c * dir : a.s - b.s;
+}
+
 const num = (v: any) => (v == null || v === '' || !Number.isFinite(Number(v)) ? NaN : Number(v));
 const fmtTime = (v: any) => (Number.isFinite(num(v)) ? num(v).toFixed(3) : '');
 const fmtKHz = (v: any) => (Number.isFinite(num(v)) ? (num(v) / 1000).toFixed(2) : '');
@@ -131,7 +147,7 @@ function propCols(f: PropField): Column[] {
     key: `${f.key}:${m.key}`, title: m.short, width: 70, align: 'right' as const, edit: null,
     tip: `${m.label} — ${m.hint}`, hiddenByDefault: true, group: { title: f.label, standard: !!m.standard },
     text: (l: Lbl) => formatMeasure(m, freshMeasure(l)?.[m.key]),
-    sort: (l: Lbl) => freshMeasure(l)?.[m.key] ?? -Infinity,
+    sort: (l: Lbl) => freshMeasure(l)?.[m.key] ?? NaN,
     csv: () => [{ title: m.raven, value: (l: Lbl) => formatMeasure(m, freshMeasure(l)?.[m.key]) }],
   }));
 }
@@ -847,14 +863,7 @@ export class LabelGrid {
       return true;
     });
     const keyed = rows.map((l) => ({ l, k: col.sort(l, this), s: num(l.start) }));
-    keyed.sort((a, b) => {
-      const ak = a.k, bk = b.k;
-      const an = typeof ak === 'number' && Number.isNaN(ak), bn = typeof bk === 'number' && Number.isNaN(bk);
-      if (an !== bn) return an ? 1 : -1;               // empty values last, in both directions
-      let c = 0;
-      if (!an) c = typeof ak === 'number' && typeof bk === 'number' ? ak - bk : String(ak).localeCompare(String(bk));
-      return c !== 0 ? c * dir : a.s - b.s;
-    });
+    keyed.sort((a, b) => compareRows(a, b, dir));
     this.rows = keyed.map((x) => x.l);
     this.syncHead();
     this.syncTools();
