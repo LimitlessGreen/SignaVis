@@ -443,3 +443,26 @@ test('number field in-place update preserves numeric formatting', async () => {
     assert.equal(Number(startInput.value), 5.678, 'number field updated in-place');
   });
 });
+
+test('read-only values refresh: new measurement (pinned) and moved box (hovered)', async () => {
+  await withFakeDOM(async () => {
+    const { PropertiesPanel } = await import('../src/ui/panels/properties-panel.ts');
+    const { measureKey } = await import('../src/domain/callMeasurements.ts');
+    const panel = new PropertiesPanel();
+    const lbl = makeLabel();
+    panel.pinLabel(lbl);
+    const sig0 = panel._renderSig;
+    const measured = { ...lbl, measure: { v: 1, fftSize: 512, hop: 256, box: measureKey(lbl), peakFreq: 4000 } };
+    panel.refreshLabel(measured);
+    assert.notEqual(panel._renderSig, sig0, 'new measurement must reach the read-only rows');
+    // value-only edits of an input still patch in place
+    const sig1 = panel._renderSig;
+    panel.refreshLabel({ ...measured, author: 'Alice' });
+    assert.equal(panel._renderSig, sig1);
+
+    panel.hoverLabel(makeLabel({ id: 'L2' }));
+    const sigH = panel._renderSig;
+    panel.refreshLabel(makeLabel({ id: 'L2', start: 3, end: 4 }));
+    assert.notEqual(panel._renderSig, sigH, 'hovered label shows text only: moved box must re-render');
+  });
+});

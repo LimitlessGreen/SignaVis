@@ -479,7 +479,14 @@ export class PropertiesPanel {
     const customTagKeys = editable && lbl
       ? Object.keys(lbl.tags || {}).filter(k => !PRESET_MAP.has(k)).sort().join('\0')
       : '';
-    const sig = `${lbl?.id ?? ''}\0${isHover}\0${isLocked}\0${lbl?.setId ?? ''}\0${customTagKeys}`;
+    // Read-only text (all rows when not editable; measurements, SNR-free analysis always)
+    // is not patched in place, so its values belong to the structure.
+    const readonlyVals = lbl
+      ? LABEL_FIELDS.filter((f) => !editable || !f.edit).map((f) => { const v = f.get ? f.get(lbl) : lbl[f.key]; return v == null ? '' : String(typeof v === 'object' ? JSON.stringify(v) : v); }).join('\0')
+      : '';
+    const c = lbl ? this._curves.get(lbl.id) : undefined;
+    const analysisKey = lbl ? `${JSON.stringify(freshMeasure(lbl) ?? null)}\0${c && c.box === measureKey(lbl) ? c.box : ''}` : '';
+    const sig = `${lbl?.id ?? ''}\0${isHover}\0${isLocked}\0${lbl?.setId ?? ''}\0${customTagKeys}\0${readonlyVals}\0${analysisKey}`;
 
     if (sig === this._renderSig && lbl !== null) {
       // Same structure — just update values in place without touching the DOM.
