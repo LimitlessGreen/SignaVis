@@ -1328,6 +1328,7 @@ export class LibraryView {
             onArea: (bbox: [number, number, number, number]) => set({ ...this.#v.filter, bbox }),
             onSite: (id: number) => set({ ...this.#v.filter, siteIds: [id], bbox: null }),
             onWithoutPosition: () => set({ ...this.#v.filter, hasPosition: false, bbox: null }),
+            onSpecies: (cls: string, runId: number, minScore: number) => set({ ...this.#v.filter, detection: { runId, class: cls, minScore } }),
             onChanged: () => void this.reload({ keepPicks: true }),
         };
     }

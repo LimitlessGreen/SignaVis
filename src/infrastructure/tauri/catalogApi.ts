@@ -3,7 +3,7 @@
 import type {
     CatalogCursor, CatalogFilter, CatalogPage, CatalogSort, Facets, HashProgress, HeatCell, ImportResult, Integrity, Preview, ProfileSpec, RootInfo, Suggestion, SiteInfo, ClockReport, ClockPeriod, ClockShift, DeviceInfo,
     SiteFields, DeviceFields, DeploymentInfo, DeriveReport, TagInfo, Selection, BulkEdit, BulkReport, RecordingDetail, CatalogStats,
-    MapData, TrackInfo, MatchReport, TrackImport, DatasetInfo, DatasetEdit, Membership, BnlScan, BnlImportReport, BnlDavInput, BnlDavProbe, BnlDavSync, OnlineSource, DropStatus, DropNewInvite, DropImported, SourceInfo, ReceiverSettings, ReceiverSettingsPatch,
+    MapData, MapDetections, TrackProfile, TrackInfo, MatchReport, TrackImport, DatasetInfo, DatasetEdit, Membership, BnlScan, BnlImportReport, BnlDavInput, BnlDavProbe, BnlDavSync, OnlineSource, DropStatus, DropNewInvite, DropImported, SourceInfo, ReceiverSettings, ReceiverSettingsPatch,
 } from '../../domain/catalog/catalog-types.ts';
 import type { ThumbResult, ThumbSpec } from '../../domain/catalog/thumb-grid.ts';
 
@@ -99,6 +99,9 @@ export const catalogApi = {
         call<MatchReport>('catalog_match_track', { projectRoot, trackId, selection, maxGapS }),
     tracks: (projectRoot: string) => call<TrackInfo[]>('catalog_tracks', { projectRoot }),
     trackLine: (projectRoot: string, trackId: number) => call<[number, number][]>('catalog_track_line', { projectRoot, trackId }),
+    trackProfile: (projectRoot: string, trackId: number) => call<TrackProfile>('catalog_track_profile', { projectRoot, trackId }),
+    mapDetections: (projectRoot: string, filter: CatalogFilter, minScore: number, limit = 5000) =>
+        call<MapDetections>('catalog_map_detections', { projectRoot, filter, minScore, limit }),
     deleteTrack: (projectRoot: string, trackId: number) => call<void>('catalog_delete_track', { projectRoot, trackId }),
     map: (projectRoot: string, filter: CatalogFilter, cellDeg: number) => call<MapData>('catalog_map', { projectRoot, filter, cellDeg }),
     thumbs: (projectRoot: string, ids: number[], spec: ThumbSpec) => call<ThumbResult[]>('catalog_thumbs', { projectRoot, ids, spec }),

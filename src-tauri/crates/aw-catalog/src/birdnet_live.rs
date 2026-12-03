@@ -509,6 +509,8 @@ fn import_bundle(cat: &mut Catalog, source: &Path, managed_dir: &Path, root_id: 
     let prefix = json_name.trim_end_matches(".json").to_string();
     let json = read_entry(&mut zip, &json_name).ok_or("session JSON unreadable")?;
     let meta = read_entry(&mut zip, &format!("{prefix}.metadata.json"));
+    let track: Vec<crate::geo::TrackPoint> = read_entry(&mut zip, &format!("{prefix}.gpx"))
+        .and_then(|g| crate::geo::parse_gpx(&g).ok()).map(|(p, _, _)| p).unwrap_or_default();
     let s = parse_session(&json, meta.as_deref())?;
     if known_session(cat, &s.uuid)? {
         // Same session from another source (online folder and phone): one copy, both origins.
@@ -563,12 +565,18 @@ fn import_bundle(cat: &mut Catalog, source: &Path, managed_dir: &Path, root_id: 
             let mut ins_meta = tx.prepare_cached("INSERT OR REPLACE INTO meta(recording_id, key, value, origin) VALUES (?1, ?2, ?3, ?4)")?;
             for (k, v) in &session_meta { ins_meta.execute(params![rec_id, k, v, META_ORIGIN])?; }
             let mut ins_det = tx.prepare_cached(
-                "INSERT INTO detection(run_id, recording_id, t0, t1, f0, f1, class, score, review) VALUES (?1, ?2, ?3, ?4, NULL, NULL, ?5, ?6, ?7)")?;
+                "INSERT INTO detection(run_id, recording_id, t0, t1, f0, f1, class, score, review, lat, lon, alt)
+                 VALUES (?1, ?2, ?3, ?4, NULL, NULL, ?5, ?6, ?7, ?8, ?9, ?10)")?;
             tx.execute("DELETE FROM detection WHERE run_id = ?1 AND recording_id = ?2", params![run_id, rec_id])?;
             for &(i, t0, t1) in &r.dets {
                 let d = &s.detections[i];
                 let review = (d.review == "rejected").then_some("rejected");
-                ins_det.execute(params![run_id, rec_id, t0, t1, d.scientific, d.confidence, review])?;
+                // The phone's fix at the detection, else the survey track at its time (track points at most 10 min apart).
+                let (lat, lon, alt) = match (d.lat, d.lon) {
+                    (Some(la), Some(lo)) => (Some(la), Some(lo), d.alt),
+                    _ => crate::geo::position_at(&track, d.timestamp_ms, 600_000).map_or((None, None, None), |p| (Some(p.lat), Some(p.lon), p.alt)),
+                };
+                ins_det.execute(params![run_id, rec_id, t0, t1, d.scientific, d.confidence, review, lat, lon, alt])?;
                 let det_id = tx.last_insert_rowid();
                 rep.detections += 1;
                 match d.review.as_str() {
@@ -592,13 +600,9 @@ fn import_bundle(cat: &mut Catalog, source: &Path, managed_dir: &Path, root_id: 
     rep.sessions += 1;
 
     // Survey track (GPX) → catalog track of this device.
-    if let Some(gpx) = read_entry(&mut zip, &format!("{prefix}.gpx")) {
-        if let Ok((pts, _, _)) = crate::geo::parse_gpx(&gpx) {
-            if !pts.is_empty() {
-                crate::geo::save_track(cat, &prefix, Some(&b.rel_path), device_id, &pts)?;
-                rep.tracks += 1;
-            }
-        }
+    if !track.is_empty() {
+        crate::geo::save_track(cat, &prefix, Some(&b.rel_path), device_id, &track)?;
+        rep.tracks += 1;
     }
     Ok(Some((device_id, run_id)))
 }
@@ -791,6 +795,18 @@ mod tests {
         assert_eq!((cls.as_str(), author.as_str(), src_kind.as_str()), ("Turdus merula", "Team A", "accepted"));
         let model: String = cat.conn.query_row("SELECT model FROM run", [], |r| r.get(0)).unwrap();
         assert_eq!(model, "BirdNET+ V3.0");
+
+        // Each detection keeps where it was heard: the phone's fix, else the survey track at its time.
+        let pos: Vec<(String, f64, f64)> = cat.conn.prepare("SELECT class, lat, lon FROM detection WHERE lat IS NOT NULL ORDER BY t0").unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().map(|r| r.unwrap()).collect();
+        assert_eq!(pos.len(), 3);
+        assert_eq!((pos[0].1, pos[0].2), (50.81, 12.91));
+        assert!((pos[2].1 - 50.803).abs() < 1e-9 && (pos[2].2 - 12.903).abs() < 1e-9, "{pos:?}");
+        // Map: rejected left out, best first, the confirmed one counts as accepted.
+        let m = crate::geo::map_detections(&cat, &crate::query::Filter::default(), 0.0, 100).unwrap();
+        assert_eq!((m.total, m.classes.clone()), (2, vec![("Turdus merula".to_string(), 2)]));
+        assert_eq!((m.detections[0].score, m.detections[0].review.as_str(), m.detections[0].own_position), (0.91, "accepted", true));
+        assert_eq!(m.detections[1].t_ms, Some(1_777_611_780_000));
 
         // second import: nothing new
         let rep2 = import_source(&mut cat, &src, &managed, "BirdNET Live: drop", "m", crate::sources::Kind::Folder).unwrap();

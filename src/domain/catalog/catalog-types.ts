@@ -429,6 +429,16 @@ export interface MapSite { id: number; name: string; lat: number; lon: number; r
 export interface MapCell { lat: number; lon: number; recordings: number; firstMs: number | null; lastMs: number | null }
 export interface MapData { sites: MapSite[]; cells: MapCell[]; cellDeg: number; withoutPosition: number; withOwnPosition: number }
 export interface TrackInfo { id: number; name: string; device: string | null; startMs: number; endMs: number; nPoints: number; recordings: number }
+export interface MapDetection {
+    id: number; recordingId: number; runId: number; class: string; score: number; lat: number; lon: number; alt: number | null;
+    tMs: number | null; t0: number; review: 'open' | 'accepted' | 'rejected' | 'unsure' | string; ownPosition: boolean;
+}
+export interface MapDetections { detections: MapDetection[]; total: number; classes: [string, number][] }
+export interface ProfilePoint { tMs: number; lat: number; lon: number; alt: number | null; distM: number }
+export interface TrackProfile {
+    points: ProfilePoint[]; lengthM: number; durationMs: number;
+    ascentM: number | null; descentM: number | null; minAlt: number | null; maxAlt: number | null;
+}
 export interface MatchReport { candidates: number; positioned: number; kept: number; tooFar: number }
 export interface TrackImport { trackId: number; points: number; untimed: number; invalid?: number; match: MatchReport }
 

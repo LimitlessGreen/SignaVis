@@ -496,6 +496,19 @@ pub async fn catalog_track_line(state: tauri::State<'_, CatalogState>, project_r
 }
 
 #[tauri::command]
+pub async fn catalog_track_profile(state: tauri::State<'_, CatalogState>, project_root: String, track_id: i64) -> Result<aw_catalog::geo::TrackProfile, String> {
+    let cat = state.get(&project_root)?;
+    blocking(move || aw_catalog::geo::track_profile(&*cat.lock().map_err(err)?, track_id, 2000).map_err(err)).await
+}
+
+#[tauri::command]
+pub async fn catalog_map_detections(state: tauri::State<'_, CatalogState>, project_root: String, filter: Filter, min_score: f64, limit: i64)
+    -> Result<aw_catalog::geo::MapDetections, String> {
+    let cat = state.get(&project_root)?;
+    blocking(move || aw_catalog::geo::map_detections(&*cat.lock().map_err(err)?, &filter, min_score, limit).map_err(err)).await
+}
+
+#[tauri::command]
 pub async fn catalog_delete_track(state: tauri::State<'_, CatalogState>, project_root: String, track_id: i64) -> Result<(), String> {
     let cat = state.get(&project_root)?;
     blocking(move || aw_catalog::geo::delete_track(&mut *cat.lock().map_err(err)?, track_id).map_err(err)).await

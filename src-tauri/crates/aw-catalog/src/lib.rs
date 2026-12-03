@@ -56,6 +56,10 @@ const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
     ("recording", "review_ms", "INTEGER"),
     ("label", "layer", "TEXT"),
     ("detection", "review", "TEXT"),
+    // Where the bird was heard (phone GPS at the detection, or the survey track at its time); NULL: the recording's position.
+    ("detection", "lat", "REAL"),
+    ("detection", "lon", "REAL"),
+    ("detection", "alt", "REAL"),
     ("import_batch", "source_id", "INTEGER REFERENCES source(id)"),
 ];
 
