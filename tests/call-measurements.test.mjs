@@ -183,3 +183,49 @@ test('envelope x → time: plot edges map to first/last frame, clamped outside',
     assert.equal(timeAtX(c, 0, rect), 1);
     assert.equal(timeAtX(c, 999, rect), 3);
 });
+
+test('power: a full-scale sine reads 0 dB in peak, average and envelope (Hann ENBW corrected)', () => {
+    const f = 32 * BIN;                                   // bin-centred
+    const { m, curves } = analyzeCall(tone(1, f, 1), SR, { start: 0, end: 1 });
+    assert.ok(Math.abs(m.peakPowerDb) < 0.1, `peak ${m.peakPowerDb}`);
+    assert.ok(Math.abs(m.avgPowerDb) < 0.1, `avg ${m.avgPowerDb}`);
+    const mid = curves.envelopeDb[Math.floor(curves.envelopeDb.length / 2)];
+    assert.ok(Math.abs(mid) < 0.1, `envelope ${mid}`);
+});
+
+test('long boxes: no per-frame matrix beyond MAX_SLICE_CELLS, values still computed', () => {
+    const x = tone(30, 4000, 0.5, 0, 30);
+    const r = analyzeCall(x, SR, { start: 0, end: 30 }, { fftSize: 512, hop: 4 });   // 360k frames × 256 bins
+    assert.equal(r.curves.frameDb, undefined);
+    assert.ok(Math.abs(r.m.peakFreq - 4000) <= BIN);
+    assert.ok(Number.isFinite(r.curves.contour[100]));
+});
+
+test('computer: worker that fails to start or crashes still settles every request', async () => {
+    const x = tone(0.2, 4000, 0.5, 1.0, 2);
+    const ab = { sampleRate: SR, numberOfChannels: 1, length: x.length, duration: 2, getChannelData: () => x };
+    const lbl = { id: 'a', start: 0.9, end: 1.3 };
+    // constructor throws
+    const c1 = new CallMeasureComputer();
+    c1.workerCtorOverride = function () { throw new Error('no worker'); };
+    const got1 = [];
+    c1.setOnResult((id, m) => got1.push(m));
+    c1.request(lbl, ab, 0);
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(got1.length, 1);
+    assert.ok(Math.abs(got1[0].peakFreq - 4000) <= BIN);
+    assert.equal(c1.isPending('a'), false);
+    // worker starts, then errors before answering
+    let w;
+    const c2 = new CallMeasureComputer();
+    c2.workerCtorOverride = function () { w = { postMessage() {}, terminate() {} }; return w; };
+    const got2 = [];
+    c2.setOnResult((id, m) => got2.push(m));
+    c2.request(lbl, ab, 0);
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(got2.length, 0);
+    w.onerror({ message: 'boom' });
+    assert.equal(got2.length, 1);
+    assert.ok(Math.abs(got2[0].peakFreq - 4000) <= BIN);
+    assert.equal(c2.isPending('a'), false);
+});

@@ -1,8 +1,7 @@
 // callMeasure.worker.ts — Raven-style measurements off the main thread (app/callMeasureComputer.ts).
 //   { id, samples, sampleRate, offset, sel, params } → { id, r: { m, curves } | null } or { id, error }
 // `samples` is a slice of the channel starting at `offset` seconds; times come back in file time.
-import { analyzeCall } from '../domain/callMeasurements.ts';
-import { shiftCurves, shiftMeasure } from '../app/callMeasureComputer.ts';
+import { analyzeCall, shiftCurves, shiftMeasure } from '../domain/callMeasurements.ts';
 
 self.onmessage = (e: MessageEvent) => {
     const { id, samples, sampleRate, offset, sel, params } = e.data;

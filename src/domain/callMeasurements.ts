@@ -153,11 +153,21 @@ export function analyzeCall(
     const frames = starts.length;
 
     const w = hann(fftSize);
-    let wSum = 0;
-    for (let i = 0; i < fftSize; i++) wSum += w[i];
-    const norm = (2 / wSum) ** 2;                                     // sine amplitude A → A²
+    let wSum = 0, w2Sum = 0;
+    for (let i = 0; i < fftSize; i++) { wSum += w[i]; w2Sum += w[i] * w[i]; }
+    const norm = (2 / wSum) ** 2;                                     // per bin: sine amplitude A → A² (peak-calibrated)
+    // A sine leaks into ~ENBW bins (Hann: 1.5), so band sums are divided by it: full-scale sine = 0 dB.
+    const enbw = (fftSize * w2Sum) / (wSum * wSum);
+    const db = (p: number) => (p > 0 ? 10 * Math.log10(p) : -Infinity);
 
-    const P = new Float64Array(frames * bins);
+    // One frame at a time: only spectrum, envelope and per-frame peaks are kept,
+    // plus the per-frame spectra (dB) for slices when the box is small enough.
+    const keepFrames = frames * bins <= MAX_SLICE_CELLS;
+    const frameDb = keepFrames ? new Float32Array(frames * bins) : undefined;
+    const S = new Float64Array(bins), E = new Float64Array(frames);
+    const bestBin = new Int32Array(frames);
+    const row = new Float64Array(bins);
+    let total = 0, peak = -1, peakIdx = 0, avgEntropy = 0;
     const re = new Float32Array(fftSize), im = new Float32Array(fftSize);
     for (let t = 0; t < frames; t++) {
         const a = starts[t];
@@ -167,22 +177,22 @@ export function analyzeCall(
             im[i] = 0;
         }
         iterativeFFT(re, im);
+        let best = 0;
         for (let b = 0; b < bins; b++) {
             const k = k0 + b;
-            P[t * bins + b] = (re[k] * re[k] + im[k] * im[k]) * norm;
-        }
-    }
-
-    const S = new Float64Array(bins), E = new Float64Array(frames);
-    let total = 0, peak = -1, peakIdx = 0;
-    for (let t = 0; t < frames; t++) {
-        for (let b = 0; b < bins; b++) {
-            const p = P[t * bins + b];
-            S[b] += p; E[t] += p; total += p;
+            const p = (re[k] * re[k] + im[k] * im[k]) * norm;
+            row[b] = p;
+            S[b] += p; E[t] += p;
+            if (p > row[best]) best = b;
             if (p > peak) { peak = p; peakIdx = t * bins + b; }
+            if (frameDb) frameDb[t * bins + b] = db(p);
         }
+        total += E[t];
+        bestBin[t] = best;
+        avgEntropy += entropyBits(row, 0, bins);
     }
     if (!(total > 1e-20)) return null;
+    avgEntropy /= frames;
 
     const freqOf = (b: number) => (k0 + b) * hzPerBin;
     const timeOf = (t: number) => (starts[t] + fftSize / 2) / sampleRate;
@@ -192,10 +202,6 @@ export function analyzeCall(
     const fq = (q: number) => freqOf(quantileIndex(cumS, total, q));
     const tq = (q: number) => timeOf(quantileIndex(cumE, total, q));
 
-    let avgEntropy = 0;
-    for (let t = 0; t < frames; t++) avgEntropy += entropyBits(P, t * bins, (t + 1) * bins);
-    avgEntropy /= frames;
-
     // Peak-frequency contour → least-squares slope over loud frames.
     let maxE = 0;
     for (let t = 0; t < frames; t++) if (E[t] > maxE) maxE = E[t];
@@ -203,31 +209,28 @@ export function analyzeCall(
     const contour = new Float32Array(frames).fill(NaN);
     for (let t = 0; t < frames; t++) {
         if (E[t] < maxE * 0.01) continue;                             // 20 dB below loudest
-        let best = 0;
-        for (let b = 1; b < bins; b++) if (P[t * bins + b] > P[t * bins + best]) best = b;
-        const x = timeOf(t), y = freqOf(best);
+        const x = timeOf(t), y = freqOf(bestBin[t]);
         contour[t] = y;
         n++; sx += x; sy += y; sxx += x * x; sxy += x * y;
     }
     const den = n * sxx - sx * sx;
     const slope = n >= 2 && den > 0 ? (n * sxy - sx * sy) / den : 0;
 
-    const db = (p: number) => (p > 0 ? 10 * Math.log10(p) : -Infinity);
     const freq5 = fq(0.05), freq25 = fq(0.25), freq75 = fq(0.75), freq95 = fq(0.95);
     const time5 = tq(0.05), time95 = tq(0.95);
     const curves: MeasureCurves = {
         freqs: Float32Array.from({ length: bins }, (_, b) => freqOf(b)),
         spectrumDb: Float32Array.from(S, (p) => db(p / frames)),
         times: Float32Array.from({ length: frames }, (_, t) => timeOf(t)),
-        envelopeDb: Float32Array.from(E, db),
+        envelopeDb: Float32Array.from(E, (e) => db(e / enbw)),
         contour,
-        ...(P.length <= MAX_SLICE_CELLS ? { frameDb: Float32Array.from(P, db) } : {}),
+        ...(frameDb ? { frameDb } : {}),
     };
     const m: CallMeasurements = {
         peakFreq: freqOf(peakIdx % bins),
         peakTime: timeOf(Math.floor(peakIdx / bins)),
         peakPowerDb: db(peak),
-        avgPowerDb: db(total / frames),
+        avgPowerDb: db(total / frames / enbw),
         centerFreq: fq(0.5),
         freq5, freq25, freq75, freq95,
         bw90: freq95 - freq5,
@@ -328,4 +331,20 @@ export function measureKey(l: { start?: unknown; end?: unknown; freqMin?: unknow
 export function freshMeasure(l: any): StoredMeasure | undefined {
     const m = normalizeStoredMeasure(l?.measure);
     return m && m.box === measureKey(l) ? m : undefined;
+}
+
+// ── Slice time → file time (worker and computer) ─────────────────────
+
+const TIME_KEYS = ['peakTime', 'centerTime', 'time5', 'time95'] as const;
+
+/** Slice time → file time. */
+export function shiftMeasure(m: CallMeasurements, offset: number): CallMeasurements {
+    const out = { ...m };
+    for (const k of TIME_KEYS) out[k] += offset;
+    return out;
+}
+
+/** Slice time → file time for the curves. */
+export function shiftCurves(c: MeasureCurves, offset: number): MeasureCurves {
+    return { ...c, times: c.times.map((t) => t + offset) };
 }

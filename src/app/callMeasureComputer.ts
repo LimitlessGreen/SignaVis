@@ -7,22 +7,10 @@
 // The result goes to onResult(id, StoredMeasure | null).
 // ═══════════════════════════════════════════════════════════════════════
 
-import { DEFAULT_MEASURE_PARAMS, analyzeCall, measureKey, toStoredMeasure, type CallMeasurements, type MeasureCurves, type MeasureParams, type StoredMeasure } from '../domain/callMeasurements.ts';
+import { DEFAULT_MEASURE_PARAMS, analyzeCall, measureKey, shiftCurves, shiftMeasure, toStoredMeasure, type CallMeasurements, type MeasureCurves, type MeasureParams, type StoredMeasure } from '../domain/callMeasurements.ts';
 import { selectedSamples, validLabelChannel } from '../shared/channels.ts';
 
-const TIME_KEYS = ['peakTime', 'centerTime', 'time5', 'time95'] as const;
-
-/** Slice time → file time. */
-export function shiftMeasure(m: CallMeasurements, offset: number): CallMeasurements {
-    const out = { ...m };
-    for (const k of TIME_KEYS) out[k] += offset;
-    return out;
-}
-
-/** Slice time → file time for the curves. */
-export function shiftCurves(c: MeasureCurves, offset: number): MeasureCurves {
-    return { ...c, times: c.times.map((t) => t + offset) };
-}
+export { shiftCurves, shiftMeasure } from '../domain/callMeasurements.ts';
 
 let _ctor: any;
 async function workerCtor() {
@@ -93,27 +81,70 @@ export class CallMeasureComputer {
             this.onResult?.(id, r ? toStoredMeasure(r.m, this.params, box) : null, r?.curves ?? null);
         };
 
-        const Ctor = await workerCtor();
-        if (!Ctor) {
-            const r = analyzeCall(samples, sr, { ...sel, start: start - offset, end: end - offset }, this.params);
-            done(r && { m: shiftMeasure(r.m, offset), curves: shiftCurves(r.curves, offset) });
-            return;
+        // In place: no worker (Node), worker failed to start or crashed. Errors settle as "nothing measured".
+        const inPlace = () => {
+            try {
+                const r = analyzeCall(samples, sr, { ...sel, start: start - offset, end: end - offset }, this.params);
+                done(r && { m: shiftMeasure(r.m, offset), curves: shiftCurves(r.curves, offset) });
+            } catch (err) {
+                console.warn('[CallMeasureComputer]', err);
+                done(null);
+            }
+        };
+        const Ctor = this.workerBroken ? null : (this.workerCtorOverride !== undefined ? this.workerCtorOverride : await workerCtor());
+        const worker = Ctor ? this.ensureWorker(Ctor) : null;
+        if (!worker) { inPlace(); return; }
+        // the worker gets a copy: `samples` stays usable for the fallback
+        const rid = `${id}#${++this.seq}`;
+        this.callbacks.set(rid, { done, fallback: inPlace });
+        try {
+            worker.postMessage({ id: rid, samples: samples.slice(), sampleRate: sr, offset, sel, params: this.params });
+        } catch (err) {
+            this.callbacks.delete(rid);
+            console.warn('[CallMeasureComputer] worker dispatch failed', err);
+            inPlace();
         }
-        if (!this.worker) {
-            this.worker = new Ctor() as Worker;
-            this.worker.onmessage = (e: MessageEvent) => {
+    }
+
+    /** Test hook: worker constructor (null = none). */
+    workerCtorOverride: any = undefined;
+    private workerBroken = false;
+
+    private ensureWorker(Ctor: any): Worker | null {
+        if (this.worker) return this.worker;
+        try {
+            const w = new Ctor() as Worker;
+            w.onmessage = (e: MessageEvent) => {
                 const { id: rid, r, error } = e.data;
                 const cb = this.callbacks.get(rid);
                 this.callbacks.delete(rid);
                 if (error) console.warn('[CallMeasureComputer]', error);
-                cb?.(error ? null : r);
+                cb?.done(error ? null : r);
             };
+            // Startup/load failure or crash: settle everything in flight in place, stop using workers.
+            w.onerror = (ev: any) => {
+                ev?.preventDefault?.();
+                console.warn('[CallMeasureComputer] worker failed, measuring in place', ev?.message ?? ev);
+                this.failWorker();
+            };
+            this.worker = w;
+            return w;
+        } catch (err) {
+            console.warn('[CallMeasureComputer] worker start failed, measuring in place', err);
+            this.workerBroken = true;
+            return null;
         }
-        const rid = `${id}#${++this.seq}`;
-        this.callbacks.set(rid, done);
-        this.worker.postMessage({ id: rid, samples, sampleRate: sr, offset, sel, params: this.params }, [samples.buffer]);
+    }
+
+    private failWorker() {
+        this.workerBroken = true;
+        try { this.worker?.terminate(); } catch { /* gone */ }
+        this.worker = null;
+        const cbs = [...this.callbacks.values()];
+        this.callbacks.clear();
+        for (const cb of cbs) cb.fallback();
     }
 
     private seq = 0;
-    private callbacks = new Map<string, (r: Result) => void>();
+    private callbacks = new Map<string, { done: (r: Result) => void; fallback: () => void }>();
 }
