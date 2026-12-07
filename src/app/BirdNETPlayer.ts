@@ -160,6 +160,7 @@ export class BirdNETPlayer {
      * @param {boolean}     [options.showStatusbar]   - show bottom status bar (default: true)
      * @param {boolean}     [options.showOverview]    - show overview navigator (default: true)
      * @param {boolean}     [options.showLabelOverview] - show the label section below the overview, with its tracks and table (default: true)
+     * @param {number}      [options.labelTracksMaxHeight] - height in px above which the label tracks scroll (default: 0 = no limit)
      * @param {'both'|'waveform'|'spectrogram'} [options.viewMode] - visible analysis view(s) (default: both)
      * @param {'default'|'hero'} [options.transportStyle] - transport button style (default: default)
      * @param {number}      [options.spectrogramHeight] - initial spectrogram height in px (default: 2× waveform height)
@@ -1787,6 +1788,17 @@ export class BirdNETPlayer {
 
     setSelectedOverviewSegment(id: string | null) {
         this._markOverviewSegments('selected', (segId) => !!id && segId === id);
+        this._scrollOverviewToSelected();
+    }
+
+    /** Bring the selected segment's row into view where the tracks scroll (the page must not). */
+    _scrollOverviewToSelected() {
+        const box = this._state?.d?.overviewLabelTracks;
+        const row = box?.querySelector('.overview-label-segment.selected')?.closest('.overview-label-row');
+        if (!box || !row || box.scrollHeight <= box.clientHeight) return;
+        const b = box.getBoundingClientRect(), r = row.getBoundingClientRect();
+        if (r.top < b.top) box.scrollTop -= b.top - r.top;
+        else if (r.bottom > b.bottom) box.scrollTop += r.bottom - b.bottom;
     }
 
     /** Toggle `cls` on every overview segment by its label id. */
@@ -1842,6 +1854,7 @@ export class BirdNETPlayer {
         const sortedOrigins = [...originGroups.entries()].sort((a, b) =>
             (ORDER[a[0]] ?? 99) - (ORDER[b[0]] ?? 99) || a[0].localeCompare(b[0]));
 
+        const scrollTop = container.scrollTop;
         container.innerHTML = '';
         for (const [origin, nameMap] of sortedOrigins) {
             // Origin group header (compact strip)
@@ -1882,7 +1895,8 @@ export class BirdNETPlayer {
             }
         }
         this._afterOverviewRowChange(prevRowCount, container.childElementCount);
-        // Restore focus/selection state lost by DOM rebuild
+        // Restore scroll and focus/selection state lost by DOM rebuild
+        if (scrollTop) container.scrollTop = scrollTop;
         this.setFocusedOverviewSegment(this._activeLabelId);
         this.setSelectedOverviewSegment(this._activeLabelId);
         if (this._overviewMultiIds.length) this.setMultiSelectedOverview(this._overviewMultiIds);

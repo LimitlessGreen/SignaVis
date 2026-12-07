@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **`labelTracksMaxHeight` player option**: above this height (px) the label
+  tracks below the overview scroll instead of making the player taller; the
+  row of the selected label scrolls into view.
+
+### Fixed
+- **Decoded copy of long FLAC/MP3 recordings** stayed in the browser storage
+  for up to a day, outside the 1 GiB cache cap. It is now removed as soon as
+  the spectrogram is complete.
+
 ## [1.4.6] - 2026-12-02
 
 ### Added

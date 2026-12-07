@@ -13,3 +13,10 @@ test('showLabelOverview: false hides the label section but keeps the overview', 
     assert.ok(section(html).includes('display:none'));
     assert.ok(!html.match(/<div class="overview-container"[^>]*>/)[0].includes('display:none'));
 });
+
+test('labelTracksMaxHeight limits the label tracks only when set', () => {
+    assert.ok(!createPlayerHTML().includes('tracks-limited'));
+    const html = createPlayerHTML({ labelTracksMaxHeight: 128 });
+    assert.ok(html.includes('tracks-limited'));
+    assert.ok(html.includes('--label-tracks-max-height:128px'));
+});
