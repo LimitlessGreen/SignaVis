@@ -858,6 +858,9 @@ export class BirdNETPlayer {
             }
         });
 
+        // A label selected while the tracks were hidden could not be scrolled to.
+        this.on('labelviewchange', () => this._scrollOverviewToSelected());
+
         // End of a drag/resize on either layer: drop the live highlight on the mirrored label.
         const onPreviewEnd = () => {
             this.annotations.setLiveLinkedId(null);
@@ -1787,8 +1790,12 @@ export class BirdNETPlayer {
     }
 
     setSelectedOverviewSegment(id: string | null) {
-        this._markOverviewSegments('selected', (segId) => !!id && segId === id);
+        this._markSelectedOverviewSegment(id);
         this._scrollOverviewToSelected();
+    }
+
+    _markSelectedOverviewSegment(id: string | null) {
+        this._markOverviewSegments('selected', (segId) => !!id && segId === id);
     }
 
     /** Bring the selected segment's row into view where the tracks scroll (the page must not). */
@@ -1898,7 +1905,7 @@ export class BirdNETPlayer {
         // Restore scroll and focus/selection state lost by DOM rebuild
         if (scrollTop) container.scrollTop = scrollTop;
         this.setFocusedOverviewSegment(this._activeLabelId);
-        this.setSelectedOverviewSegment(this._activeLabelId);
+        this._markSelectedOverviewSegment(this._activeLabelId);   // no reveal: keep the user's scroll position
         if (this._overviewMultiIds.length) this.setMultiSelectedOverview(this._overviewMultiIds);
     }
 
