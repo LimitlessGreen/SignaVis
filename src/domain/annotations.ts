@@ -14,10 +14,8 @@ import { prefs } from '../infrastructure/storage/prefs.ts';
 import { labelChannel } from '../shared/channels.ts';
 import { labelColorForName } from './labelColors.ts';
 import { labelProps } from './labelFields.ts';
+import { layoutLanes, type LanePlace } from './laneLayout.ts';
 
-/** Height of one strip in the 'lanes' label display, and the gap above it. */
-const LANE_H = 18;
-const LANE_GAP = 2;
 
 const _colorCtx = (() => {
     try {
@@ -1417,7 +1415,7 @@ export class SpectrogramLabelLayer extends AnnotationLayerBase {
             signature: (label) => this._signature(label, this._lockedIds.has(label.id), this._liveLinkedId === label.id,
                 this._lanes.has(label.id), p?.options?.labelConfidence === true, p?._readOnly === true,
                 (label as any).reviewing ? this._reviewCount.get(label.id) : ''),
-            geometry: (label) => { const g = geoById.get(label.id)!; return `${g.left},${g.top},${g.width},${g.height},${height}`; },
+            geometry: (label) => { const g = geoById.get(label.id)!; return `${g.left},${g.top},${g.width},${g.height},${height},${this._laneKey(label.id)}`; },
             create: (label) => {
                 const el = this._createLabelElement(label, width, height);
                 if (label.id === this._liveLinkedId) this._placeLinkedLive(el, label, geoById.get(label.id)!, width, height);
@@ -1427,7 +1425,7 @@ export class SpectrogramLabelLayer extends AnnotationLayerBase {
                 const g = geoById.get(label.id)!;
                 this._setGeometry(el, g);
                 if (label.id === this._liveLinkedId) this._placeLinkedLive(el, label, g, width, height);
-                if (this._lanes.has(label.id)) el.style.setProperty('--lane-column', `${Math.max(0, height - g.top - g.height)}px`);
+                if (this._lanes.has(label.id)) this._styleLane(el, label.id, height - g.top - g.height);
             },
         });
         const geometries = shown.map((label) => geoById.get(label.id)!);
@@ -1605,8 +1603,7 @@ export class SpectrogramLabelLayer extends AnnotationLayerBase {
         const inLane = this._lanes.has(label.id);
         if (inLane) {
             el.classList.add('spectrogram-label-region--lane');
-            // The selected strip shades its time span down to the bottom edge.
-            el.style.setProperty('--lane-column', `${Math.max(0, canvasHeight - geo.top - geo.height)}px`);
+            this._styleLane(el, label.id, canvasHeight - geo.top - geo.height);
         }
         this._applyGeometryToElement(el, geo);
         const colorStyle = getOverlayColorStyle(label.color);
@@ -1929,28 +1926,41 @@ export class SpectrogramLabelLayer extends AnnotationLayerBase {
     }
 
     /** Lane of each full-band label in 'lanes' display (empty in other modes). */
-    _lanes = new Map<string, number>();
+    _lanes = new Map<string, LanePlace>();
 
     /**
      * 'lanes' display: labels without frequency bounds (BirdNET's 3 s windows)
-     * become strips along the top edge. Overlapping ones go to the next lane
-     * down, up to half the spectrogram height; beyond that they share the last.
+     * become strips along the top edge, in up to half the spectrogram height
+     * (see laneLayout.ts).
      */
     _assignLanes(canvasHeight: number) {
         this._lanes.clear();
         if ((this.player as any)?.options?.labelDisplay !== 'lanes') return;
-        const maxLanes = Math.max(1, Math.floor((canvasHeight * 0.5) / LANE_H));
-        const laneEnds: number[] = [];
-        const items = this._items.filter((l: any) => l.fullBand).sort((a, b) => a.start - b.start || b.end - a.end);
-        for (const l of items) {
-            let lane = laneEnds.findIndex((end) => end <= l.start + 1e-6);
-            if (lane < 0) lane = Math.min(laneEnds.length, maxLanes - 1);
-            laneEnds[lane] = Math.max(laneEnds[lane] ?? 0, l.end);
-            this._lanes.set(l.id, lane);
-        }
+        const items = this._items.filter((l: any) => l.fullBand) as any[];
+        // A read-only player shows detector output: overlapping windows of a species share a lane.
+        const groupOf = (this.player as any)?._readOnly
+            ? (l: any) => `${l.origin ?? ''}|${l.scientificName || l.label || ''}` : undefined;
+        const { places, maxLanes } = layoutLanes(items, canvasHeight * 0.5, groupOf);
+        this._lanes = places;
         // Dense mode: from this many stacked lanes, unselected strips shrink to thin strokes
         const dense = this._denseFrom('labelDenseLanes');
-        this.overlay?.classList?.toggle('label-lanes-dense', laneEnds.length >= dense);
+        this.overlay?.classList?.toggle('label-lanes-dense', maxLanes >= dense);
+    }
+
+    _laneKey(id: string): string {
+        const p = this._lanes.get(id);
+        return p ? `${p.thin ? 't' : ''}${p.run ? 'r' : ''}${p.follows ? 'f' : ''}${p.z}` : '';
+    }
+
+    /** @param below px from the strip to the bottom edge: the selected strip marks its time span there */
+    _styleLane(el: HTMLElement, id: string, below: number) {
+        const p = this._lanes.get(id);
+        if (!p) return;
+        el.style.setProperty('--lane-column', `${Math.max(0, below)}px`);
+        el.style.setProperty('--lane-z', String(p.z));
+        el.classList.toggle('lane-thin', p.thin);
+        el.classList.toggle('lane-run', p.run);
+        el.classList.toggle('lane-follows', p.follows);
     }
 
     _toGeometry(label: SpectrogramLabel | any, canvasWidth: number, canvasHeight: number) {
@@ -1963,9 +1973,9 @@ export class SpectrogramLabelLayer extends AnnotationLayerBase {
         if (lane != null) {
             return {
                 left: Math.min(x1, x2),
-                top: LANE_GAP + lane * LANE_H,
+                top: lane.top,
                 width: Math.max(1, Math.abs(x2 - x1)),
-                height: LANE_H - LANE_GAP,
+                height: lane.height,
             };
         }
         // Not clipped to the visible frequency view: a label reaching past the
