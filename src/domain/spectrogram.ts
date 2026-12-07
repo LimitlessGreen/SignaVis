@@ -754,6 +754,7 @@ export function drawTimeGrid({ ctx, width, height, duration, pixelsPerSecond, sc
     // One path per line style instead of one stroke per line.
     const major = new Path2D();
     const minor = new Path2D();
+    const ticks = new Path2D();
     const labels: [number, number][] = [];
     const tStart = Math.max(0, Math.floor(scrollLeft / pixelsPerSecond / minorStep)) * minorStep;
     for (let t = tStart; t <= duration; t += minorStep) {
@@ -765,6 +766,8 @@ export function drawTimeGrid({ ctx, width, height, duration, pixelsPerSecond, sc
         const path = isMajor ? major : minor;
         path.moveTo(x, 0);
         path.lineTo(x, height);
+        ticks.moveTo(x, height);
+        ticks.lineTo(x, height - (isMajor ? 12 : 5));
         if (isMajor) labels.push([t, x]);
     }
     ctx.strokeStyle = 'rgba(148,163,184,0.18)';
@@ -774,13 +777,19 @@ export function drawTimeGrid({ ctx, width, height, duration, pixelsPerSecond, sc
     // White with a dark outline reads on every colour scheme, light or dark; at the bottom,
     // because detection lanes cover the top.
     ctx.lineWidth = 3;
+    ctx.strokeStyle = 'rgba(0,0,0,0.85)';
+    ctx.stroke(ticks);
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = '#fff';
+    ctx.stroke(ticks);
+    ctx.lineWidth = 3;
     ctx.lineJoin = 'round';
     ctx.strokeStyle = 'rgba(0,0,0,0.85)';
     ctx.fillStyle = '#fff';
     for (const [t, x] of labels) {
         const text = formatGridTime(t, majorStep);
-        ctx.strokeText(text, x + 4, height - 4);
-        ctx.fillText(text, x + 4, height - 4);
+        ctx.strokeText(text, x + 5, height - 1);
+        ctx.fillText(text, x + 5, height - 1);
     }
     ctx.restore();
 }
