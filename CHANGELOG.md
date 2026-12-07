@@ -10,6 +10,9 @@ All notable changes to this project will be documented in this file.
   row of the selected label scrolls into view.
 
 ### Fixed
+- **Numbers in the spectrogram are readable**: the times stand at the bottom,
+  clear of the detection lanes, in white with a dark outline on every colour
+  scheme; the frequency numbers are larger and in full text contrast.
 - **Decoded copy of long FLAC/MP3 recordings** stayed in the browser storage
   for up to a day, outside the 1 GiB cache cap. It is now removed as soon as
   the spectrogram is complete.

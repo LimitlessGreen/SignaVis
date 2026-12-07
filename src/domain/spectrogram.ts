@@ -744,13 +744,11 @@ export function frequencyToPixelY(freq: number, displayHeight: number, maxFreq: 
 // Grid lines are drawn in viewport coords (x = absoluteX - scrollLeft).
 export function drawTimeGrid({ ctx, width, height, duration, pixelsPerSecond, scrollLeft = 0 }: { ctx: CanvasRenderingContext2D; width: number; height: number; duration: number; pixelsPerSecond: number; scrollLeft?: number }) {
     if (width <= 0) return;
-    const css = getComputedStyle(document.documentElement);
-    const majorColor = css.getPropertyValue('--color-text-secondary').trim() || '#cbd5e1';
     const { majorStep, minorStep } = getTimeGridSteps(pixelsPerSecond);
 
     ctx.save();
-    ctx.font = '11px monospace';
-    ctx.textBaseline = 'top';
+    ctx.font = '600 11px monospace';
+    ctx.textBaseline = 'bottom';
 
     // Start at the first visible minor line instead of walking the whole file.
     // One path per line style instead of one stroke per line.
@@ -773,8 +771,17 @@ export function drawTimeGrid({ ctx, width, height, duration, pixelsPerSecond, sc
     ctx.stroke(minor);
     ctx.strokeStyle = 'rgba(148,163,184,0.35)';
     ctx.stroke(major);
-    ctx.fillStyle = majorColor;
-    for (const [t, x] of labels) ctx.fillText(formatGridTime(t, majorStep), x + 3, 4);
+    // White with a dark outline reads on every colour scheme, light or dark; at the bottom,
+    // because detection lanes cover the top.
+    ctx.lineWidth = 3;
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = 'rgba(0,0,0,0.85)';
+    ctx.fillStyle = '#fff';
+    for (const [t, x] of labels) {
+        const text = formatGridTime(t, majorStep);
+        ctx.strokeText(text, x + 4, height - 4);
+        ctx.fillText(text, x + 4, height - 4);
+    }
     ctx.restore();
 }
 
