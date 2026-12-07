@@ -18,6 +18,7 @@ export const DEFAULT_OPTIONS = {
     showStatusbar:      true,   // Bottom status bar
     showOverview:       true,   // Bottom overview navigator
     showLabelOverview:  true,   // Label tracks/table below the overview
+    labelTracksMaxHeight: 0,    // Label tracks scroll above this height in px; 0 = no limit
     overviewMode:       'waveform', // waveform | spectrogram (whole file, max-pooled)
     viewMode:           'both', // both | waveform | spectrogram
     transportStyle:     'default', // default | hero
@@ -576,7 +577,7 @@ export function createPlayerHTML(opts = {}) {
             </div>
             <span class="overview-detail-range" data-aw="overviewDetailRange"></span>
         </div>
-        <div class="overview-label-section" data-aw="overviewLabelSection"${hide(o.showOverview && o.showLabelOverview)}>
+        <div class="overview-label-section${o.labelTracksMaxHeight > 0 ? ' tracks-limited' : ''}" data-aw="overviewLabelSection"${hide(o.showOverview && o.showLabelOverview)}>
             <div class="overview-label-bar">
                 <button class="overview-label-tab" data-aw="overviewLabelToggle" type="button" title="Toggle label overview" aria-expanded="true">
                     <svg class="overview-label-tab-chevron" width="9" height="9" viewBox="0 0 9 9" fill="none" aria-hidden="true">
@@ -590,7 +591,7 @@ export function createPlayerHTML(opts = {}) {
                 </div>
                 <div class="overview-label-tools" data-aw="overviewLabelTools" hidden></div>
             </div>
-            <div class="overview-label-tracks" data-aw="overviewLabelTracks"></div>
+            <div class="overview-label-tracks" data-aw="overviewLabelTracks"${o.labelTracksMaxHeight > 0 ? ` style="--label-tracks-max-height:${Number(o.labelTracksMaxHeight)}px"` : ''}></div>
             <div class="overview-label-table" data-aw="overviewLabelTable" hidden></div>
             <div class="overview-label-table-resize" data-aw="overviewLabelTableResize" title="Drag to resize the table" hidden></div>
         </div>

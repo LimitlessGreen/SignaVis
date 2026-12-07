@@ -201,8 +201,8 @@ html.is-mobile {
   }
   .m-player .freq-tick--major > span { color: #fff; }
   .m-player .freq-unit { display: none; }
-  // The detection bars sit at the top: no scale numbers under them.
-  .m-player .frequency-labels { mask-image: linear-gradient(transparent 34px, #000 46px); }
+  // The detection bars sit at the top, the times at the bottom: no scale numbers under them.
+  .m-player .frequency-labels { mask-image: linear-gradient(transparent 34px, #000 46px, #000 calc(100% - 22px), transparent calc(100% - 18px)); }
   .m-player .freq-scrollbar { width: 3px; opacity: 0.5; }
   .m-player .freq-zoom-reset-btn { display: none !important; }
   .m-player .waveform-container .axis-spacer, .m-player .overview-container .axis-spacer { display: none; }
