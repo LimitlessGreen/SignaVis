@@ -99,3 +99,20 @@ test('removePcmWavFile: removes the written file, leaves others alone', async ()
     await removePcmWavFile(file, root);
     assert.deepEqual([...dir.children.keys()], ['other.wav']);
 });
+
+test('WasmTileManager.create: a failing start of the service removes the written file', async () => {
+    const { WasmTileManager } = await import('../src/app/WasmTileManager.ts');
+    const root = new FakeDir();
+    const dir = await root.getDirectoryHandle(PCM_CACHE_DIR, { create: true });
+    const before = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { storage: { getDirectory: async () => root } } });
+    try {
+        const source = await writePcmWavFile(signal(100), 8000, root);
+        // Node has no workers of the browser kind, so the service cannot start.
+        await assert.rejects(WasmTileManager.create({ file: source, source, wasmParams: {}, duration: 1, colorOptions: {} }));
+        await new Promise((r) => setTimeout(r, 0));
+        assert.equal(dir.children.size, 0);
+    } finally {
+        if (before) Object.defineProperty(globalThis, 'navigator', before); else delete globalThis.navigator;
+    }
+});

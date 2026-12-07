@@ -250,9 +250,10 @@ export class WasmTileManager extends EventTarget {
         colorOptions: TileColorOptions;
         onProgress?: (fraction: number) => void;
     }): Promise<WasmTileManager> {
-        const { WasmSpectrogramService } = await import('../infrastructure/wasm-dsp/WasmSpectrogramService.ts');
-        const preview = await WasmSpectrogramService.create(1);
+        let preview: WasmSpectrogramService | null = null;
         try {
+            const { WasmSpectrogramService } = await import('../infrastructure/wasm-dsp/WasmSpectrogramService.ts');
+            preview = await WasmSpectrogramService.create(1);
             const initial = await preview.openPreview(params.file, params.wasmParams, params.source, params.sourceTag, params.cacheMaxBytes);
             const manager = new WasmTileManager(preview, initial.meta, initial.fromCache, params.duration, params.colorOptions);
             manager.pcmSource = params.source;
@@ -264,7 +265,7 @@ export class WasmTileManager extends EventTarget {
             }
             return manager;
         } catch (err) {
-            preview.dispose();
+            preview?.dispose();
             void removePcmWavFile(params.source);
             throw err;
         }
