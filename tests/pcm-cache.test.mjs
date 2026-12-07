@@ -86,3 +86,16 @@ test('writePcmWavFile: a late write of an older generation keeps the newer file'
     const next = await writePcmWavFile(signal(100), 8000, root, false, owner, 3);
     assert.deepEqual([...dir.children.keys()], [next.name]);
 });
+
+test('removePcmWavFile: removes the written file, leaves others alone', async () => {
+    const { removePcmWavFile } = await import('../src/infrastructure/storage/pcmCache.ts');
+    const root = new FakeDir();
+    const dir = await root.getDirectoryHandle(PCM_CACHE_DIR, { create: true });
+    await dir.getFileHandle('other.wav', { create: true });
+    const file = await writePcmWavFile(signal(100), 8000, root);
+    await removePcmWavFile(new File([], 'other.wav'), root);
+    await removePcmWavFile(new Blob([]), root);
+    assert.equal(dir.children.size, 2);
+    await removePcmWavFile(file, root);
+    assert.deepEqual([...dir.children.keys()], ['other.wav']);
+});
