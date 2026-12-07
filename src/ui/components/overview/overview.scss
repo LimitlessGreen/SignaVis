@@ -336,6 +336,24 @@
     will-change: transform;
 }
 
+/* Option labelTracksMaxHeight: the rows keep their height and scroll. They stay as wide as
+   the section, under the scrollbar, so they line up with the overview above. */
+.overview-label-section.tracks-limited {
+    container-type: inline-size;
+}
+
+.tracks-limited .overview-label-tracks {
+    max-height: var(--label-tracks-max-height);
+    overflow: hidden auto;
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-text-secondary) transparent;
+}
+
+.tracks-limited .overview-label-tracks > * {
+    flex-shrink: 0;
+    width: 100cqw;
+}
+
 .overview-label-tracks:empty {
     display: none;
 }

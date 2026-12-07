@@ -81,6 +81,17 @@ export async function writePcmWavFile(
     }
 }
 
+/** Remove a file of writePcmWavFile() that is no longer read; any other Blob is left alone. */
+export async function removePcmWavFile(file: Blob | undefined, root?: FileSystemDirectoryHandle): Promise<void> {
+    const name = (file as File | undefined)?.name;
+    if (!name || !ownFiles.has(name)) return;
+    try {
+        const base = root ?? await navigator.storage.getDirectory();
+        await (await base.getDirectoryHandle(PCM_CACHE_DIR)).removeEntry(name);
+        ownFiles.delete(name);
+    } catch { /* still open; removed with the owner's next write */ }
+}
+
 async function writeWithWritable(handle: FileSystemFileHandle, channelData: Float32Array, sampleRate: number): Promise<void> {
     const w = await (handle as any).createWritable();
     try {

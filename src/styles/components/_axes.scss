@@ -83,10 +83,10 @@
     top: 0;
     transform: translateY(-50%);
     font-family: 'SF Mono', 'Cascadia Code', 'Consolas', monospace;
-    font-size: 8.06px;
+    font-size: 9.5px;
     line-height: 1;
     white-space: nowrap;
-    color: var(--color-text-secondary);
+    color: var(--color-text-primary);
 }
 
 .freq-tick > span.freq-tick__text--bottom {
@@ -99,7 +99,6 @@
 
 .freq-tick--major > span {
     font-weight: 700;
-    color: var(--color-text-primary);
 }
 
 .freq-unit {
@@ -108,8 +107,7 @@
     right: 8px;
     font-size: 0.55rem;
     line-height: 1;
-    color: var(--color-text-secondary);
-    opacity: 0.8;
+    color: var(--color-text-primary);
 }
 
 /* Vertical zoom reset button */
