@@ -23,6 +23,7 @@ export const DEFAULT_OPTIONS = {
     viewMode:           'both', // both | waveform | spectrogram
     transportStyle:     'default', // default | hero
     transportOverlay:   false,  // Overlay mode: centered play button without toolbar height
+    ultrasoundPrompt:   true,   // Ask how to listen when an ultrasonic recording was loaded
     locale:             'en',   // UI language: en | de (other languages show English)
     showWaveformTimeline: true, // Draw bottom timeline row in waveform view
     compactToolbar:     'auto', // auto | on | off
@@ -126,6 +127,12 @@ export function createPlayerHTML(opts = {}) {
             <option value="division">Freq. division</option>
             <option value="pitch">Pitch ÷</option>
         </select>
+        <span data-aw="listenParam" class="listen-param" hidden>
+            <label data-aw="listenCarrierField" title="Tuned frequency: calls near it become audible. The dashed line in the spectrogram can be dragged, too."><input type="number" data-aw="listenCarrier" min="10" max="190" step="1" aria-label="Tuned frequency in kHz"> kHz</label>
+            <select data-aw="listenDivisor" class="toolbar-select" title="All frequencies are divided by this factor" aria-label="Divisor">
+                ${[4, 5, 8, 10, 16, 20, 32].map((n) => `<option value="${n}">÷${n}</option>`).join('')}
+            </select>
+        </span>
         <button type="button" data-aw="ultrasoundChip" class="toolbar-btn ultrasound-chip" hidden></button>
 
         <div class="toolbar-sep"${hide(o.showViewToggles)}></div>

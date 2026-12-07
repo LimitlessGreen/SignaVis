@@ -291,6 +291,7 @@ class SignaVisPlayer(gr.HTML):
         View and listen only: no drawing or editing of labels.
     toolbar
         Toolbar controls to keep (see the player's ``toolbar`` option);
+        ``'ultrasound'`` adds listening controls for ultrasonic recordings;
         ``None`` keeps all of them. Defaults to :data:`VIEWER_TOOLBAR`.
     label_table
         Show the detections in a sortable table below the player.

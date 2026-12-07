@@ -164,6 +164,10 @@ export interface DomRefs {
     normalizeBtn:            HTMLButtonElement | null;
     slowdownSelect:          HTMLSelectElement | null;
     ultrasoundChip:          HTMLButtonElement | null;
+    listenParam:             HTMLElement | null;
+    listenCarrierField:      HTMLElement | null;
+    listenCarrier:           HTMLInputElement | null;
+    listenDivisor:           HTMLSelectElement | null;
 
     // ── Gain controls ────────────────────────────────────────────────────
     gainModeSelect:          HTMLSelectElement | null;

@@ -170,7 +170,23 @@
     "Paused": "Pausiert",
     "Paused (Segment)": "Pausiert (Abschnitt)",
     "Stopped": "Gestoppt",
-    "Error": "Fehler"
+    "Error": "Fehler",
+    "Ultrasonic recording detected": "Ultraschallaufnahme erkannt",
+    "Close (Esc)": "Schließen (Esc)",
+    "Use for all ultrasonic recordings": "Für alle Ultraschallaufnahmen verwenden",
+    "Not now": "Nicht jetzt",
+    "Apply": "Anwenden",
+    "Original": "Original",
+    "Preview": "Vorhören",
+    "Stop preview": "Vorhören beenden",
+    "Like a field bat detector: real time, calls near the carrier become audible clicks and chirps. Drag the line in the spectrogram to retune.": "Wie ein Fledermausdetektor im Feld: in Echtzeit, Rufe nahe der eingestellten Frequenz werden als Klicken und Zirpen hörbar. Zum Abstimmen die Linie im Spektrogramm ziehen.",
+    "Real time, the whole band divided down — rough sound, nothing missed.": "In Echtzeit, das ganze Frequenzband geteilt – rauer Klang, aber nichts geht verloren.",
+    "Real time, pitch lowered with the timing kept.": "In Echtzeit, tiefere Tonhöhe bei gleichem Tempo.",
+    "No conversion — ultrasound stays inaudible.": "Keine Umwandlung – Ultraschall bleibt unhörbar.",
+    "Tuned frequency: calls near it become audible. The dashed line in the spectrogram can be dragged, too.": "Eingestellte Frequenz: Rufe in ihrer Nähe werden hörbar. Auch die gestrichelte Linie im Spektrogramm lässt sich ziehen.",
+    "Tuned frequency in kHz": "Eingestellte Frequenz in kHz",
+    "All frequencies are divided by this factor": "Alle Frequenzen werden durch diesen Faktor geteilt",
+    "Divisor": "Teiler"
   },
   "patterns": [
     [
@@ -192,6 +208,58 @@
     [
       "^(.*) \\[read-only\\]$",
       "{1} [schreibgeschützt]"
+    ],
+    [
+      "^Calls around (.+), recognised from the spectrum\\. How do you want to listen\\?$",
+      "Rufe um {1}, erkannt am Spektrum. Wie möchtest du sie anhören?"
+    ],
+    [
+      "^Calls around (.+), recognised from bat detector metadata(.*)\\. How do you want to listen\\?$",
+      "Rufe um {1}, erkannt an den Metadaten des Detektors{2}. Wie möchtest du sie anhören?"
+    ],
+    [
+      "^recognised from bat detector metadata(.*)\\. How do you want to listen\\?$",
+      "Erkannt an den Metadaten des Detektors{1}. Wie möchtest du die Aufnahme anhören?"
+    ],
+    [
+      "^recognised from the spectrum\\. How do you want to listen\\?$",
+      "Erkannt am Spektrum. Wie möchtest du die Aufnahme anhören?"
+    ],
+    [
+      "^Heterodyne at (.+?)\\s+· recommended$",
+      "Mischer bei {1} · empfohlen"
+    ],
+    [
+      "^Time expansion ×(\\d+)$",
+      "Zeitdehnung ×{1}"
+    ],
+    [
+      "^Plays (\\d+)× slower: all frequencies and call shapes are kept, but takes longer\\.$",
+      "Spielt {1}× langsamer: alle Frequenzen und Rufformen bleiben erhalten, dauert aber länger."
+    ],
+    [
+      "^Frequency division ÷(\\d+)$",
+      "Frequenzteiler ÷{1}"
+    ],
+    [
+      "^Pitch shift ÷(\\d+)$",
+      "Tonhöhe ÷{1}"
+    ],
+    [
+      "^▶ previews (.+) \\(loudest calls\\)$",
+      "▶ spielt {1} vor (lauteste Rufe)"
+    ],
+    [
+      "^Ultrasound( ≈ \\d+ kHz)? — listen…$",
+      "Ultraschall{1} – anhören…"
+    ],
+    [
+      "^Ultrasound( ≈ \\d+ kHz)?$",
+      "Ultraschall{1}"
+    ],
+    [
+      "^Ultrasonic recording detected \\((.+)\\)\\. Click to choose how to listen \\(heterodyne, time expansion, …\\) with a preview\\.$",
+      "Ultraschallaufnahme erkannt. Klicken, um mit Vorhören einen Hörmodus zu wählen (Mischer, Zeitdehnung, …)."
     ]
   ]
 }

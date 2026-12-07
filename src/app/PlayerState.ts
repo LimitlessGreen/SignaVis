@@ -172,6 +172,8 @@ export class PlayerState {
     autoFreqView = true;
     /** Ask how to listen when an ultrasonic recording was loaded (unless a default was remembered). */
     ultrasoundPrompt = true;
+    /** Toolbar item 'ultrasound': the listening controls show for ultrasonic recordings only. */
+    listenOnlyUltrasound = false;
     _usDialog: UltrasoundDialog | null = null;
     /** Last detector settings, reused when the mode is picked from the transport bar. */
     detectorSettings = { carrierHz: 0, divisor: 10, envelope: false, pitchFactor: 10 };
@@ -277,6 +279,7 @@ export class PlayerState {
         this._syncWaveformDisplayUi();
         this._transportOverlay = this.options.transportOverlay === true;
         this._keyboardEnabled = this.options.keyboardShortcuts !== false;
+        this.ultrasoundPrompt = this.options.ultrasoundPrompt !== false;
         this._compactToolbarMode = this.options.compactToolbar && ['auto', 'on', 'off'].includes(this.options.compactToolbar)
             ? this.options.compactToolbar
             : 'auto';
@@ -799,6 +802,10 @@ export class PlayerState {
             normalizeBtn:           q('normalizeBtn'),
             slowdownSelect:         q('slowdownSelect'),
             ultrasoundChip:         q('ultrasoundChip'),
+            listenParam:            q('listenParam'),
+            listenCarrierField:     q('listenCarrierField'),
+            listenCarrier:          q('listenCarrier'),
+            listenDivisor:          q('listenDivisor'),
             gainModeSelect:         q('gainModeSelect'),
             floorSlider:            q('floorSlider'),
             ceilSlider:             q('ceilSlider'),
@@ -1426,9 +1433,35 @@ export class PlayerState {
         if (this.d.slowdownSelect) {
             this.d.slowdownSelect.value = mode.kind === 'expansion' ? String(mode.factor) : mode.kind;
         }
+        this._updateListenParam(mode);
         this._updateUltrasoundChip();
         this._carrierLine.update();
         this._emit('listenmodechange', { mode });
+    }
+
+    /** The one setting of the current mode next to the mode select: tuned frequency or divisor. */
+    _updateListenParam(mode: any) {
+        const { listenParam, listenCarrierField, listenCarrier, listenDivisor } = this.d;
+        if (!listenParam) return;
+        const tuned = mode?.kind === 'heterodyne';
+        const divided = mode?.kind === 'division' || mode?.kind === 'pitch';
+        listenParam.hidden = !tuned && !divided;
+        if (listenCarrierField) listenCarrierField.hidden = !tuned;
+        if (listenDivisor) listenDivisor.hidden = !divided;
+        if (tuned && listenCarrier) listenCarrier.value = String(Math.round(mode.carrierHz / 100) / 10);
+        if (divided && listenDivisor) listenDivisor.value = String(mode.kind === 'pitch' ? mode.factor : mode.divisor);
+    }
+
+    _setListenCarrier(kHz: number) {
+        const nyquist = (this._engine.audioBuffer?.sampleRate ?? 384000) / 2000;
+        const tuned = Number.isFinite(kHz) && kHz > 0 ? Math.min(Math.max(kHz, 10), nyquist) : this.detectorSettings.carrierHz / 1000;
+        this._setListenMode({ kind: 'heterodyne', carrierHz: tuned * 1000 });
+        this._updateListenParam(this._engine.listenMode);   // an unusable entry goes back to what plays
+    }
+
+    _setListenDivisor(n: number) {
+        if (this._engine.listenMode?.kind === 'pitch') this._setListenMode({ kind: 'pitch', factor: n });
+        else this._setListenMode({ kind: 'division', divisor: n, envelope: this.detectorSettings.envelope });
     }
 
     /** Chip click: choose (again) how to listen to the ultrasonic recording. */
@@ -1499,6 +1532,10 @@ export class PlayerState {
         const plain = !mode || (mode.kind === 'expansion' && mode.factor === 1);
         const show = !!info && info.isUltrasonic && info.storedExpansion === 1;
         chip.hidden = !show;
+        if (this.listenOnlyUltrasound) {
+            if (this.d.slowdownSelect) this.d.slowdownSelect.hidden = !show;
+            this.d.listenParam?.classList.toggle('listen-param--off', !show);
+        }
         if (!show) return;
         const peak = info!.peakHz != null ? ` ≈ ${(info!.peakHz / 1000).toFixed(0)} kHz` : '';
         chip.textContent = plain ? `Ultrasound${peak} — listen…` : `Ultrasound${peak}`;
