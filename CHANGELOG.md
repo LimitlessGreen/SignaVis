@@ -4,12 +4,30 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.4.7] - Unreleased
+
 ### Added
+- **Group strips for crowded detections**: in a read-only player with
+  `labelDisplay: 'lanes'`, detections whose names would not fit share one strip
+  that names as many species as there is room for. Hovering it lists all of them
+  by confidence; clicking a species plays it.
+- **Listening controls for ultrasonic recordings** (toolbar item
+  `'ultrasound'`): the listening mode with its tuned frequency or divisor, shown
+  only for ultrasonic recordings. With `ultrasoundPrompt: false` no dialog asks
+  how to listen.
+- **`autoFreqToggle` player option**: the Auto button of the frequency zoom
+  becomes a switch, and the choice is remembered.
+- **Call measurements**: Raven-style values per label in the table and the
+  properties, with a call analysis (spectrum, envelope, spectrum slice).
 - **`labelTracksMaxHeight` player option**: above this height (px) the label
   tracks below the overview scroll instead of making the player taller; the
   row of the selected label scrolls into view.
 
 ### Fixed
+- **Memory of a removed player**: a destroyed player kept its recording in
+  memory, and a Gradio player taken out of the page was never destroyed.
+- **Label tracks** are readable in the light theme, and overlapping detections
+  of one species share a lane in read-only players.
 - **Numbers in the spectrogram are readable**: the times stand at the bottom,
   clear of the detection lanes, in white with a dark outline and tick marks on
   every colour scheme; the frequency numbers are larger and in full text contrast.
