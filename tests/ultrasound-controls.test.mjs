@@ -41,3 +41,28 @@ test('chip and dialog have German texts', () => {
     for (const s of ['Ultrasound ≈ 29 kHz — listen…', 'Heterodyne at 29 kHz  · recommended', 'Time expansion ×10', 'Not now',
         'Calls around 29 kHz, recognised from the spectrum. How do you want to listen?']) assert.ok(german(s), s);
 });
+
+test('without the prompt the chip only says what was detected', () => {
+    const s = Object.assign(fakeState(), { ultrasoundPrompt: false, ultrasoundInfo: { isUltrasonic: true, storedExpansion: 1, peakHz: 29000, source: 'spectrum' } });
+    s.d.ultrasoundChip = { classList: { toggle() {} } };
+    s._engine.listenMode = { kind: 'expansion', factor: 1 };
+    let opened = 0;
+    s.openUltrasoundDialog = () => { opened++; };
+    s._updateUltrasoundChip();
+    s._applyUltrasoundSuggestion();
+    s._offerUltrasoundListening();
+    assert.equal(opened, 0);
+    assert.deepEqual([s.d.ultrasoundChip.textContent, s.d.ultrasoundChip.disabled], ['Ultrasound ≈ 29 kHz', true]);
+    assert.ok(german(s.d.ultrasoundChip.title));
+});
+
+test('the Auto button as a switch remembers the choice', () => {
+    const stored = new Map();
+    globalThis.localStorage = { getItem: (k) => stored.get(k) ?? null, setItem: (k, v) => stored.set(k, v), removeItem: (k) => stored.delete(k) };
+    const attrs = {};
+    const s = Object.assign(fakeState(), { options: {}, autoFreqToggle: true, autoFreqView: true });
+    s.d.freqAutoBtn = { setAttribute: (k, v) => { attrs[k] = v; } };
+    s.toggleAutoFreqView();
+    assert.deepEqual([s.autoFreqView, attrs['aria-pressed'], stored.get('aw.autoFreqView')], [false, 'false', '0']);
+    delete globalThis.localStorage;
+});

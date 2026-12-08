@@ -43,6 +43,7 @@
     "Show a wider frequency range": "Breiteren Frequenzbereich zeigen",
     "Show a narrower frequency range (zoom in)": "Schmaleren Frequenzbereich zeigen (hineinzoomen)",
     "Fit the frequency range to where the calls are": "Frequenzbereich an die Rufe anpassen",
+    "Auto frequency range: on fits every recording to where the calls are, off shows the full range": "Automatischer Frequenzbereich: an passt jede Aufnahme an die Rufe an, aus zeigt den vollen Bereich",
     "Visible frequency range": "Sichtbarer Frequenzbereich",
     "Time": "Zeit",
     "Freq": "Freq.",
@@ -256,6 +257,10 @@
     [
       "^Ultrasound( ≈ \\d+ kHz)?$",
       "Ultraschall{1}"
+    ],
+    [
+      "^Ultrasonic recording detected \\((.+)\\)\\.$",
+      "Ultraschallaufnahme erkannt."
     ],
     [
       "^Ultrasonic recording detected \\((.+)\\)\\. Click to choose how to listen \\(heterodyne, time expansion, …\\) with a preview\\.$",

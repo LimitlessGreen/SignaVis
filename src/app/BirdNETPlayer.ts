@@ -193,7 +193,8 @@ export class BirdNETPlayer {
      *   'reset', 'draw', 'stamp', 'snap', 'zoombox', 'zoom', 'settings' (default: all)
      * @param {boolean} [options.labelConfidence] - show each label's confidence next to its name
      * @param {boolean} [options.ultrasoundPrompt] - ask how to listen when an ultrasonic recording was
-     *   loaded (default: true); the chip in the toolbar opens the same dialog
+     *   loaded (default: true); the chip in the toolbar opens the same dialog. With false
+     *   there is no dialog and the chip only says what was detected
      * @param {'boxes'|'focus'|'lanes'} [options.labelDisplay] - 'lanes' draws labels without frequency
      *   bounds as stacked strips along the top edge (the selected one also shades its time span);
      *   'focus' draws only the hovered or selected
@@ -212,6 +213,8 @@ export class BirdNETPlayer {
      * @param {boolean}     [options.autoFreqView] - zoom the frequency view to where the recording has
      *   content once its spectrogram is ready; false shows the full range (default: true).
      *   Change it later with setAutoFreqView().
+     * @param {boolean}     [options.autoFreqToggle] - the Auto button of the frequency zoom switches
+     *   autoFreqView on and off instead of fitting once, and the choice is remembered (default: false)
      * @param {HostSpectrogramSettings} [options.spectrogramSettings] - spectrogram settings the host app
      *   fixes, e.g. from its own settings page: { colorScheme, windowSize, overlapLevel, oversamplingLevel,
      *   scale, contrastRangeDb }. They apply over the start preset and the last-used settings; change

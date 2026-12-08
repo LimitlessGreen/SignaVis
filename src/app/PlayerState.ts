@@ -47,6 +47,8 @@ import {
 import { normalizeWaveformDisplay, sameWaveformDisplay, DEFAULT_WAVEFORM_DISPLAY, type WaveformDisplay } from '../domain/waveformScale.ts';
 import { prefs } from '../infrastructure/storage/prefs.ts';
 
+const AUTO_FREQ_KEY = 'aw.autoFreqView';
+
 const WAVEFORM_DISPLAY_KEY = 'aw-waveform-display';
 
 /**
@@ -170,6 +172,8 @@ export class PlayerState {
     bandProfile: BandProfile | null = null;
     /** Zoom the frequency axis to where something happens after loading. */
     autoFreqView = true;
+    /** The Auto button of the frequency zoom switches autoFreqView and the choice is remembered. */
+    autoFreqToggle = false;
     /** Ask how to listen when an ultrasonic recording was loaded (unless a default was remembered). */
     ultrasoundPrompt = true;
     /** Toolbar item 'ultrasound': the listening controls show for ultrasonic recordings only. */
@@ -206,8 +210,11 @@ export class PlayerState {
         if (!WaveSurfer && !options.engine) throw new Error('PlayerState: WaveSurfer reference or options.engine required');
 
         this.container = container;
+        this.autoFreqToggle = options.autoFreqToggle === true;
         this.autoFreqView = options.autoFreqView !== false;
+        if (this.autoFreqToggle) this.autoFreqView = prefs.flag(AUTO_FREQ_KEY, this.autoFreqView);
         this.d = this._queryDom(container);
+        if (this.autoFreqToggle) this._updateAutoFreqButton();
         /** @type {import('../infrastructure/storage/IStorage.ts').IStorage} */
         this._storage = options.storage ?? new LocalStorageAdapter();
         // Before any listener: invalid settings throw here, with nothing to clean up.
@@ -1148,10 +1155,22 @@ export class PlayerState {
         this._emit('viewmodechange', { mode: next });
     }
 
-    /** Zoom the frequency axis to 0 … top of the activity (no-op when it spans the whole range). */
+    _updateAutoFreqButton() {
+        if (!this.d.freqAutoBtn) return;
+        this.d.freqAutoBtn.setAttribute('aria-pressed', String(this.autoFreqView));
+        this.d.freqAutoBtn.title = 'Auto frequency range: on fits every recording to where the calls are, off shows the full range';
+    }
+
+    toggleAutoFreqView() {
+        this.options.autoFreqView = !this.autoFreqView;
+        this.setAutoFreqView(!this.autoFreqView);
+        prefs.setFlag(AUTO_FREQ_KEY, this.autoFreqView);
+    }
+
     /** Whether a new spectrogram zooms the frequency view to its content; off shows the full range. */
     setAutoFreqView(on: boolean) {
         this.autoFreqView = on;
+        if (this.autoFreqToggle) this._updateAutoFreqButton();
         if (!this.bandProfile) return;
         if (on) {
             this.applyAutoFreqView();
@@ -1161,6 +1180,7 @@ export class PlayerState {
         }
     }
 
+    /** Zoom the frequency axis to 0 … top of the activity (no-op when it spans the whole range). */
     applyAutoFreqView(): boolean {
         const top = this.bandProfile ? autoViewMaxHz(this.bandProfile) : null;
         const bounded = this.coords.boundedMaxFreq;
@@ -1466,7 +1486,7 @@ export class PlayerState {
 
     /** Chip click: choose (again) how to listen to the ultrasonic recording. */
     _applyUltrasoundSuggestion() {
-        this.openUltrasoundDialog();
+        if (this.ultrasoundPrompt) this.openUltrasoundDialog();
     }
 
     /** After loading a bat recording: apply the remembered listening mode, or ask. */
@@ -1474,9 +1494,11 @@ export class PlayerState {
         const info = this.ultrasoundInfo;
         // Already slowed down by the detector (GUANO TE): audible as it is.
         if (!info?.isUltrasonic || info.storedExpansion > 1) return;
+        // Without the dialog a remembered mode could not be changed any more.
+        if (!this.ultrasoundPrompt) return;
         const remembered = loadUltrasoundDefault();
         if (remembered) this._applyUltrasoundChoice(remembered);
-        else if (this.ultrasoundPrompt) this.openUltrasoundDialog();
+        else this.openUltrasoundDialog();
     }
 
     _applyUltrasoundChoice(choice: UltrasoundChoice) {
@@ -1538,10 +1560,12 @@ export class PlayerState {
         }
         if (!show) return;
         const peak = info!.peakHz != null ? ` ≈ ${(info!.peakHz / 1000).toFixed(0)} kHz` : '';
-        chip.textContent = plain ? `Ultrasound${peak} — listen…` : `Ultrasound${peak}`;
+        chip.disabled = !this.ultrasoundPrompt;
+        chip.textContent = plain && this.ultrasoundPrompt ? `Ultrasound${peak} — listen…` : `Ultrasound${peak}`;
         chip.classList.toggle('ultrasound-chip--set', !plain);
         chip.title = `Ultrasonic recording detected (${info!.source === 'guano' ? 'GUANO metadata' : 'spectrum'}). `
-            + 'Click to choose how to listen (heterodyne, time expansion, …) with a preview.';
+            + (this.ultrasoundPrompt ? 'Click to choose how to listen (heterodyne, time expansion, …) with a preview.' : '');
+        chip.title = chip.title.trim();
     }
 
     _toggleMute() {

@@ -74,6 +74,7 @@
   padding: 0 10px;
   white-space: nowrap;
   &[hidden] { display: none; }
+  &:disabled { cursor: default; opacity: 1; }
 }
 
 // Setting of the listening mode (tuned frequency, divisor) next to the mode select
@@ -175,6 +176,7 @@
 }
 .zoom-auto-btn:hover { border-color: var(--color-accent); color: var(--color-accent); }
 .zoom-auto-btn.zoom-auto-none { opacity: 0.45; }
+.zoom-auto-btn[aria-pressed="true"] { border-color: var(--color-accent); background: var(--color-accent); color: var(--color-on-accent, #fff); }
 
 .icon-btn {
   background: none;
