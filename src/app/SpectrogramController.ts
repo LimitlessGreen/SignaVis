@@ -1473,6 +1473,18 @@ export class SpectrogramController extends EventTarget {
         this.colorizer.dispose();
         this._wasmSvc?.then((svc) => svc.dispose(), () => {});
         this._wasmSvc = null;
+        // A run still going must not finish into a destroyed player, and whoever still holds on
+        // to it (a late callback) must not keep the recording in memory.
+        this._generateSeq++;
+        this._tileManager?.dispose();
+        this._tileManager = null;
+        this._audioBuffer = null;
+        this._sourceFile = null;
+        this._data = null;
+        this._baseCanvas = null;
+        this._grayInfo = null;
+        this._spectralFeatures = null;
+        this._ridges = null;
     }
 
     // ── Private helpers ──────────────────────────────────────────────

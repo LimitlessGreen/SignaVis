@@ -46,6 +46,7 @@ import {
 } from '../shared/channels.ts';
 import { normalizeWaveformDisplay, sameWaveformDisplay, DEFAULT_WAVEFORM_DISPLAY, type WaveformDisplay } from '../domain/waveformScale.ts';
 import { prefs } from '../infrastructure/storage/prefs.ts';
+import { releaseThemeRedraw } from '../ui/components/waveform/waveform.ts';
 
 const AUTO_FREQ_KEY = 'aw.autoFreqView';
 
@@ -913,6 +914,8 @@ export class PlayerState {
         this._presets.dispose();
         this._spectro.destroy();
         this._engine.destroy();
+        for (const c of [this.d.amplitudeCanvas, this.d.overviewCanvas, this.d.overviewDetailCanvas]) releaseThemeRedraw(c);
+        this._spectroGenerationFor = null;
     }
 
     // ═════════════════════════════════════════════════════════════════

@@ -162,12 +162,32 @@ async function ensurePlayer() {
   const opts = Object.assign({ WaveSurfer: window.WaveSurfer }, __OPTIONS__);
   state.player = new mod.BirdNETPlayer(host, opts);
   await state.player.ready;
+  releaseOnRemoval();
   state.player.on('ready', () => trigger('load'));
   // The page can follow the playhead (e.g. mark the table rows it is in).
   state.player.on('timeupdate', (e) => element.dispatchEvent(new CustomEvent('signavis-timeupdate', {
     bubbles: true, detail: { currentTime: Number(e.detail?.currentTime ?? state.player.currentTime) || 0 },
   })));
   return state.player;
+}
+
+// Gradio takes an invisible component out of the page and later starts this script anew:
+// the player left behind would keep its audio and spectrogram in memory.
+function releaseOnRemoval() {
+  if (typeof MutationObserver === 'undefined') return;
+  let timer = 0;
+  const observer = new MutationObserver(() => {
+    if (element.isConnected) { clearTimeout(timer); timer = 0; return; }
+    timer ||= setTimeout(() => {
+      timer = 0;
+      if (element.isConnected) return;
+      observer.disconnect();
+      const player = state.player;
+      Object.assign(state, { player: null, src: null, labels: null, select: null, spectrogram: null });
+      player?.destroy();
+    }, 1000);
+  });
+  observer.observe(document.body, { childList: true, subtree: true });
 }
 
 function toLabels(detections) {
@@ -193,7 +213,7 @@ async function sync() {
   element.querySelector('.signavis-root').style.display = v.src ? '' : 'none';
   // Without audio the component keeps some height, so Gradio's progress shows on it.
   element.style.minHeight = v.src ? '' : '120px';
-  if (!v.src) return;
+  if (!v.src || element.isConnected === false) return;
   const player = await ensurePlayer();
   // Before loading, so a hidden spectrogram is never computed.
   if (v.viewMode && v.viewMode !== player.viewMode) player.setViewMode(v.viewMode);
