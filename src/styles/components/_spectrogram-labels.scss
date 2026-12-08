@@ -611,12 +611,146 @@
 
 /* Dense mode (from N stacked lanes, player option labelDenseLanes, default 5): unselected strips
    become thin strokes; the name shows on hover / selection / once accepted. */
-.label-lanes-dense .spectrogram-label-region--lane.spectrogram-label-region--lane.suggestion:not(:hover):not(.selected):not(.focused) {
+/* Overlapping windows of one species share a lane (laneLayout.ts): opaque, the earlier on top,
+   so the first shows the name and each later one its tail. */
+.spectrogram-label-region.spectrogram-label-region--lane.spectrogram-label-region--lane.lane-run {
+    --lane-bg: rgb(13, 18, 27);
+    z-index: var(--lane-z, auto);
+    &:not(.has-conf) { background: var(--lane-bg); }
+    &:not(.lane-run-name):not(.selected):not(.lane-thin) .spectrogram-label-text { visibility: hidden; }
+    &.lane-run-name { z-index: 9000; }
+    &.lane-run-name:not(.lane-thin) .spectrogram-label-text {
+        width: calc(100% - var(--label-text-dx, 0px));
+        transform: translateX(var(--label-text-dx, 0));
+    }
+    // Above every run, however long
+    &.selected { z-index: 10000; }
+}
+
+/* More lanes than names fit: thin strips in the species colour. The name hangs below the hovered
+   or selected one, out of the way of the pointer, so the strips next to it stay reachable. */
+.spectrogram-label-region.spectrogram-label-region--lane.spectrogram-label-region--lane.lane-thin {
+    min-height: 0;
+    border-width: 0;
+    border-radius: 1px;
+    box-shadow: none;
+    background: color-mix(in srgb, var(--label-c) 75%, rgb(2, 6, 23));
+    &::before { display: none; }
+    &.lane-run:not(.selected) { border-right: 1px solid rgb(2, 6, 23); }
+    .spectrogram-label-text { display: none; }
+    &:hover, &:focus-visible, &.focused, &.selected {
+        z-index: 10001;
+        background: var(--label-c);
+        outline: 1px solid #fff;
+        .spectrogram-label-text {
+            display: flex;
+            visibility: visible;
+            position: absolute;
+            left: 0;
+            top: calc(100% + 2px);
+            width: max-content;
+            max-width: 320px;
+            height: 16px;
+            transform: translateX(var(--label-text-dx, 0));
+            border-radius: 3px;
+            background: rgba(0, 0, 0, 0.88);
+            color: #fff;
+            pointer-events: none;
+        }
+    }
+    &.lane-run:hover:not(.selected) { z-index: var(--lane-z, auto); }
+}
+
+.label-lanes-dense .spectrogram-label-region--lane.spectrogram-label-region--lane.suggestion:not(.lane-thin):not(:hover):not(.selected):not(.focused) {
     height: 7px !important;
     border: 1px solid color-mix(in srgb, var(--label-c) 70%, transparent);
     background: color-mix(in srgb, var(--label-c) 35%, rgba(2, 6, 23, 0.7));
     box-shadow: none;
     .spectrogram-label-text { display: none; }
+}
+
+/* Group strips (laneGroups.ts): the labels of a stretch of time whose names do not fit. */
+.lane-groups { position: absolute; inset: 0; z-index: 10002; pointer-events: none; }
+.lane-group, .lane-group-row {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    margin: 0;
+    border: 0;
+    font: inherit;
+    font-size: 11px;
+    line-height: 1;
+    color: #fff;
+    text-align: left;
+    cursor: pointer;
+    pointer-events: auto;
+}
+.lane-group {
+    position: absolute;
+    top: 2px;
+    height: 16px;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0;
+    padding: 0;
+    overflow: hidden;
+    border: 1px solid rgba(255, 255, 255, 0.35);
+    border-radius: 3px;
+    background: rgba(13, 18, 27, 0.85);
+    &:hover, &[aria-expanded="true"] { border-color: #fff; background: rgb(13, 18, 27); }
+}
+.lane-group--count { align-items: center; justify-content: center; }
+.lane-group-line { flex: 1 1 0; display: flex; align-items: center; min-height: 0; padding-right: 1px; }
+// One species: colour bar, name, confidence
+.lane-group-entry {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    height: 100%;
+    padding: 0 8px 0 7px;
+    box-shadow: inset 3px 0 0 var(--label-c);
+    &:first-child { flex-shrink: 1; }
+}
+.lane-group-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.3; }
+.lane-group-conf { flex: none; opacity: 0.85; }
+.lane-group-more { flex: none; margin-left: auto; padding: 1px 5px; border-radius: 2px; background: rgba(255, 255, 255, 0.9); color: #0d121b; font-weight: 700; }
+.lane-group--count .lane-group-more { margin: 0; }
+// The transparent top edge keeps the pointer inside on its way down from the strip, and the
+// hovered label shows through it.
+.lane-group-list {
+    position: absolute;
+    pointer-events: auto;
+    &[hidden] { display: none; }
+}
+.lane-group-rows {
+    max-height: var(--list-h, 200px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 3px;
+    border: 1px solid rgba(255, 255, 255, 0.3);
+    border-radius: 5px;
+    background: rgba(13, 18, 27, 0.95);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.5);
+}
+.lane-group-row {
+    width: 100%;
+    height: 22px;
+    padding: 0 6px 0 9px;
+    border-radius: 3px;
+    background: none;
+    box-shadow: inset 3px 0 0 var(--label-c);
+    .lane-group-conf { margin-left: auto; }
+    &:hover, &:focus-visible { background: rgba(255, 255, 255, 0.16); outline: none; }
+}
+.spectrogram-label-region.spectrogram-label-region--lane.spectrogram-label-region--lane.lane-grouped {
+    pointer-events: none;
+    z-index: 10001;
+    &:not(.focused):not(.selected) { display: none; }
+    // Often too narrow for its name
+    .spectrogram-label-text { width: max-content; min-width: 100%; border-radius: 3px; background: rgba(0, 0, 0, 0.8); }
+    .spectrogram-label-name { flex: none; }
 }
 
 /* Snap preview: where the box comes from (BirdBox call box / signal) */

@@ -31,11 +31,25 @@ function installThemeObserver(canvas: any, redrawFn: () => void) {
     mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-accent'] });
     try {
         const mm = (window as any).matchMedia?.('(prefers-color-scheme: light)') as MediaQueryList | undefined | null;
-        if (mm?.addEventListener) mm.addEventListener('change', () => redrawFn());
-        else if (mm?.addListener) mm.addListener(() => redrawFn());
+        const onChange = () => redrawFn();
+        if (mm?.addEventListener) {
+            mm.addEventListener('change', onChange);
+            canvas._aw_themeOff = () => mm.removeEventListener('change', onChange);
+        } else if (mm?.addListener) {
+            mm.addListener(onChange);
+            canvas._aw_themeOff = () => mm.removeListener(onChange);
+        }
     } catch {}
     canvas._aw_themeObserver = mo;
     canvas._aw_themeRedraw = redrawFn;
+}
+
+/** Ends the theme listeners of a canvas, which would keep the recording drawn on it in memory. */
+export function releaseThemeRedraw(canvas: any) {
+    if (!canvas) return;
+    canvas._aw_themeObserver?.disconnect();
+    canvas._aw_themeOff?.();
+    canvas._aw_themeObserver = canvas._aw_themeOff = canvas._aw_lastRender = null;
 }
 
 // ─── Waveform Timeline (private helper) ─────────────────────────────

@@ -13,6 +13,8 @@ export interface FreqViewportHost {
         zoom(factor: number, centerHz: number): void;
     };
     applyAutoFreqView(): boolean;
+    autoFreqToggle: boolean;
+    toggleAutoFreqView(): void;
     coords: { boundedMaxFreq: number; pixelYToFrequency(y: number): number };
 }
 
@@ -94,6 +96,7 @@ export class FreqViewportController implements UiController {
         on(this.d.freqZoomInBtn, 'click', () => step(1.5));
         on(this.d.freqZoomOutBtn, 'click', () => step(1 / 1.5));
         on(this.d.freqAutoBtn, 'click', () => {
+            if (h.autoFreqToggle) { h.toggleAutoFreqView(); return; }
             if (!h.audioBuffer || h.applyAutoFreqView()) return;
             // Nothing to fit: the activity spans the whole range.
             this.d.freqAutoBtn?.classList.add('zoom-auto-none');

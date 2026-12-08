@@ -276,6 +276,7 @@ export class SpectrogramController extends EventTarget {
 
         // Yield so the "Computing…" overlay is painted before heavy DSP blocks the thread.
         await new Promise(r => requestAnimationFrame(() => setTimeout(r, 0)));
+        if (superseded()) return;
 
         const scale          = d.scaleSelect?.value || 'mel';
         const colourScale    = d.colourScaleSelect?.value || 'dbSquared';
@@ -1473,6 +1474,21 @@ export class SpectrogramController extends EventTarget {
         this.colorizer.dispose();
         this._wasmSvc?.then((svc) => svc.dispose(), () => {});
         this._wasmSvc = null;
+        // A run still going must not finish into a destroyed player, and whoever still holds on
+        // to it (a late callback) must not keep the recording in memory.
+        this._generateSeq++;
+        this._gpuView?.dispose();
+        this._gpuView = null;
+        this._gpuRefused = null;
+        this._tileManager?.dispose();
+        this._tileManager = null;
+        this._audioBuffer = null;
+        this._sourceFile = null;
+        this._data = null;
+        this._baseCanvas = null;
+        this._grayInfo = null;
+        this._spectralFeatures = null;
+        this._ridges = null;
     }
 
     // ── Private helpers ──────────────────────────────────────────────

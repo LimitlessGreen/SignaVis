@@ -11,12 +11,14 @@
 //   4. canvas   (free spectrogram)                 → draw (draw mode or Shift), else the player (seek/pan)
 
 const PLAYER_SELECTOR = '.playhead';
+/** Group strips of the lanes display and their list (laneGroupLayer.ts). */
+const GROUPS_SELECTOR = '.lane-groups';
 const LABEL_SELECTOR = '.spectrogram-label-region';
 
 /** True when a press on `target` belongs to the player, not to the active label tool. */
 export function isPlayerTarget(target: EventTarget | null): boolean {
     const el = target as Element | null;
-    return !!el?.closest?.(PLAYER_SELECTOR);
+    return !!(el?.closest?.(PLAYER_SELECTOR) || el?.closest?.(GROUPS_SELECTOR));
 }
 
 export type PressHit = 'player' | 'label' | 'label-button' | 'locked-label' | 'locked-label-button' | 'canvas';

@@ -188,9 +188,13 @@ export class BirdNETPlayer {
      *   channels. Applies to every player on the page and is remembered (default: the last choice, else 'mix')
      * @param {string[]}    [options.toolbar] - toolbar controls to keep, all others are hidden:
      *   'open', 'transport' (= 'play' + 'seek'), 'play' (play/pause, stop),
-     *   'seek' (jump to start/end, ±5 s), 'time', 'volume', 'listen', 'follow', 'loop', 'crosshair', 'fit',
+     *   'seek' (jump to start/end, ±5 s), 'time', 'volume', 'listen' (listening mode),
+     *   'ultrasound' ('listen' only while an ultrasonic recording is loaded), 'follow', 'loop', 'crosshair', 'fit',
      *   'reset', 'draw', 'stamp', 'snap', 'zoombox', 'zoom', 'settings' (default: all)
      * @param {boolean} [options.labelConfidence] - show each label's confidence next to its name
+     * @param {boolean} [options.ultrasoundPrompt] - ask how to listen when an ultrasonic recording was
+     *   loaded (default: true); the chip in the toolbar opens the same dialog. With false
+     *   there is no dialog and the chip only says what was detected
      * @param {'boxes'|'focus'|'lanes'} [options.labelDisplay] - 'lanes' draws labels without frequency
      *   bounds as stacked strips along the top edge (the selected one also shades its time span);
      *   'focus' draws only the hovered or selected
@@ -209,6 +213,8 @@ export class BirdNETPlayer {
      * @param {boolean}     [options.autoFreqView] - zoom the frequency view to where the recording has
      *   content once its spectrogram is ready; false shows the full range (default: true).
      *   Change it later with setAutoFreqView().
+     * @param {boolean}     [options.autoFreqToggle] - the Auto button of the frequency zoom switches
+     *   autoFreqView on and off instead of fitting once, and the choice is remembered (default: false)
      * @param {HostSpectrogramSettings} [options.spectrogramSettings] - spectrogram settings the host app
      *   fixes, e.g. from its own settings page: { colorScheme, windowSize, overlapLevel, oversamplingLevel,
      *   scale, contrastRangeDb }. They apply over the start preset and the last-used settings; change
@@ -1092,6 +1098,11 @@ export class BirdNETPlayer {
         return () => { stopped = true; stop?.(); };
     }
 
+    /** Whether recordings are fitted now: the option, setAutoFreqView() or the user's switch (autoFreqToggle). */
+    get autoFreqView(): boolean {
+        return this._state?.autoFreqView ?? this.options.autoFreqView !== false;
+    }
+
     /** See options.autoFreqView; applies to the loaded recording at once. */
     setAutoFreqView(on: boolean) {
         this.options.autoFreqView = !!on;
@@ -1349,6 +1360,7 @@ export class BirdNETPlayer {
         const root = this.root;
         if (!root) return;
         const q = (sel: string) => root.querySelector(sel) as HTMLElement | null;
+        const listen = [q('[data-aw="slowdownSelect"]'), q('[data-aw="listenParam"]')];
         const controls: Record<string, Array<HTMLElement | null | undefined>> = {
             open:      [q('[data-aw="openFileBtn"]')],
             play:      [q('[data-aw="playPauseBtn"]'), q('[data-aw="stopBtn"]')],
@@ -1356,7 +1368,7 @@ export class BirdNETPlayer {
                         q('[data-aw="forwardBtn"]'), q('[data-aw="jumpEndBtn"]')],
             time:      [q('[data-aw="timeDisplay"]')],
             volume:    [q('.audio-ctl')],
-            listen:    [q('[data-aw="slowdownSelect"]')],
+            listen:    listen,
             follow:    [q('[data-aw="followToggleBtn"]')],
             loop:      [q('[data-aw="loopToggleBtn"]')],
             crosshair: [q('[data-aw="crosshairToggleBtn"]')],
@@ -1371,6 +1383,10 @@ export class BirdNETPlayer {
             contrast:  [],
         };
         const wanted = new Set(keep);
+        // 'ultrasound': the 'listen' controls, but only while an ultrasonic recording is loaded.
+        if (this._state) this._state.listenOnlyUltrasound = wanted.has('ultrasound') && !wanted.has('listen');
+        if (wanted.has('ultrasound')) wanted.add('listen');
+        this._state?._updateUltrasoundChip();
         if (wanted.has('transport')) { wanted.add('play'); wanted.add('seek'); }
         for (const [key, els] of Object.entries(controls)) {
             if (wanted.has(key)) continue;
@@ -1880,6 +1896,7 @@ export class BirdNETPlayer {
                     const rgb = parseColorToRgb(color);
                     if (rgb) {
                         row.style.setProperty('--label-tint', `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.35)`);
+                        row.style.setProperty('--label-seg', `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.75)`);
                     }
                 }
 
