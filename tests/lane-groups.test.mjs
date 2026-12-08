@@ -1,7 +1,7 @@
 // Read-only 'lanes' display: labels whose names do not fit become group strips.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { groupLanes } from '../src/domain/laneGroups.ts';
+import { groupLanes, entryRows } from '../src/domain/laneGroups.ts';
 
 const at = (n, start = 0, len = 3) => Array.from({ length: n }, (_, i) => ({ id: `${start}-${i}`, start, end: start + len, sp: `s${i}`, confidence: 0.1 + i / 100 }));
 const group = (labels, pps) => groupLanes(labels, 130, pps, (l) => l.sp);
@@ -44,4 +44,12 @@ test('a long label is listed in every group it runs through', () => {
 
 test('a single narrow label stays a label', () => {
     assert.equal(group(at(1), 5).groups.length, 0);
+});
+
+test('a strip names as many species as fit in its rows, with room for the rest as +N', () => {
+    assert.deepEqual(entryRows([100, 100, 100], 300, 30), [3]);
+    assert.deepEqual(entryRows([100, 100, 100], 299, 30), [2, 1]);
+    assert.deepEqual(entryRows(Array(9).fill(100), 210, 30), [2, 2, 1]);
+    assert.deepEqual(entryRows(Array(9).fill(100), 80, 30), [1, 1, 1]);
+    assert.deepEqual(entryRows(Array(9).fill(100), 210, 30, 1), [1]);
 });

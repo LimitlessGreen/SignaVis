@@ -19,6 +19,32 @@ export interface LaneGroup<T> {
     members: T[];
 }
 
+/** Rows of names a group strip may have. */
+export const MAX_GROUP_ROWS = 3;
+
+/**
+ * The number of entries in each row of a group strip. Every row has at least one, shortened if
+ * it must be, and the last leaves room for the "+N" that stands for entries not shown.
+ * @param widths width in px of each entry
+ * @param more width of the "+N"
+ */
+export function entryRows(widths: number[], available: number, more: number, maxRows = MAX_GROUP_ROWS): number[] {
+    const fill = (from: number, room: number) => {
+        let n = 0;
+        let used = 0;
+        while (from + n < widths.length && (n === 0 || used + widths[from + n] <= room)) used += widths[from + n++];
+        return n;
+    };
+    const rows: number[] = [];
+    for (let next = 0; next < widths.length && rows.length < maxRows;) {
+        let n = fill(next, available);
+        if (rows.length === maxRows - 1 && next + n < widths.length) n = fill(next, available - more);
+        rows.push(n);
+        next += n;
+    }
+    return rows;
+}
+
 const conf = (l: GroupableLabel) => (Number.isFinite(l.confidence) ? Number(l.confidence) : -1);
 
 /**

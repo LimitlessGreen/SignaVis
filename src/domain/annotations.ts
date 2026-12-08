@@ -15,7 +15,7 @@ import { labelChannel } from '../shared/channels.ts';
 import { labelColorForName } from './labelColors.ts';
 import { labelProps } from './labelFields.ts';
 import { layoutLanes, LANE_H, LANE_GAP, type LanePlace } from './laneLayout.ts';
-import { groupLanes, type LaneGroup } from './laneGroups.ts';
+import { groupLanes, MAX_GROUP_ROWS, type LaneGroup } from './laneGroups.ts';
 import { LaneGroupLayer } from './laneGroupLayer.ts';
 
 
@@ -1955,15 +1955,21 @@ export class SpectrogramLabelLayer extends AnnotationLayerBase {
         this._laneGroups = groups;
         const { places, maxLanes } = layoutLanes(items.filter((l) => !grouped.has(l.id)), budget, groupOf);
         this._lanes = places;
+        const rows = this._groupRows(canvasHeight);
         for (const id of grouped) {
             places.set(id, {
-                lane: 1, top: LANE_GAP + LANE_H, height: LANE_H - LANE_GAP,
+                lane: rows, top: LANE_GAP + rows * LANE_H, height: LANE_H - LANE_GAP,
                 thin: false, run: false, follows: false, z: 0, grouped: true,
             });
         }
         // Dense mode: from this many stacked lanes, unselected strips shrink to thin strokes
         const dense = this._denseFrom('labelDenseLanes');
         this.overlay?.classList?.toggle('label-lanes-dense', maxLanes >= dense);
+    }
+
+    /** Rows of names in a group strip: fewer in a low spectrogram. */
+    _groupRows(canvasHeight: number): number {
+        return clamp(Math.floor(canvasHeight / (5 * LANE_H)), 1, MAX_GROUP_ROWS);
     }
 
     _renderLaneGroups(width: number, height: number) {
@@ -1973,6 +1979,7 @@ export class SpectrogramLabelLayer extends AnnotationLayerBase {
                 hover: (id) => this.dispatchEvent(new CustomEvent('labelfocus', { detail: { id, source: 'spectrogram', interaction: 'hover' } })),
                 click: (label) => this._clickLabel(label),
                 colorOf: (label) => getOverlayColorStyle(label.color)?.edge ?? '#94a3b8',
+                rows: () => this._groupRows(this.overlay?.offsetHeight ?? 0),
                 view: () => {
                     const sc = this._scrollEl();
                     return { left: sc?.scrollLeft ?? 0, width: sc?.clientWidth ?? 0, height: this.overlay?.offsetHeight ?? 0 };

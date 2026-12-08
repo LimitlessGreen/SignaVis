@@ -1,10 +1,16 @@
 // Group strips of the 'lanes' label display (laneGroups.ts) and the species list that opens on
 // one: while it is hovered, or until a click elsewhere or Esc once it was clicked.
 
-import { MIN_NAME_W, type LaneGroup } from './laneGroups.ts';
+import { LANE_GAP, LANE_H } from './laneLayout.ts';
+import { MIN_NAME_W, entryRows, type LaneGroup } from './laneGroups.ts';
 
-/** Room for a name, its confidence and the number of further species. */
-const FULL_W = 96;
+/** Around the text of an entry: colour bar, gaps, the line to the next one. */
+const ENTRY_PAD = 19;
+/** The "+N" badge, its gaps and the padding of the strip. */
+const MORE_W = 36;
+/** Narrower strips leave out the confidences. */
+const MIN_CONF_W = 110;
+const FONT = '11px sans-serif';
 const LIST_W = 240;
 const OPEN_MS = 80;
 const CLOSE_MS = 250;
@@ -18,6 +24,8 @@ export interface LaneGroupHost {
     hover(id: string | null): void;
     click(label: GroupLabel): void;
     colorOf(label: GroupLabel): string;
+    /** Rows of names a strip may have. */
+    rows(): number;
     /** Visible part of the overlay, in overlay px. */
     view(): { left: number; width: number; height: number };
 }
@@ -26,6 +34,16 @@ export interface PlacedGroup { group: LaneGroup<GroupLabel>; left: number; width
 
 const percent = (l: GroupLabel) => (Number.isFinite(l.confidence) ? `${Math.round(Number(l.confidence) * 100)}%` : '');
 const keyOf = (g: LaneGroup<GroupLabel>) => `${g.start.toFixed(3)}|${g.members.map((m) => m.id).join(',')}`;
+
+let measure: CanvasRenderingContext2D | null | undefined;
+/** Text width in px, rounded up a little: the strip's font can differ from FONT. */
+function textWidth(text: string): number {
+    if (measure === undefined) {
+        measure = document.createElement('canvas').getContext('2d');
+        if (measure) measure.font = FONT;
+    }
+    return Math.ceil((measure?.measureText(text).width ?? text.length * 6.5) * 1.06);
+}
 
 function span(className: string, text: string): HTMLElement {
     const el = document.createElement('span');
@@ -92,23 +110,43 @@ export class LaneGroupLayer {
     }
 
     #strip(key: string, { group, left, width }: PlacedGroup, showConfidence: boolean): HTMLElement {
-        const [top, ...others] = group.members;
+        const { members } = group;
+        const rows = this.#host.rows();
         const el = document.createElement('button');
         el.type = 'button';
         el.className = 'lane-group';
         el.style.left = `${left}px`;
         el.style.width = `${width}px`;
-        el.style.setProperty('--label-c', this.#host.colorOf(top));
         el.setAttribute('aria-haspopup', 'true');
         el.setAttribute('aria-expanded', String(key === this.#openKey));
         el.setAttribute('aria-label', group.members.map((m) => `${m.label || 'Label'} ${percent(m)}`.trim()).join(', '));
-        if (others.length && width < MIN_NAME_W) {
+        if (members.length > 1 && width < MIN_NAME_W) {
             el.classList.add('lane-group--count');
-            el.append(span('lane-group-more', String(group.members.length)));
+            el.append(span('lane-group-more', String(members.length)));
         } else {
-            el.append(span('lane-group-name', top.label || 'Label'));
-            if (showConfidence && width >= FULL_W) el.append(span('lane-group-conf', percent(top)));
-            if (others.length) el.append(span('lane-group-more', `+${others.length}`));
+            // A short name says more than the confidence of a cut-off one.
+            const withConf = showConfidence && width >= MIN_CONF_W;
+            const widths = members.map((m) => ENTRY_PAD + textWidth(m.label || 'Label')
+                + (withConf && percent(m) ? 4 + textWidth(percent(m)) : 0));
+            const counts = entryRows(widths, width - 4, MORE_W, rows);
+            let shown = 0;
+            let row: HTMLElement = el;
+            for (const [i, m] of members.entries()) {
+                if (i === shown) {
+                    const count = counts[el.children.length];
+                    if (!count) break;
+                    shown += count;
+                    row = span('lane-group-line', '');
+                    el.append(row);
+                }
+                const entry = span('lane-group-entry', '');
+                entry.style.setProperty('--label-c', this.#host.colorOf(m));
+                entry.append(span('lane-group-name', m.label || 'Label'));
+                if (withConf && percent(m)) entry.append(span('lane-group-conf', percent(m)));
+                row.append(entry);
+            }
+            el.style.height = `${el.children.length * LANE_H - LANE_GAP}px`;
+            if (shown < members.length) row.append(span('lane-group-more', `+${members.length - shown}`));
         }
         el.addEventListener('pointerenter', (e) => {
             if (e.pointerType === 'touch' || this.#pinned) return;
@@ -149,17 +187,23 @@ export class LaneGroupLayer {
         }
         this.#list.replaceChildren(rows);
         this.#list.hidden = false;
-        this.#placeList();
         this.#markOpen();
+        this.#placeList();
     }
 
     #placeList() {
         const placed = this.#groups.get(this.#openKey!)!;
         const view = this.#host.view();
         const max = Math.max(view.left, view.left + view.width - LIST_W - 4);
+        const strip = this.el.querySelector<HTMLElement>('.lane-group[aria-expanded="true"]');
+        const bottom = LANE_GAP + (strip?.offsetHeight ?? LANE_H - LANE_GAP);
+        // The hovered label shows below the tallest strip, above the list.
+        const top = LANE_GAP + (this.#host.rows() + 1) * LANE_H;
+        this.#list.style.top = `${bottom}px`;
+        this.#list.style.paddingTop = `${top - bottom}px`;
         this.#list.style.width = `${LIST_W}px`;
         this.#list.style.left = `${Math.min(max, Math.max(view.left + 4, placed.left))}px`;
-        this.#list.style.setProperty('--list-h', `${Math.max(60, view.height - 46)}px`);
+        this.#list.style.setProperty('--list-h', `${Math.max(60, view.height - top - 4)}px`);
     }
 
     #closeSoon() {
