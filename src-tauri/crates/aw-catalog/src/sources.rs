@@ -50,14 +50,27 @@ pub(crate) fn attach_batch(conn: &Connection, source_id: i64, import_id: i64) ->
     Ok(())
 }
 
-/// Recordings already in the catalog that `source_id` delivered again (e.g. the same session).
-pub(crate) fn attach_recordings(conn: &Connection, source_id: i64, recording_ids: &[i64]) -> Result<usize> {
-    let mut st = conn.prepare_cached(
-        "INSERT OR IGNORE INTO source_recording(source_id, recording_id, import_id, first_seen_ms) VALUES (?1, ?2, NULL, ?3)")?;
+/// Recordings already in the catalog that `source_id` delivered too (e.g. the same session): a batch
+/// of its own if any of them is new from this source.
+pub(crate) fn attach_recordings(conn: &Connection, source_id: i64, run_key: &str, what: &str, recording_ids: &[i64]) -> Result<usize> {
+    let mut new = Vec::new();
+    {
+        let mut has = conn.prepare_cached("SELECT 1 FROM source_recording WHERE source_id = ?1 AND recording_id = ?2")?;
+        for id in recording_ids { if !has.exists(params![source_id, id])? { new.push(*id); } }
+    }
+    if new.is_empty() { return Ok(0); }
+    let tx = conn.unchecked_transaction()?;
     let t = now_ms();
-    let mut n = 0;
-    for id in recording_ids { n += st.execute(params![source_id, id, t])?; }
-    Ok(n)
+    tx.execute("INSERT INTO import_batch(uid, created_at, root_id, source, pattern, source_id, run_key)
+                SELECT ?1, ?2, root_id, 'birdnet-live', ?3, id, ?4 FROM source WHERE id = ?5",
+        params![new_uid(), t, what, run_key, source_id])?;
+    let batch = tx.last_insert_rowid();
+    for id in &new {
+        tx.execute("INSERT INTO source_recording(source_id, recording_id, import_id, first_seen_ms) VALUES (?1, ?2, ?3, ?4)",
+            params![source_id, id, batch, t])?;
+    }
+    tx.commit()?;
+    Ok(new.len())
 }
 
 /// A run of the source finished (`error` = why it failed).
@@ -106,7 +119,7 @@ pub struct SourceInfo {
     pub recordings: i64,
     pub last_run_ms: Option<i64>,
     pub last_error: Option<String>,
-    /// Newest import batch of this source and how many recordings it brought.
+    /// Newest import of this source that brought recordings, and how many.
     pub last_import_ms: Option<i64>,
     pub last_import_recordings: i64,
 }
@@ -115,7 +128,7 @@ pub fn list(cat: &Catalog) -> Result<Vec<SourceInfo>> {
     let mut st = cat.conn.prepare(
         "SELECT s.id, s.uid, s.kind, s.format, s.name, s.root_id, s.config_json, s.last_run_ms, s.last_error,
                 (SELECT COUNT(*) FROM source_recording sr WHERE sr.source_id = s.id),
-                (SELECT MAX(created_at) FROM import_batch b WHERE b.source_id = s.id)
+                (SELECT MAX(b.created_at) FROM source_recording sr JOIN import_batch b ON b.id = sr.import_id WHERE sr.source_id = s.id)
          FROM source s ORDER BY s.created_at, s.id")?;
     let mut out: Vec<SourceInfo> = st.query_map([], |r| Ok(SourceInfo {
         id: r.get(0)?, uid: r.get(1)?, kind: r.get(2)?, format: r.get(3)?, name: r.get(4)?, root_id: r.get(5)?,
@@ -124,10 +137,11 @@ pub fn list(cat: &Catalog) -> Result<Vec<SourceInfo>> {
     }))?.collect::<std::result::Result<_, _>>()?;
     for s in &mut out {
         if let Some(t) = s.last_import_ms {
-            // A run imports in several batches (one per BirdNET Live session): count those of the last minute.
+            // One import can write several batches (one per BirdNET Live session).
             s.last_import_recordings = cat.conn.query_row(
                 "SELECT COUNT(*) FROM source_recording sr JOIN import_batch b ON b.id = sr.import_id
-                 WHERE sr.source_id = ?1 AND b.created_at >= ?2", params![s.id, t - 60_000], |r| r.get(0))?;
+                 WHERE sr.source_id = ?1 AND (b.created_at = ?2 OR b.run_key IN (SELECT n.run_key FROM import_batch n
+                   JOIN source_recording y ON y.import_id = n.id WHERE y.source_id = ?1 AND n.created_at = ?2))", params![s.id, t], |r| r.get(0))?;
         }
     }
     Ok(out)
@@ -219,10 +233,18 @@ mod tests {
         let last = all.last_import.unwrap();
         assert_eq!((last.recordings, last.source_id, last.ids.len()), (1, Some(all.sources[1].id), 1));
         assert_eq!(facets(&cat, &Filter { import_ids: last.ids.clone(), ..Default::default() }).unwrap().total, 1);
-        // one run in several batches (BirdNET Live: one per session) is one import
+        // two imports are two, however close together; batches of one call are one
         import_scanned(&mut cat, a, &[f("A/20260503_050000.wav")], &profile()).unwrap();
         import_scanned(&mut cat, a, &[f("A/20260504_050000.wav")], &profile()).unwrap();
         let last = facets(&cat, &Filter::default()).unwrap().last_import.unwrap();
+        assert_eq!((last.recordings, last.ids.len(), last.source_id), (1, 1, Some(moor)));
+        cat.conn.execute("UPDATE import_batch SET run_key = 'k' WHERE id IN (SELECT id FROM import_batch ORDER BY id DESC LIMIT 2)", []).unwrap();
+        let last = facets(&cat, &Filter::default()).unwrap().last_import.unwrap();
         assert_eq!((last.recordings, last.ids.len(), last.source_id), (2, 2, Some(moor)));
+        // an empty rescan does not move the source's last import
+        let before = list(&cat).unwrap()[0].last_import_ms;
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        import_scanned(&mut cat, a, &[f("A/20260504_050000.wav")], &profile()).unwrap();
+        assert_eq!((list(&cat).unwrap()[0].last_import_ms, list(&cat).unwrap()[0].last_import_recordings), (before, 2));
     }
 }

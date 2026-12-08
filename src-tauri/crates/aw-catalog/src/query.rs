@@ -1,7 +1,7 @@
 //! Library queries: filter, keyset-paged listing, facets, calendar heatmap.
 
 use crate::{Catalog, Result};
-use rusqlite::{ToSql, params_from_iter};
+use rusqlite::{OptionalExtension, ToSql, params_from_iter};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -315,8 +315,6 @@ pub struct LastImport {
     pub source_id: Option<i64>,
 }
 
-/// Batches of one source that follow each other this closely belong to the same import run.
-const RUN_GAP_MS: i64 = 5 * 60 * 1000;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -391,24 +389,24 @@ pub fn facets(cat: &Catalog, f: &Filter) -> Result<Facets> {
     Ok(Facets { total, bytes, seconds, first_ms, last_ms, no_start, review_open, review_done, sites, devices, tags, days, hours, center, sources, last_import })
 }
 
-/// Newest import run that brought recordings (new, or seen again from another source): the newest
-/// such batch and the batches of the same source just before it.
+/// Newest import that brought recordings (new, or seen again from another source): the newest such
+/// batch and the others of the same import call.
 pub fn last_import(cat: &Catalog) -> Result<Option<LastImport>> {
-    let mut st = cat.conn.prepare(
-        "SELECT b.id, b.created_at, b.source_id FROM import_batch b
-         WHERE EXISTS (SELECT 1 FROM asset a WHERE a.import_id = b.id) OR EXISTS (SELECT 1 FROM source_recording x WHERE x.import_id = b.id)
-         ORDER BY b.created_at DESC, b.id DESC LIMIT 1000")?;
-    let rows: Vec<(i64, i64, Option<i64>)> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-        .collect::<std::result::Result<_, _>>()?;
-    let Some(&(_, mut t, source_id)) = rows.first() else { return Ok(None) };
-    let mut ids = Vec::new();
-    for &(id, at, src) in &rows {
-        if src != source_id || t - at > RUN_GAP_MS { break; }
-        ids.push(id);
-        t = at;
+    const BROUGHT: &str = "(EXISTS (SELECT 1 FROM asset a WHERE a.import_id = b.id) OR EXISTS (SELECT 1 FROM source_recording x WHERE x.import_id = b.id))";
+    let newest: Option<(i64, i64, Option<i64>, Option<String>)> = cat.conn.query_row(
+        &format!("SELECT b.id, b.created_at, b.source_id, b.run_key FROM import_batch b WHERE {BROUGHT} ORDER BY b.created_at DESC, b.id DESC LIMIT 1"),
+        [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).optional()?;
+    let Some((id, mut created_ms, source_id, run_key)) = newest else { return Ok(None) };
+    let mut ids = vec![id];
+    if let Some(k) = run_key {
+        let rows: Vec<(i64, i64)> = cat.conn.prepare(
+            &format!("SELECT b.id, b.created_at FROM import_batch b WHERE b.run_key = ?1 AND {BROUGHT} ORDER BY b.created_at DESC, b.id DESC"))?
+            .query_map([&k], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<std::result::Result<_, _>>()?;
+        created_ms = rows.last().map_or(created_ms, |r| r.1);
+        ids = rows.into_iter().map(|r| r.0).collect();
     }
     let recordings = facets_count(cat, &Filter { import_ids: ids.clone(), ..Default::default() })?;
-    Ok(Some(LastImport { ids, created_ms: t, recordings, source_id }))
+    Ok(Some(LastImport { ids, created_ms, recordings, source_id }))
 }
 
 fn facets_count(cat: &Catalog, f: &Filter) -> Result<i64> {

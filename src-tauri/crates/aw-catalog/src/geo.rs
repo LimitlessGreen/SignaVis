@@ -86,8 +86,15 @@ pub fn parse_gpx(text: &str) -> Result<(Vec<TrackPoint>, usize, usize)> {
 }
 
 pub fn save_track(cat: &mut Catalog, name: &str, source: Option<&str>, device_id: Option<i64>, pts: &[TrackPoint]) -> Result<i64> {
-    if pts.is_empty() { return Err("the track has no points with a time".into()); }
     let tx = cat.conn.transaction()?;
+    let id = save_track_in(&tx, name, source, device_id, pts)?;
+    tx.commit()?;
+    Ok(id)
+}
+
+/// `save_track` as part of a larger transaction.
+pub(crate) fn save_track_in(tx: &rusqlite::Transaction, name: &str, source: Option<&str>, device_id: Option<i64>, pts: &[TrackPoint]) -> Result<i64> {
+    if pts.is_empty() { return Err("the track has no points with a time".into()); }
     tx.execute("INSERT INTO track(uid, name, source, device_id, start_ms, end_ms, n_points, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         params![new_uid(), name, source, device_id, pts[0].t_ms, pts[pts.len() - 1].t_ms, pts.len() as i64, now_ms()])?;
     let id = tx.last_insert_rowid();
@@ -95,7 +102,6 @@ pub fn save_track(cat: &mut Catalog, name: &str, source: Option<&str>, device_id
         let mut ins = tx.prepare("INSERT INTO track_point(track_id, t_ms, lat, lon, alt) VALUES (?1, ?2, ?3, ?4, ?5)")?;
         for p in pts { ins.execute(params![id, p.t_ms, p.lat, p.lon, p.alt])?; }
     }
-    tx.commit()?;
     Ok(id)
 }
 
@@ -310,8 +316,11 @@ pub struct MapDetections {
     pub classes: Vec<(String, i64)>,
 }
 
-const DET_LAT: &str = "COALESCE(dt.lat, r.lat, (SELECT lat FROM site WHERE id = r.site_id))";
-const DET_LON: &str = "COALESCE(dt.lon, r.lon, (SELECT lon FROM site WHERE id = r.site_id))";
+// Both coordinates from the same place: an incomplete pair is no position.
+const DET_LAT: &str = "CASE WHEN dt.lat IS NOT NULL AND dt.lon IS NOT NULL THEN dt.lat WHEN r.lat IS NOT NULL AND r.lon IS NOT NULL THEN r.lat
+    ELSE (SELECT lat FROM site WHERE id = r.site_id AND lon IS NOT NULL) END";
+const DET_LON: &str = "CASE WHEN dt.lat IS NOT NULL AND dt.lon IS NOT NULL THEN dt.lon WHEN r.lat IS NOT NULL AND r.lon IS NOT NULL THEN r.lon
+    ELSE (SELECT lon FROM site WHERE id = r.site_id AND lat IS NOT NULL) END";
 
 /// FROM … WHERE for detections with a position: of the filtered recordings, at least `min_score`, not rejected;
 /// the library's species filter and `class` narrow them.
@@ -327,7 +336,7 @@ fn detection_base(cat: &Catalog, f: &query::Filter, min_score: f64, class: Optio
         if let Some(run) = df.run_id { cond.push_str(" AND dt.run_id = ?"); p.push(Box::new(run)); }
     }
     if let Some(c) = class { cond.push_str(" AND dt.class = ?"); p.push(Box::new(c.to_string())); }
-    Ok((format!("{from} JOIN detection dt ON dt.recording_id = r.id WHERE {w} AND {cond} AND {DET_LAT} IS NOT NULL"), p))
+    Ok((format!("{from} JOIN detection dt ON dt.recording_id = r.id WHERE {w} AND {cond} AND ({DET_LAT}) IS NOT NULL"), p))
 }
 
 /// One heatmap cell: south-west corner, detections and distinct species in it.
@@ -344,7 +353,7 @@ pub struct DetectionGrid { pub cells: Vec<DetectionCell>, pub cell_deg: f64 }
 pub fn detection_grid(cat: &Catalog, f: &query::Filter, min_score: f64, class: Option<&str>, cell_deg: f64) -> Result<DetectionGrid> {
     let (base, p) = detection_base(cat, f, min_score, class)?;
     let mut cell = if cell_deg > 0.0 { cell_deg } else { 0.001 };
-    let key = |c: f64| format!("CAST({DET_LAT} / {c} + 1e7 AS INTEGER), CAST({DET_LON} / {c} + 1e7 AS INTEGER)");
+    let key = |c: f64| format!("CAST(({DET_LAT}) / {c} + 1e7 AS INTEGER), CAST(({DET_LON}) / {c} + 1e7 AS INTEGER)");
     for _ in 0..40 {
         let n: i64 = cat.conn.query_row(&format!("SELECT COUNT(*) FROM (SELECT 1 {base} GROUP BY {})", key(cell)), params_from_iter(p.iter()), |r| r.get(0))?;
         if n <= MAX_CELLS { break; }
@@ -369,9 +378,9 @@ pub fn map_detections(cat: &Catalog, f: &query::Filter, min_score: f64, limit: i
         .query_map(params_from_iter(p.iter()), |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<std::result::Result<_, _>>()?;
     let mut st = cat.conn.prepare(&format!(
         "SELECT dt.id, dt.recording_id, dt.run_id, dt.class, dt.score, {lat}, {lon}, COALESCE(dt.alt, r.alt),
-                r.start_ms + CAST(dt.t0 * 1000 AS INTEGER), dt.t0,
+                COALESCE(dt.t_ms, r.start_ms + CAST(dt.t0 * 1000 AS INTEGER)), dt.t0,
                 CASE WHEN EXISTS (SELECT 1 FROM label l WHERE l.detection_id = dt.id) THEN 'accepted' ELSE COALESCE(dt.review, 'open') END,
-                dt.lat IS NOT NULL
+                dt.lat IS NOT NULL AND dt.lon IS NOT NULL
          {base} ORDER BY dt.score DESC, dt.id LIMIT {}", limit.max(0)))?;
     let detections = st.query_map(params_from_iter(p.iter()), |r| Ok(MapDetection {
         id: r.get(0)?, recording_id: r.get(1)?, run_id: r.get(2)?, class: r.get(3)?, score: r.get(4)?, lat: r.get(5)?, lon: r.get(6)?,

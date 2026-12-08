@@ -783,10 +783,13 @@ pub async fn catalog_birdnet_live_import(
 /// BirdNET Live folder → catalog; also used without a window (online folders in the background).
 pub(crate) fn import_birdnet_live_folder(cat: &mut aw_catalog::Catalog, project_root: &Path, src: &Path) -> Result<aw_catalog::birdnet_live::ImportReport, String> {
     if !src.is_dir() { return Err(format!("not a folder: {}", src.display())); }
+    // Mirrors have a name of their own per online folder; folders you choose may share one.
+    let is_mirror = src.starts_with(project_root.join(crate::webdav_source::MIRROR_DIR));
     let managed = aw_catalog::birdnet_live::default_managed_dir(project_root, src);
+    let managed = if is_mirror { managed } else { managed.with_file_name(aw_catalog::birdnet_live::source_name(cat, src).map_err(err)?) };
     let name = format!("BirdNET Live: {}", managed.file_name().map_or_else(String::new, |n| n.to_string_lossy().to_string()));
     // The mirror of an online folder is an online source, not a folder you chose.
-    let kind = if src.starts_with(project_root.join(crate::webdav_source::MIRROR_DIR)) {
+    let kind = if is_mirror {
         aw_catalog::sources::Kind::Webdav
     } else {
         aw_catalog::sources::Kind::Folder

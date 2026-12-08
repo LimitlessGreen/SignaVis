@@ -118,10 +118,16 @@ pub fn scan_source(dir: &Path) -> Result<SourceScan> {
     let mut stack = vec![(dir.to_path_buf(), String::new(), 0usize)];
     let mut zips: Vec<Bundle> = Vec::new();
     while let Some((abs, rel, depth)) = stack.pop() {
-        for e in std::fs::read_dir(&abs)?.flatten() {
+        for e in std::fs::read_dir(&abs)? {
+            // An entry that cannot be read is an error, not a shorter list: sessions would be missing silently.
+            let e = e?;
             let name = e.file_name().to_string_lossy().to_string();
             let rel_path = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
-            let Ok(meta) = e.metadata() else { continue };
+            let meta = match e.metadata() {
+                Ok(m) => m,
+                Err(x) if x.kind() == std::io::ErrorKind::NotFound => continue,   // gone meanwhile
+                Err(x) => return Err(format!("{rel_path}: {x}").into()),
+            };
             if meta.is_dir() {
                 if depth < 3 { stack.push((e.path(), rel_path, depth + 1)); }
                 continue;
@@ -323,7 +329,8 @@ pub fn audio_role(prefix: &str, entry: &str) -> Option<AudioRole> {
 pub struct PlannedRec {
     pub entry: String,
     pub role: AudioRole,
-    pub start_ms: i64,
+    /// None: a clip whose detection is not known.
+    pub start_ms: Option<i64>,
     /// (index into session.detections, t0, t1) in seconds of this file.
     pub dets: Vec<(usize, f64, f64)>,
 }
@@ -331,10 +338,15 @@ pub struct PlannedRec {
 #[derive(Debug, Default, PartialEq)]
 pub struct Plan { pub recs: Vec<PlannedRec>, pub unplaced: usize }
 
+/// The clip name carries the detection's localized common (or scientific) name.
+fn clip_matches(d: &SessionDet, species: &str) -> bool {
+    species.is_empty() || sanitize(&d.common) == species || sanitize(&d.scientific) == species
+}
+
 /// Place the session's detections in its audio files.
 /// - whole recording: at `beginTimeSec`, one analysis window long;
-/// - clips: one window per clip after the clip padding; clips and detections are paired in order,
-///   by the species part of the clip name (only detections with a clip have one);
+/// - clips: one window per clip after the clip padding; clips and detections of a species are paired
+///   in order if there are equally many, else left unpaired (the export does not name the detection);
 /// - ARU cycles: by timestamp within the cycle.
 pub fn plan(s: &Session, prefix: &str, entries: &[String]) -> Plan {
     let mut out = Plan::default();
@@ -346,9 +358,13 @@ pub fn plan(s: &Session, prefix: &str, entries: &[String]) -> Plan {
     let w = s.window_s.max(0.1);
     let placeable: Vec<usize> = (0..s.detections.len()).filter(|&i| s.detections[i].source != "manualGlobal").collect();
     let mut placed = vec![false; s.detections.len()];
-    let mut next_det = 0usize;
+    let clips_of = audio.iter().fold(HashMap::<String, usize>::new(), |mut m, (_, r)| {
+        if let AudioRole::Clip(_, sp) = r { *m.entry(sp.clone()).or_default() += 1; }
+        m
+    });
+    let mut nth: HashMap<String, usize> = HashMap::new();
     for (entry, role) in audio {
-        let mut rec = PlannedRec { entry, role: role.clone(), start_ms: s.start_ms, dets: Vec::new() };
+        let mut rec = PlannedRec { entry, role: role.clone(), start_ms: Some(s.start_ms), dets: Vec::new() };
         match &role {
             AudioRole::Full => {
                 for &i in &placeable {
@@ -358,23 +374,23 @@ pub fn plan(s: &Session, prefix: &str, entries: &[String]) -> Plan {
                 }
             }
             AudioRole::Clip(_, species) => {
-                // next detection (in order) whose localized common name matches the clip name
-                let found = placeable[next_det.min(placeable.len())..].iter().position(|&i| {
-                    let d = &s.detections[i];
-                    species.is_empty() || sanitize(&d.common) == *species || sanitize(&d.scientific) == *species
-                });
-                if let Some(k) = found {
-                    let i = placeable[next_det + k];
-                    next_det += k + 1;
+                // Only detections with a clip have one, and the export does not say which. As many clips
+                // as detections of the species: they pair in order. Otherwise any pairing is a guess.
+                let cand: Vec<usize> = placeable.iter().copied().filter(|&i| clip_matches(&s.detections[i], species)).collect();
+                let k = *nth.entry(species.clone()).and_modify(|n| *n += 1).or_insert(0usize);
+                if clips_of.get(species) == Some(&cand.len()) && !placed[cand[k]] {
+                    let i = cand[k];
                     let ctx = s.clip_context_s.max(0.0);
-                    rec.start_ms = s.detections[i].timestamp_ms - (ctx * 1000.0) as i64;
+                    rec.start_ms = Some(s.detections[i].timestamp_ms - (ctx * 1000.0) as i64);
                     rec.dets.push((i, ctx, ctx + w));
                     placed[i] = true;
+                } else {
+                    rec.start_ms = None;
                 }
             }
             AudioRole::Cycle(idx) => {
                 if let Some(c) = s.aru_cycles.iter().find(|c| c.index == *idx) {
-                    rec.start_ms = c.start_ms;
+                    rec.start_ms = Some(c.start_ms);
                     for &i in &placeable {
                         let d = &s.detections[i];
                         if d.timestamp_ms >= c.start_ms && c.end_ms.is_none_or(|e| d.timestamp_ms <= e) && !placed[i] {
@@ -447,12 +463,18 @@ fn run_spec(s: &Session) -> RunSpec {
     }
 }
 
-/// Unpack `names` of `zip` below `dest`; returns the written paths. Entry names are checked:
+/// Largest JSON/GPX read from a ZIP (unpacked).
+const MAX_TEXT: u64 = 64 << 20;
+
+/// Most audio unpacked from a ZIP of `zip_len` bytes: audio hardly compresses, a "ZIP bomb" does.
+fn audio_budget(zip_len: u64) -> u64 { (zip_len.saturating_mul(20)).saturating_add(64 << 20) }
+
+/// Unpack `names` of `zip` below `dest`, at most `budget` bytes in total. Entry names are checked:
 /// no absolute paths or `..` (a ZIP from a shared folder is untrusted).
-fn unpack(zip: &mut zip::ZipArchive<std::fs::File>, names: &[String], dest: &Path) -> Result<()> {
+fn unpack(zip: &mut zip::ZipArchive<std::fs::File>, names: &[String], dest: &Path, mut budget: u64) -> Result<()> {
     for n in names {
         let rel = Path::new(n);
-        if rel.is_absolute() || rel.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
+        if n.contains('\\') || rel.is_absolute() || rel.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
             return Err(format!("unsafe path in ZIP: {n}").into());
         }
         let mut f = zip.by_name(n)?;
@@ -460,17 +482,25 @@ fn unpack(zip: &mut zip::ZipArchive<std::fs::File>, names: &[String], dest: &Pat
         if let Some(p) = out.parent() { std::fs::create_dir_all(p)?; }
         let tmp = out.with_extension("part");
         let mut w = std::fs::File::create(&tmp)?;
-        std::io::copy(&mut f, &mut w)?;
+        let copied = std::io::copy(&mut f.by_ref().take(budget + 1), &mut w);
+        drop(w);
+        match copied {
+            Ok(k) if k <= budget => budget -= k,
+            r => {
+                let _ = std::fs::remove_file(&tmp);
+                r?;
+                return Err(format!("{n}: too much audio for the size of the ZIP").into());
+            }
+        }
         std::fs::rename(&tmp, &out)?;
     }
     Ok(())
 }
 
 fn read_entry(zip: &mut zip::ZipArchive<std::fs::File>, name: &str) -> Option<String> {
-    let mut f = zip.by_name(name).ok()?;
     let mut s = String::new();
-    f.read_to_string(&mut s).ok()?;
-    Some(s)
+    zip.by_name(name).ok()?.take(MAX_TEXT + 1).read_to_string(&mut s).ok()?;
+    (s.len() as u64 <= MAX_TEXT).then_some(s)
 }
 
 /// Import the sessions of `source` (a BirdNET Live upload folder or any folder with session ZIPs).
@@ -487,11 +517,14 @@ pub fn import_source(cat: &mut Catalog, source: &Path, managed_dir: &Path, root_
         Some(&serde_json::json!({ "path": source.to_string_lossy() })))?;
     let mut devices = HashSet::new();
     let mut runs = Vec::new();
+    let run_key = new_uid();
     for b in &scanned.bundles {
-        match import_bundle(cat, source, managed_dir, root_id, source_id, b, &regs, &mut rep) {
+        let before = rep.clone();
+        match import_bundle(cat, source, managed_dir, (root_id, source_id, &run_key), b, &regs, &mut rep) {
             Ok(Some((dev, run))) => { devices.extend(dev); if !runs.contains(&run) { runs.push(run); } }
             Ok(None) => {}
-            Err(e) => rep.failed.push((b.rel_path.clone(), e.to_string())),
+            // nothing of it was stored: its counts do not stand
+            Err(e) => { rep = before; rep.failed.push((b.rel_path.clone(), e.to_string())); }
         }
     }
     rep.devices = devices.len();
@@ -500,7 +533,7 @@ pub fn import_source(cat: &mut Catalog, source: &Path, managed_dir: &Path, root_
     Ok(rep)
 }
 
-fn import_bundle(cat: &mut Catalog, source: &Path, managed_dir: &Path, root_id: i64, source_id: i64, b: &Bundle,
+fn import_bundle(cat: &mut Catalog, source: &Path, managed_dir: &Path, (root_id, source_id, run_key): (i64, i64, &str), b: &Bundle,
                  regs: &HashMap<&str, &Registration>, rep: &mut ImportReport) -> Result<Option<(Option<i64>, i64)>> {
     let mut zip = zip::ZipArchive::new(std::fs::File::open(source.join(&b.rel_path))?)?;
     let names: Vec<String> = zip.file_names().filter_map(|n| n.ok().map(|c| c.to_string())).collect();
@@ -516,7 +549,7 @@ fn import_bundle(cat: &mut Catalog, source: &Path, managed_dir: &Path, root_id: 
         // Same session from another source (online folder and phone): one copy, both origins.
         let ids: Vec<i64> = cat.conn.prepare("SELECT recording_id FROM meta WHERE key = 'bnl:session' AND value = ?1")?
             .query_map([&s.uuid], |r| r.get(0))?.collect::<std::result::Result<_, _>>()?;
-        crate::sources::attach_recordings(&cat.conn, source_id, &ids)?;
+        crate::sources::attach_recordings(&cat.conn, source_id, run_key, &b.rel_path, &ids)?;
         rep.already_known += 1;
         return Ok(None);
     }
@@ -524,8 +557,14 @@ fn import_bundle(cat: &mut Catalog, source: &Path, managed_dir: &Path, root_id: 
     if plan.recs.is_empty() { rep.without_audio.push(b.rel_path.clone()); return Ok(None); }
 
     let code = b.device_code.clone().unwrap_or_else(|| "unknown".into());
-    let rel_dir = format!("{code}/{prefix}");
-    unpack(&mut zip, &plan.recs.iter().map(|r| r.entry.clone()).collect::<Vec<_>>(), &managed_dir.join(&rel_dir))?;
+    if prefix.contains('\\') { return Err(format!("unsafe path in ZIP: {json_name}").into()); }
+    let mut rel_dir = format!("{code}/{prefix}");
+    // Another session of the same name has its audio there: never overwrite what recordings point at.
+    let taken: bool = cat.conn.query_row("SELECT EXISTS (SELECT 1 FROM asset WHERE root_id = ?1 AND substr(rel_path, 1, length(?2)) = ?2)",
+        params![root_id, format!("{rel_dir}/")], |r| r.get(0))?;
+    if taken { rel_dir = format!("{rel_dir} {}", new_uid()); }
+    let names: Vec<String> = plan.recs.iter().map(|r| r.entry.clone()).collect();
+    unpack(&mut zip, &names, &managed_dir.join(&rel_dir), audio_budget(b.size))?;
     let device_id = b.device_code.as_deref().map(|c| ensure_device(cat, c, regs.get(c).copied())).transpose()?;
     let run_id = crate::runs::ensure_run(cat, &run_spec(&s))?;
     let offset = local_offset_min(&prefix, s.start_ms);
@@ -533,8 +572,8 @@ fn import_bundle(cat: &mut Catalog, source: &Path, managed_dir: &Path, root_id: 
     let participant = b.device_code.as_deref().and_then(|c| regs.get(c)).and_then(|r| r.participant.clone());
 
     let tx = cat.conn.transaction()?;
-    tx.execute("INSERT INTO import_batch(uid, created_at, root_id, source, pattern) VALUES (?1, ?2, ?3, 'birdnet-live', ?4)",
-        params![new_uid(), now_ms(), root_id, b.rel_path])?;
+    tx.execute("INSERT INTO import_batch(uid, created_at, root_id, source, pattern, run_key) VALUES (?1, ?2, ?3, 'birdnet-live', ?4, ?5)",
+        params![new_uid(), now_ms(), root_id, b.rel_path, run_key])?;
     let import_id = tx.last_insert_rowid();
     let mut session_meta: Vec<(&str, String)> = vec![("bnl:session", s.uuid.clone()), ("bnl:type", s.kind.clone()), ("bnl:bundle", b.rel_path.clone())];
     for (k, v) in [("bnl:name", s.custom_name.clone()), ("bnl:observer", s.observer.clone()), ("bnl:participant", participant.clone()),
@@ -552,7 +591,8 @@ fn import_bundle(cat: &mut Catalog, source: &Path, managed_dir: &Path, root_id: 
         let asset_id: i64 = tx.query_row("SELECT id FROM asset WHERE root_id = ?1 AND rel_path = ?2", params![root_id, rel], |x| x.get(0))?;
         // Position: the first detection's fix in the file, else the session's.
         let pos = r.dets.iter().map(|d| &s.detections[d.0]).find(|d| d.lat.is_some() && d.lon.is_some())
-            .map(|d| (d.lat, d.lon, d.alt)).unwrap_or((s.lat, s.lon, s.alt));
+            .map(|d| (d.lat, d.lon, d.alt))
+            .unwrap_or(if s.lat.is_some() && s.lon.is_some() { (s.lat, s.lon, s.alt) } else { (None, None, None) });
         let info = crate::header::read_info(&abs).ok();
         tx.execute(
             "INSERT INTO recording(uid, asset_id, source, start_ms, local_offset_min, tz, device_id, lat, lon, alt, pos_origin,
@@ -565,8 +605,8 @@ fn import_bundle(cat: &mut Catalog, source: &Path, managed_dir: &Path, root_id: 
             let mut ins_meta = tx.prepare_cached("INSERT OR REPLACE INTO meta(recording_id, key, value, origin) VALUES (?1, ?2, ?3, ?4)")?;
             for (k, v) in &session_meta { ins_meta.execute(params![rec_id, k, v, META_ORIGIN])?; }
             let mut ins_det = tx.prepare_cached(
-                "INSERT INTO detection(run_id, recording_id, t0, t1, f0, f1, class, score, review, lat, lon, alt)
-                 VALUES (?1, ?2, ?3, ?4, NULL, NULL, ?5, ?6, ?7, ?8, ?9, ?10)")?;
+                "INSERT INTO detection(run_id, recording_id, t0, t1, f0, f1, class, score, review, lat, lon, alt, t_ms)
+                 VALUES (?1, ?2, ?3, ?4, NULL, NULL, ?5, ?6, ?7, ?8, ?9, ?10, ?11)")?;
             tx.execute("DELETE FROM detection WHERE run_id = ?1 AND recording_id = ?2", params![run_id, rec_id])?;
             for &(i, t0, t1) in &r.dets {
                 let d = &s.detections[i];
@@ -576,7 +616,7 @@ fn import_bundle(cat: &mut Catalog, source: &Path, managed_dir: &Path, root_id: 
                     (Some(la), Some(lo)) => (Some(la), Some(lo), d.alt),
                     _ => crate::geo::position_at(&track, d.timestamp_ms, 600_000).map_or((None, None, None), |p| (Some(p.lat), Some(p.lon), p.alt)),
                 };
-                ins_det.execute(params![run_id, rec_id, t0, t1, d.scientific, d.confidence, review, lat, lon, alt])?;
+                ins_det.execute(params![run_id, rec_id, t0, t1, d.scientific, d.confidence, review, lat, lon, alt, d.timestamp_ms])?;
                 let det_id = tx.last_insert_rowid();
                 rep.detections += 1;
                 match d.review.as_str() {
@@ -594,16 +634,16 @@ fn import_bundle(cat: &mut Catalog, source: &Path, managed_dir: &Path, root_id: 
     }
     tx.execute("UPDATE import_batch SET n_assets = ?1 WHERE id = ?2", params![plan.recs.len() as i64, import_id])?;
     crate::sources::attach_batch(&tx, source_id, import_id)?;
-    tx.commit()?;
-    if !labels.is_empty() { crate::labels::add_labels(cat, "own", "Mine", &labels)?; }
-    rep.unplaced += plan.unplaced;
-    rep.sessions += 1;
-
+    // Labels and track with the recordings, all or nothing: a session that is stored is not imported again.
+    if !labels.is_empty() { crate::labels::add_in(&tx, "own", "Mine", &labels)?; }
     // Survey track (GPX) → catalog track of this device.
     if !track.is_empty() {
-        crate::geo::save_track(cat, &prefix, Some(&b.rel_path), device_id, &track)?;
+        crate::geo::save_track_in(&tx, &prefix, Some(&b.rel_path), device_id, &track)?;
         rep.tracks += 1;
     }
+    tx.commit()?;
+    rep.unplaced += plan.unplaced;
+    rep.sessions += 1;
     Ok(Some((device_id, run_id)))
 }
 
@@ -623,6 +663,24 @@ fn confirmed_label(d: &SessionDet, t0: f64, t1: f64, det_id: i64, run_id: i64, a
         layer: Some("default".into()), annotator: author.map(String::from), run_id: Some(run_id), detection_id: Some(det_id),
         extra_json: l.to_string(),
     }
+}
+
+/// Name (and folder below `BirdNET Live/`) for the sessions of `source`: its folder name; with a suffix
+/// when another folder of that name was imported before. The same folder keeps its name.
+pub fn source_name(cat: &Catalog, source: &Path) -> Result<String> {
+    let base = source.file_name().map_or_else(|| "import".into(), |n| n.to_string_lossy().to_string());
+    let rows: Vec<(String, Option<String>)> = cat.conn.prepare(
+        "SELECT r.name, json_extract(s.config_json, '$.path') FROM root r LEFT JOIN source s ON s.root_id = r.id WHERE r.name LIKE 'BirdNET Live: %'")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<std::result::Result<_, _>>()?;
+    let name_of = |root: &str| root["BirdNET Live: ".len()..].to_string();
+    if let Some((r, _)) = rows.iter().find(|(r, p)| r != crate::sources::PHONES_ROOT && p.as_deref().is_some_and(|p| Path::new(p) == source)) {
+        return Ok(name_of(r));
+    }
+    // A root without a recorded folder (older catalogs) counts as this one.
+    let free = |n: &str| !n.eq_ignore_ascii_case("phone uploads")
+        && !rows.iter().any(|(r, p)| p.is_some() && name_of(r).to_lowercase() == n.to_lowercase());
+    if free(&base) { return Ok(base); }
+    Ok((2..).map(|i| format!("{base} ({i})")).find(|n| free(n)).unwrap())
 }
 
 /// Where Lite unpacks the audio of a source: `<project>/BirdNET Live/<source folder name>`.
@@ -698,9 +756,12 @@ mod tests {
         assert_eq!(p.recs.len(), 2);
         assert_eq!(p.recs[0].entry, format!("{P}_clip_001_Eurasian_Blackbird.flac"));
         assert_eq!(p.recs[0].dets, vec![(0, 2.0, 5.0)]);
-        assert_eq!(p.recs[0].start_ms, s.detections[0].timestamp_ms - 2000);
+        assert_eq!(p.recs[0].start_ms, Some(s.detections[0].timestamp_ms - 2000));
         assert_eq!(p.recs[1].dets, vec![(2, 2.0, 5.0)]);
         assert_eq!(p.unplaced, 1);
+        // one clip for two blackbirds: which one is unknown, so neither is claimed
+        let p = plan(&s, P, &[format!("{P}_clip_001_Eurasian_Blackbird.flac")]);
+        assert_eq!((p.recs[0].dets.len(), p.recs[0].start_ms, p.unplaced), (0, None, 3));
     }
 
     #[test]
@@ -712,7 +773,7 @@ mod tests {
         ];
         let p = plan(&s, P, &[format!("aru_cycles/{P}_cycle_000.flac"), format!("aru_cycles/{P}_cycle_001.flac")]);
         assert_eq!(p.recs[0].dets, vec![(0, 60.0, 63.0)]);
-        assert_eq!(p.recs[1].start_ms, s.start_ms + 150_000);
+        assert_eq!(p.recs[1].start_ms, Some(s.start_ms + 150_000));
         assert_eq!(p.recs[1].dets, vec![(2, 30.0, 33.0)]);
         assert_eq!(p.unplaced, 1);
     }
@@ -830,8 +891,61 @@ mod tests {
         let kinds: Vec<(&str, &str, i64)> = srcs.iter().map(|s| (s.kind.as_str(), s.format.as_str(), s.recordings)).collect();
         assert_eq!(kinds, vec![("folder", "birdnet-live", 1), ("webdav", "birdnet-live", 1)]);
         assert_eq!(srcs[0].last_import_recordings, 1);
+        assert_eq!(crate::query::last_import(&cat).unwrap().unwrap().source_id, Some(srcs[1].id), "the mirror delivered last");
         assert!(srcs.iter().all(|s| s.last_run_ms.is_some() && s.last_error.is_none()));
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    fn src_dir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("bnl-{tag}-{}", new_uid())).join("drop");
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn pause_failure_and_name_clash() {
+        let (src, managed) = (src_dir("clash"), src_dir("clash-m"));
+        // Second detection after a pause: 60 s into the audio but 2 min into the session; no longitude on the session.
+        let json = JSON.replace("\"beginTimeSec\": 180.0", "\"beginTimeSec\": 120.0").replace(", \"longitude\": 12.9,", ",");
+        let a1 = wav(130);
+        write_zip(&src.join(format!("{P}.zip")), &[(&format!("{P}.json"), json.as_bytes()), (&format!("{P}.wav"), &a1)]);
+        let mut cat = Catalog::open_in_memory().unwrap();
+        let go = |cat: &mut Catalog| import_source(cat, &src, &managed, "BirdNET Live: drop", "m", crate::sources::Kind::Folder).unwrap();
+        // The label write fails: nothing of the session is stored, so the next import brings all of it.
+        cat.conn.execute_batch("CREATE TRIGGER no_label BEFORE INSERT ON label BEGIN SELECT RAISE(ABORT, 'disk full'); END").unwrap();
+        let r = go(&mut cat);
+        assert_eq!((r.sessions, r.recordings, r.failed.len()), (0, 0, 1));
+        cat.conn.execute_batch("DROP TRIGGER no_label").unwrap();
+        let r = go(&mut cat);
+        assert_eq!((r.sessions, r.confirmed, r.failed.len()), (1, 1, 0));
+        assert_eq!(crate::count(&cat, "SELECT COUNT(*) FROM label").unwrap(), 1);
+        // Map: the incomplete session position neither shows nor breaks it; the time is the real one.
+        let m = crate::geo::map_detections(&cat, &crate::query::Filter::default(), 0.0, 100).unwrap();
+        let late = m.detections.iter().find(|d| d.t0 == 120.0).unwrap();
+        assert_eq!(late.t_ms, Some(1_777_611_780_000), "heard at 05:03, not at 05:02");
+        // Another session with the same file name does not overwrite the first one's audio.
+        let a2 = wav(140);
+        write_zip(&src.join(format!("{P}.zip")), &[(&format!("{P}.json"), json.replace("\"u-1\"", "\"u-9\"").as_bytes()), (&format!("{P}.wav"), &a2)]);
+        assert_eq!(go(&mut cat).sessions, 1);
+        assert_eq!(std::fs::read(managed.join("unknown").join(P).join(format!("{P}.wav"))).unwrap().len(), a1.len());
+        assert_eq!(crate::count(&cat, "SELECT COUNT(DISTINCT asset_id) FROM recording").unwrap(), 2);
+        for d in [&src, &managed] { let _ = std::fs::remove_dir_all(d.parent().unwrap()); }
+    }
+
+    #[test]
+    fn folders_of_the_same_name_are_different_sources() {
+        let cat = Catalog::open_in_memory().unwrap();
+        let add = |name: &str, path: &str| {
+            let r = cat.add_root(&format!("BirdNET Live: {name}"), "managed", "m", &format!("/p/{name}")).unwrap();
+            crate::sources::ensure(&cat.conn, r, crate::sources::Kind::Folder, "birdnet-live", name, Some(&serde_json::json!({ "path": path }))).unwrap();
+        };
+        add("drop", "/a/drop");
+        assert_eq!(source_name(&cat, Path::new("/a/drop")).unwrap(), "drop");
+        assert_eq!(source_name(&cat, Path::new("/b/drop")).unwrap(), "drop (2)");
+        add("drop (2)", "/b/drop");
+        assert_eq!(source_name(&cat, Path::new("/b/drop")).unwrap(), "drop (2)");
+        assert_eq!(source_name(&cat, Path::new("/c/Drop")).unwrap(), "Drop (3)");
+        assert_eq!(source_name(&cat, Path::new("/c/Phone uploads")).unwrap(), "Phone uploads (2)");
     }
 
     #[test]
@@ -841,8 +955,13 @@ mod tests {
         let z = tmp.join("a.zip");
         write_zip(&z, &[("../evil.wav", b"x")]);
         let mut a = zip::ZipArchive::new(std::fs::File::open(&z).unwrap()).unwrap();
-        assert!(unpack(&mut a, &["../evil.wav".into()], &tmp.join("out")).is_err());
+        assert!(unpack(&mut a, &["../evil.wav".into()], &tmp.join("out"), 1000).is_err());
         assert!(!tmp.join("evil.wav").exists());
+        write_zip(&z, &[("a.wav", &[0u8; 5000])]);
+        let mut a = zip::ZipArchive::new(std::fs::File::open(&z).unwrap()).unwrap();
+        assert!(unpack(&mut a, &["a.wav".into()], &tmp.join("out"), 4999).is_err(), "over the limit");
+        assert_eq!(std::fs::read_dir(tmp.join("out")).unwrap().count(), 0, "nothing left behind");
+        unpack(&mut a, &["a.wav".into()], &tmp.join("out"), 5000).unwrap();
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

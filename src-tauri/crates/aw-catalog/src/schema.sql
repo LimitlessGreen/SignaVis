@@ -256,3 +256,6 @@ CREATE TABLE IF NOT EXISTS source_recording (
     PRIMARY KEY (source_id, recording_id)
 );
 CREATE INDEX IF NOT EXISTS source_recording_rec ON source_recording(recording_id);
+CREATE INDEX IF NOT EXISTS source_recording_import ON source_recording(import_id);
+CREATE INDEX IF NOT EXISTS asset_import ON asset(import_id);
+CREATE INDEX IF NOT EXISTS label_detection ON label(detection_id);

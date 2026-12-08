@@ -62,6 +62,10 @@ const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
     ("detection", "alt", "REAL"),
     ("import_batch", "source_id", "INTEGER REFERENCES source(id)"),
     ("run_coverage", "done_at", "INTEGER"),
+    // When it was heard (UTC), if known apart from its place in the audio: a recording can contain pauses.
+    ("detection", "t_ms", "INTEGER"),
+    // Same for all batches of one import call (a BirdNET Live import writes one per session).
+    ("import_batch", "run_key", "TEXT"),
 ];
 
 /// Recorder wall time of a recording (ms, as if UTC): stored since `wall_ms` exists; for older rows
