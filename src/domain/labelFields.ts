@@ -15,6 +15,7 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import { validLabelChannel } from '../shared/channels.ts';
+import { MEASURE_FIELDS, normalizeStoredMeasure, type MeasureField } from './callMeasurements.ts';
 
 export type AnnotaFieldKind = 'text' | 'yn' | 'date';
 
@@ -124,7 +125,7 @@ export interface PropField {
     short: string;
     hint: string;
     /** Clean a raw value: what to keep on the label, or undefined to leave the field off. */
-    normalize(v: unknown): string | number | boolean | undefined;
+    normalize(v: unknown): string | number | boolean | object | undefined;
     /** Text for tables and CSV (value already normalized). */
     display(v: unknown): string;
     /** Sort key in the table (missing values sort first). */
@@ -139,7 +140,12 @@ export interface PropField {
     /** Raven selection table column it fills, and the value for labels without the field. */
     raven?: { column: string; value(v: unknown): string };
     /** A valid value (tests/label-fields.test.mjs sends it through every consumer). */
-    example: string | number | boolean;
+    example: string | number | boolean | object;
+    /**
+     * Object-valued field shown as several read-only columns / rows / export
+     * columns (key `${field.key}:${sub.key}`) instead of one.
+     */
+    expand?: MeasureField[];
 }
 
 export const PROP_FIELDS: PropField[] = [
@@ -161,14 +167,24 @@ export const PROP_FIELDS: PropField[] = [
         // only written when a table has absent labels (see ravenSelectionTable.ts)
         raven: { column: 'Presence', value: (v) => (v === 'absent' ? 'absent' : 'present') },
     },
+    {
+        // Raven-style call measurements (domain/callMeasurements.ts), set by the app.
+        key: 'measure', label: 'Measurements', short: 'Measure', csvTitle: 'Measurements', width: 70, align: 'right',
+        example: { v: 1, fftSize: 512, hop: 256, box: '1|2|1000|3000|', peakFreq: 2000, bw90: 375 },
+        hint: 'Measurements of the box (computed)',
+        normalize: normalizeStoredMeasure,
+        display: (v) => { const m = normalizeStoredMeasure(v); return m?.peakFreq != null ? `${Math.round(m.peakFreq)} Hz` : ''; },
+        sortValue: (v) => normalizeStoredMeasure(v)?.peakFreq ?? -1,
+        expand: MEASURE_FIELDS,
+    },
 ];
 
 /**
  * The property fields of a raw label, cleaned, for spreading into a normalized
  * label: { ...labelProps(raw) }. Fields without a valid value are left off.
  */
-export function labelProps(raw: unknown): Record<string, string | number | boolean> {
-    const out: Record<string, string | number | boolean> = {};
+export function labelProps(raw: unknown): Record<string, string | number | boolean | object> {
+    const out: Record<string, string | number | boolean | object> = {};
     const src = (raw ?? {}) as Record<string, unknown>;
     for (const f of PROP_FIELDS) {
         const v = f.normalize(src[f.key]);

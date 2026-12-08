@@ -80,3 +80,11 @@
 }
 .spectrogram-settings-panel .expert-hint[hidden] { display: none; }
 .spectrogram-settings-panel .expert-hint span { flex: 1; }
+
+// Highlight colour scheme options: colour, threshold slider, background.
+[data-aw="highlightRow"] { gap: 6px; }
+[data-aw="highlightFromValue"] { white-space: nowrap; min-width: 34px; }
+[data-aw="highlightRow"] input[type="color"] {
+  flex: 0 0 22px; width: 22px; height: 22px; padding: 0;
+  border: 1px solid var(--color-border); border-radius: 4px; background: none; cursor: pointer;
+}

@@ -32,3 +32,9 @@ test('without a spectrogram only the setting changes', () => {
     PlayerState.prototype.setAutoFreqView.call(s, false);
     assert.deepEqual(s.calls, []);
 });
+
+test('a recording too short for a profile shows the full range, too', () => {
+    const s = Object.assign(fake(null), { audioBuffer: {} });
+    PlayerState.prototype.setAutoFreqView.call(s, false);
+    assert.deepEqual(s.calls, ['reset', 'refresh']);
+});

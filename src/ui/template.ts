@@ -17,10 +17,13 @@ export const DEFAULT_OPTIONS = {
     showDisplayGain:    true,   // Floor / Ceil / AC sliders
     showStatusbar:      true,   // Bottom status bar
     showOverview:       true,   // Bottom overview navigator
+    showLabelOverview:  true,   // Label tracks/table below the overview
+    labelTracksMaxHeight: 0,    // Label tracks scroll above this height in px; 0 = no limit
     overviewMode:       'waveform', // waveform | spectrogram (whole file, max-pooled)
     viewMode:           'both', // both | waveform | spectrogram
     transportStyle:     'default', // default | hero
     transportOverlay:   false,  // Overlay mode: centered play button without toolbar height
+    ultrasoundPrompt:   true,   // Ask how to listen when an ultrasonic recording was loaded
     locale:             'en',   // UI language: en | de (other languages show English)
     showWaveformTimeline: true, // Draw bottom timeline row in waveform view
     compactToolbar:     'auto', // auto | on | off
@@ -113,17 +116,23 @@ export function createPlayerHTML(opts = {}) {
         <button class="toolbar-btn toggle-btn" data-aw="normalizeBtn" title="Normalize playback: amplify to -1 dBFS peak (max +40 dB)"${hide(o.showVolume)}>Norm</button>
         </span>
         </span>
-        <select data-aw="slowdownSelect" class="toolbar-select" title="Listening mode for ultrasound: slow down (pitch drops along, ×10 makes bat calls audible), or a heterodyne / frequency-division detector"${hide(o.showVolume)}>
-            <option value="1">×1</option>
-            <option value="2">×2</option>
-            <option value="4">×4</option>
-            <option value="8">×8</option>
-            <option value="10">×10</option>
-            <option value="16">×16</option>
+        <select data-aw="slowdownSelect" class="toolbar-select" title="Playback speed: slower also lowers the pitch (1/10× makes bat calls audible). For ultrasound also heterodyne, frequency division and pitch shift"${hide(o.showVolume)}>
+            <option value="1">1×</option>
+            <option value="2">1/2×</option>
+            <option value="4">1/4×</option>
+            <option value="8">1/8×</option>
+            <option value="10">1/10×</option>
+            <option value="16">1/16×</option>
             <option value="heterodyne">Heterodyne</option>
             <option value="division">Freq. division</option>
             <option value="pitch">Pitch ÷</option>
         </select>
+        <span data-aw="listenParam" class="listen-param"${hide(o.showVolume)} hidden>
+            <label data-aw="listenCarrierField" title="Tuned frequency: calls near it become audible. The dashed line in the spectrogram can be dragged, too."><input type="number" data-aw="listenCarrier" min="10" max="190" step="1" aria-label="Tuned frequency in kHz"> kHz</label>
+            <select data-aw="listenDivisor" class="toolbar-select" title="All frequencies are divided by this factor" aria-label="Divisor">
+                ${[4, 5, 8, 10, 16, 20, 32].map((n) => `<option value="${n}">÷${n}</option>`).join('')}
+            </select>
+        </span>
         <button type="button" data-aw="ultrasoundChip" class="toolbar-btn ultrasound-chip" hidden></button>
 
         <div class="toolbar-sep"${hide(o.showViewToggles)}></div>
@@ -290,7 +299,15 @@ export function createPlayerHTML(opts = {}) {
                     <option value="magma">Magma</option>
                     <option value="plasma">Plasma</option>
                     <option value="jet">Jet</option>
+                    <option value="highlight">Highlight calls</option>
                 </select>
+            </div>
+            <div class="settings-row" data-aw="highlightRow" hidden title="Loud energy (calls) in the highlight colour, quiet background. Works best with Noise Reduction on.">
+                <label class="settings-label">Highlight</label>
+                <input type="color" data-aw="highlightColorInput" value="#e8001c" aria-label="Highlight colour" title="Highlight colour">
+                <input type="range" data-aw="highlightFromSlider" class="settings-range" min="40" max="95" step="1" value="85" aria-label="Highlight from" title="Share of the contrast range below the highlight colour – higher: only the loudest parts are highlighted">
+                <span class="settings-value" data-aw="highlightFromValue">85 %</span>
+                <input type="color" data-aw="highlightBgInput" value="#000010" aria-label="Background colour" title="Background colour">
             </div>
             <div class="settings-row">
                 <label class="settings-label" title="Median-based spectral noise floor subtraction">
@@ -567,7 +584,7 @@ export function createPlayerHTML(opts = {}) {
             </div>
             <span class="overview-detail-range" data-aw="overviewDetailRange"></span>
         </div>
-        <div class="overview-label-section" data-aw="overviewLabelSection"${hide(o.showOverview)}>
+        <div class="overview-label-section${o.labelTracksMaxHeight > 0 ? ' tracks-limited' : ''}" data-aw="overviewLabelSection"${hide(o.showOverview && o.showLabelOverview)}>
             <div class="overview-label-bar">
                 <button class="overview-label-tab" data-aw="overviewLabelToggle" type="button" title="Toggle label overview" aria-expanded="true">
                     <svg class="overview-label-tab-chevron" width="9" height="9" viewBox="0 0 9 9" fill="none" aria-hidden="true">
@@ -581,7 +598,7 @@ export function createPlayerHTML(opts = {}) {
                 </div>
                 <div class="overview-label-tools" data-aw="overviewLabelTools" hidden></div>
             </div>
-            <div class="overview-label-tracks" data-aw="overviewLabelTracks"></div>
+            <div class="overview-label-tracks" data-aw="overviewLabelTracks"${o.labelTracksMaxHeight > 0 ? ` style="--label-tracks-max-height:${Number(o.labelTracksMaxHeight)}px"` : ''}></div>
             <div class="overview-label-table" data-aw="overviewLabelTable" hidden></div>
             <div class="overview-label-table-resize" data-aw="overviewLabelTableResize" title="Drag to resize the table" hidden></div>
         </div>

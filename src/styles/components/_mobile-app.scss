@@ -201,8 +201,8 @@ html.is-mobile {
   }
   .m-player .freq-tick--major > span { color: #fff; }
   .m-player .freq-unit { display: none; }
-  // The detection bars sit at the top: no scale numbers under them.
-  .m-player .frequency-labels { mask-image: linear-gradient(transparent 34px, #000 46px); }
+  // The detection bars sit at the top, the times at the bottom: no scale numbers under them.
+  .m-player .frequency-labels { mask-image: linear-gradient(transparent 34px, #000 46px, #000 calc(100% - 22px), transparent calc(100% - 18px)); }
   .m-player .freq-scrollbar { width: 3px; opacity: 0.5; }
   .m-player .freq-zoom-reset-btn { display: none !important; }
   .m-player .waveform-container .axis-spacer, .m-player .overview-container .axis-spacer { display: none; }
@@ -416,6 +416,10 @@ html.is-mobile {
   .m-ex-info { font-family: var(--m-mono); font-size: 11px; line-height: 1.4; color: var(--m-muted); min-width: 0; }
   .m-ex-info b { color: var(--m-text); }
   .m-ex-more { font-size: 11.5px; color: var(--m-muted); padding-left: 2px; }
+  .m-sp-map {
+    align-self: flex-start; margin-top: 4px; padding: 8px 12px; border-radius: 999px; min-height: 40px;
+    border: 1px solid var(--m-outline, var(--color-border)); background: transparent; color: inherit; font: inherit; font-size: 13px;
+  }
   /* ── Live ── */
   .m-live .m-appbar { gap: 10px; }
   .m-live-info {
@@ -526,6 +530,12 @@ html.is-mobile {
     border: 1px solid var(--m-line); background: transparent; color: var(--m-text); font-size: 11.5px; font-weight: 600;
   }
   .m-swatch i { display: block; height: 22px; border-radius: 4px; }
+  .m-hl-colors { display: flex; gap: 16px; flex-wrap: wrap; }
+  .m-hl-color { display: flex; align-items: center; gap: 8px; }
+  .m-hl-color input[type="color"] {
+    width: 40px; height: 32px; padding: 0; border: 1px solid var(--color-border);
+    border-radius: 6px; background: none;
+  }
   .m-swatch.on { border-color: var(--m-accent); box-shadow: inset 0 0 0 1.5px var(--m-accent); }
   .m-set-help { margin: 0; padding: 10px 12px 10px 28px; background: var(--m-surface); border: 1px solid var(--m-line); border-radius: 8px; font-size: 13px; line-height: 1.6; }
 

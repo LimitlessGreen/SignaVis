@@ -11,6 +11,7 @@
 //   player.play();
 // ═══════════════════════════════════════════════════════════════════════
 
+import { effectiveColorScheme } from '../domain/dsp/DspSettings.ts';
 import { DEFAULT_WAVEFORM_DISPLAY, type WaveformDisplay } from '../domain/waveformScale.ts';
 import { keyScope } from '../shared/keymap.ts';
 import { vendorUrl } from '../infrastructure/tauri/runtime.ts';
@@ -159,6 +160,8 @@ export class BirdNETPlayer {
      * @param {boolean}     [options.showDisplayGain] - show Floor/Ceil sliders (default: true)
      * @param {boolean}     [options.showStatusbar]   - show bottom status bar (default: true)
      * @param {boolean}     [options.showOverview]    - show overview navigator (default: true)
+     * @param {boolean}     [options.showLabelOverview] - show the label section below the overview, with its tracks and table (default: true)
+     * @param {number}      [options.labelTracksMaxHeight] - height in px above which the label tracks scroll (default: 0 = no limit)
      * @param {'both'|'waveform'|'spectrogram'} [options.viewMode] - visible analysis view(s) (default: both)
      * @param {'default'|'hero'} [options.transportStyle] - transport button style (default: default)
      * @param {number}      [options.spectrogramHeight] - initial spectrogram height in px (default: 2× waveform height)
@@ -186,9 +189,13 @@ export class BirdNETPlayer {
      *   channels. Applies to every player on the page and is remembered (default: the last choice, else 'mix')
      * @param {string[]}    [options.toolbar] - toolbar controls to keep, all others are hidden:
      *   'open', 'transport' (= 'play' + 'seek'), 'play' (play/pause, stop),
-     *   'seek' (jump to start/end, ±5 s), 'time', 'volume', 'listen', 'follow', 'loop', 'crosshair', 'fit',
+     *   'seek' (jump to start/end, ±5 s), 'time', 'volume', 'listen' (listening mode),
+     *   'ultrasound' ('listen' only while an ultrasonic recording is loaded), 'follow', 'loop', 'crosshair', 'fit',
      *   'reset', 'draw', 'stamp', 'snap', 'zoombox', 'zoom', 'settings' (default: all)
      * @param {boolean} [options.labelConfidence] - show each label's confidence next to its name
+     * @param {boolean} [options.ultrasoundPrompt] - ask how to listen when an ultrasonic recording was
+     *   loaded (default: true); the chip in the toolbar opens the same dialog. With false
+     *   there is no dialog and the chip only says what was detected
      * @param {'boxes'|'focus'|'lanes'} [options.labelDisplay] - 'lanes' draws labels without frequency
      *   bounds as stacked strips along the top edge (the selected one also shades its time span);
      *   'focus' draws only the hovered or selected
@@ -207,6 +214,8 @@ export class BirdNETPlayer {
      * @param {boolean}     [options.autoFreqView] - zoom the frequency view to where the recording has
      *   content once its spectrogram is ready; false shows the full range (default: true).
      *   Change it later with setAutoFreqView().
+     * @param {boolean}     [options.autoFreqToggle] - the Auto button of the frequency zoom switches
+     *   autoFreqView on and off instead of fitting once, and the choice is remembered (default: false)
      * @param {HostSpectrogramSettings} [options.spectrogramSettings] - spectrogram settings the host app
      *   fixes, e.g. from its own settings page: { colorScheme, windowSize, overlapLevel, oversamplingLevel,
      *   scale, contrastRangeDb }. They apply over the start preset and the last-used settings; change
@@ -862,6 +871,9 @@ export class BirdNETPlayer {
             }
         });
 
+        // A label selected while the tracks were hidden could not be scrolled to.
+        this.on('labelviewchange', () => this._scrollOverviewToSelected());
+
         // End of a drag/resize on either layer: drop the live highlight on the mirrored label.
         const onPreviewEnd = () => {
             this.annotations.setLiveLinkedId(null);
@@ -1093,6 +1105,11 @@ export class BirdNETPlayer {
         return () => { stopped = true; stop?.(); };
     }
 
+    /** Whether recordings are fitted now: the option, setAutoFreqView() or the user's switch (autoFreqToggle). */
+    get autoFreqView(): boolean {
+        return this._state?.autoFreqView ?? this.options.autoFreqView !== false;
+    }
+
     /** See options.autoFreqView; applies to the loaded recording at once. */
     setAutoFreqView(on: boolean) {
         this.options.autoFreqView = !!on;
@@ -1178,7 +1195,7 @@ export class BirdNETPlayer {
         const host = (s.d.spectrogramContainer && s._showSpectrogram ? s.d.spectrogramContainer : this.container) as HTMLElement;
         const view = new LiveSpectrogramView(host, {
             spanSeconds: opts.spanSeconds,
-            getColorScheme: () => s.d.colorSchemeSelect?.value || 'inferno',
+            getColorScheme: () => effectiveColorScheme(s.d, 'inferno'),
             getMaxFreq: () => parseFloat(s.d.maxFreqSelect?.value || '0') || 0,
         });
         view.addEventListener('stoprequest', () => { void this.stopRecording(); });
@@ -1350,6 +1367,7 @@ export class BirdNETPlayer {
         const root = this.root;
         if (!root) return;
         const q = (sel: string) => root.querySelector(sel) as HTMLElement | null;
+        const listen = [q('[data-aw="slowdownSelect"]'), q('[data-aw="listenParam"]')];
         const controls: Record<string, Array<HTMLElement | null | undefined>> = {
             open:      [q('[data-aw="openFileBtn"]')],
             play:      [q('[data-aw="playPauseBtn"]'), q('[data-aw="stopBtn"]')],
@@ -1357,7 +1375,7 @@ export class BirdNETPlayer {
                         q('[data-aw="forwardBtn"]'), q('[data-aw="jumpEndBtn"]')],
             time:      [q('[data-aw="timeDisplay"]')],
             volume:    [q('.audio-ctl')],
-            listen:    [q('[data-aw="slowdownSelect"]')],
+            listen:    listen,
             follow:    [q('[data-aw="followToggleBtn"]')],
             loop:      [q('[data-aw="loopToggleBtn"]')],
             crosshair: [q('[data-aw="crosshairToggleBtn"]')],
@@ -1372,6 +1390,10 @@ export class BirdNETPlayer {
             contrast:  [],
         };
         const wanted = new Set(keep);
+        // 'ultrasound': the 'listen' controls, but only while an ultrasonic recording is loaded.
+        if (this._state) this._state.listenOnlyUltrasound = wanted.has('ultrasound') && !wanted.has('listen');
+        if (wanted.has('ultrasound')) wanted.add('listen');
+        this._state?._updateUltrasoundChip();
         if (wanted.has('transport')) { wanted.add('play'); wanted.add('seek'); }
         for (const [key, els] of Object.entries(controls)) {
             if (wanted.has(key)) continue;
@@ -1808,7 +1830,22 @@ export class BirdNETPlayer {
     }
 
     setSelectedOverviewSegment(id: string | null) {
+        this._markSelectedOverviewSegment(id);
+        this._scrollOverviewToSelected();
+    }
+
+    _markSelectedOverviewSegment(id: string | null) {
         this._markOverviewSegments('selected', (segId) => !!id && segId === id);
+    }
+
+    /** Bring the selected segment's row into view where the tracks scroll (the page must not). */
+    _scrollOverviewToSelected() {
+        const box = this._state?.d?.overviewLabelTracks;
+        const row = box?.querySelector('.overview-label-segment.selected')?.closest('.overview-label-row');
+        if (!box || !row || box.scrollHeight <= box.clientHeight) return;
+        const b = box.getBoundingClientRect(), r = row.getBoundingClientRect();
+        if (r.top < b.top) box.scrollTop -= b.top - r.top;
+        else if (r.bottom > b.bottom) box.scrollTop += r.bottom - b.bottom;
     }
 
     /** Toggle `cls` on every overview segment by its label id. */
@@ -1864,6 +1901,7 @@ export class BirdNETPlayer {
         const sortedOrigins = [...originGroups.entries()].sort((a, b) =>
             (ORDER[a[0]] ?? 99) - (ORDER[b[0]] ?? 99) || a[0].localeCompare(b[0]));
 
+        const scrollTop = container.scrollTop;
         container.innerHTML = '';
         for (const [origin, nameMap] of sortedOrigins) {
             // Origin group header (compact strip)
@@ -1882,6 +1920,7 @@ export class BirdNETPlayer {
                     const rgb = parseColorToRgb(color);
                     if (rgb) {
                         row.style.setProperty('--label-tint', `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.35)`);
+                        row.style.setProperty('--label-seg', `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.75)`);
                     }
                 }
 
@@ -1904,9 +1943,10 @@ export class BirdNETPlayer {
             }
         }
         this._afterOverviewRowChange(prevRowCount, container.childElementCount);
-        // Restore focus/selection state lost by DOM rebuild
+        // Restore scroll and focus/selection state lost by DOM rebuild
+        if (scrollTop) container.scrollTop = scrollTop;
         this.setFocusedOverviewSegment(this._activeLabelId);
-        this.setSelectedOverviewSegment(this._activeLabelId);
+        this._markSelectedOverviewSegment(this._activeLabelId);   // no reveal: keep the user's scroll position
         if (this._overviewMultiIds.length) this.setMultiSelectedOverview(this._overviewMultiIds);
     }
 
