@@ -1,0 +1,302 @@
+//! Runs (inference over recordings) and the job queue (data management phases 4/5).
+//!
+//! A run is one model with one parameter set: the same model and parameters started again (on
+//! another view, after a restart) continue the same run and only compute recordings it has not
+//! covered yet. Detections store the class as given by the model (BirdNET: scientific name).
+//!
+//! Jobs are the queue entries the Lite runner works through; one row per "Run X on view".
+//! Status: queued → running → done | failed | cancelled; a crash leaves `running`, which
+//! `requeue_interrupted` turns back into `queued` at the next start.
+
+use crate::{Catalog, Result, new_uid, now_ms};
+use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+
+/// FNV-1a 64: stable across Rust versions (DefaultHasher is not).
+fn fnv64(s: &str) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in s.bytes() { h ^= b as u64; h = h.wrapping_mul(0x100000001b3); }
+    h
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RunSpec {
+    /// inference / classifier / imported
+    pub kind: String,
+    pub model: String,
+    pub model_version: Option<String>,
+    /// Canonical JSON of the parameters that change results (thresholds, overlap, geo …).
+    pub params_json: String,
+}
+
+impl RunSpec {
+    pub fn key(&self) -> String {
+        format!("run-{:016x}", fnv64(&format!("{}\n{}\n{}\n{}", self.kind, self.model,
+            self.model_version.as_deref().unwrap_or(""), self.params_json)))
+    }
+}
+
+/// The run for `spec`, created when new.
+pub fn ensure_run(cat: &Catalog, spec: &RunSpec) -> Result<i64> {
+    let key = spec.key();
+    if let Some(id) = cat.conn.query_row("SELECT id FROM run WHERE uid = ?1", [&key], |r| r.get(0)).optional()? {
+        return Ok(id);
+    }
+    cat.conn.execute(
+        "INSERT INTO run(uid, kind, model, model_version, params_json, status, created_at) VALUES (?1, ?2, ?3, ?4, ?5, 'open', ?6)",
+        params![key, spec.kind, spec.model, spec.model_version, spec.params_json, now_ms()])?;
+    Ok(cat.conn.last_insert_rowid())
+}
+
+/// Of `ids`, those the run has not processed yet (order kept).
+pub fn uncovered(cat: &Catalog, run_id: i64, ids: &[i64]) -> Result<Vec<i64>> {
+    let mut st = cat.conn.prepare_cached("SELECT 1 FROM run_coverage WHERE run_id = ?1 AND recording_id = ?2")?;
+    let mut out = Vec::new();
+    for &id in ids {
+        if !st.exists(params![run_id, id])? { out.push(id); }
+    }
+    Ok(out)
+}
+
+/// What a run needs to know about a recording: its start (for the geo week) and position
+/// (own, else its site's).
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecTarget {
+    pub id: i64,
+    pub start_ms: Option<i64>,
+    pub local_offset_min: Option<i64>,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+}
+
+pub fn target(cat: &Catalog, id: i64) -> Result<Option<RecTarget>> {
+    Ok(cat.conn.query_row(
+        "SELECT r.id, r.start_ms, r.local_offset_min, COALESCE(r.lat, s.lat), COALESCE(r.lon, s.lon)
+         FROM recording r LEFT JOIN site s ON s.id = r.site_id WHERE r.id = ?1", [id],
+        |r| Ok(RecTarget { id: r.get(0)?, start_ms: r.get(1)?, local_offset_min: r.get(2)?, lat: r.get(3)?, lon: r.get(4)? }),
+    ).optional()?)
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Det { pub t0: f64, pub t1: f64, pub f0: Option<f64>, pub f1: Option<f64>, pub class: String, pub score: f64 }
+
+/// Highest detection id so far. Results are replaced by inserting the new ones first and then dropping
+/// the old ones up to this id: SQLite would hand deleted ids out again, and labels in the editor
+/// may still name them.
+pub(crate) fn last_detection_id(conn: &rusqlite::Connection) -> Result<i64> {
+    Ok(conn.query_row("SELECT COALESCE(MAX(id), 0) FROM detection", [], |r| r.get(0))?)
+}
+
+/// Drop a run's detections of one recording up to `last`; labels that accepted them lose the link.
+pub(crate) fn drop_detections(conn: &rusqlite::Connection, run_id: i64, recording_id: i64, last: i64) -> Result<()> {
+    conn.execute("UPDATE label SET detection_id = NULL WHERE detection_id IN
+                  (SELECT id FROM detection WHERE run_id = ?1 AND recording_id = ?2 AND id <= ?3)", params![run_id, recording_id, last])?;
+    conn.execute("DELETE FROM detection WHERE run_id = ?1 AND recording_id = ?2 AND id <= ?3", params![run_id, recording_id, last])?;
+    Ok(())
+}
+
+pub(crate) fn mark_covered(conn: &rusqlite::Connection, run_id: i64, recording_id: i64) -> Result<()> {
+    conn.execute("INSERT INTO run_coverage(run_id, recording_id, done_at) VALUES (?1, ?2, ?3)
+                  ON CONFLICT(run_id, recording_id) DO UPDATE SET done_at = excluded.done_at", params![run_id, recording_id, now_ms()])?;
+    Ok(())
+}
+
+/// Replace the run's detections for one recording and mark it covered (one transaction:
+/// an interrupted job never leaves half a recording).
+pub fn store_results(cat: &mut Catalog, run_id: i64, recording_id: i64, dets: &[Det]) -> Result<()> {
+    let tx = cat.conn.transaction()?;
+    let last = last_detection_id(&tx)?;
+    {
+        let mut ins = tx.prepare_cached(
+            "INSERT INTO detection(run_id, recording_id, t0, t1, f0, f1, class, score) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)")?;
+        for d in dets { ins.execute(params![run_id, recording_id, d.t0, d.t1, d.f0, d.f1, d.class, d.score])?; }
+    }
+    drop_detections(&tx, run_id, recording_id, last)?;
+    mark_covered(&tx, run_id, recording_id)?;
+    tx.commit()?;
+    Ok(())
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunInfo {
+    pub id: i64, pub kind: String, pub model: String, pub model_version: Option<String>, pub params_json: Option<String>,
+    pub created_at: i64, pub recordings: i64, pub detections: i64,
+}
+
+pub fn list_runs(cat: &Catalog) -> Result<Vec<RunInfo>> {
+    let mut st = cat.conn.prepare(
+        "SELECT id, kind, model, model_version, params_json, created_at,
+           (SELECT COUNT(*) FROM run_coverage c WHERE c.run_id = run.id),
+           (SELECT COUNT(*) FROM detection d WHERE d.run_id = run.id)
+         FROM run ORDER BY created_at DESC")?;
+    let v = st.query_map([], |r| Ok(RunInfo {
+        id: r.get(0)?, kind: r.get(1)?, model: r.get(2)?, model_version: r.get(3)?, params_json: r.get(4)?,
+        created_at: r.get(5)?, recordings: r.get(6)?, detections: r.get(7)?,
+    }))?.collect::<std::result::Result<Vec<_>, _>>()?;
+    Ok(v)
+}
+
+// ── Jobs ──────────────────────────────────────────────────────────────
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobInfo {
+    pub id: i64, pub uid: String, pub kind: String, pub target_json: String, pub params_json: Option<String>,
+    pub status: String, pub progress: f64, pub created_at: i64, pub started_at: Option<i64>, pub finished_at: Option<i64>,
+    pub errors: i64,
+}
+
+pub fn create_job(cat: &Catalog, kind: &str, target_json: &str, params_json: &str) -> Result<i64> {
+    cat.conn.execute(
+        "INSERT INTO job(uid, kind, target_json, params_json, status, progress, created_at) VALUES (?1, ?2, ?3, ?4, 'queued', 0, ?5)",
+        params![new_uid(), kind, target_json, params_json, now_ms()])?;
+    Ok(cat.conn.last_insert_rowid())
+}
+
+pub fn set_job(cat: &Catalog, id: i64, status: &str, progress: f64) -> Result<()> {
+    let ts = now_ms();
+    cat.conn.execute(
+        "UPDATE job SET status = ?2, progress = ?3,
+           started_at = CASE WHEN ?2 = 'running' AND started_at IS NULL THEN ?4 ELSE started_at END,
+           finished_at = CASE WHEN ?2 IN ('done', 'failed', 'cancelled') THEN ?4 ELSE NULL END
+         WHERE id = ?1", params![id, status, progress, ts])?;
+    Ok(())
+}
+
+/// An error for one recording (the job goes on).
+pub fn job_error(cat: &Catalog, id: i64, recording_id: Option<i64>, message: &str) -> Result<()> {
+    let asset: Option<i64> = match recording_id {
+        Some(r) => cat.conn.query_row("SELECT asset_id FROM recording WHERE id = ?1", [r], |x| x.get(0)).optional()?.flatten(),
+        None => None,
+    };
+    cat.conn.execute("INSERT INTO job_error(job_id, asset_id, message) VALUES (?1, ?2, ?3)", params![id, asset, message])?;
+    Ok(())
+}
+
+pub fn job(cat: &Catalog, id: i64) -> Result<Option<JobInfo>> {
+    Ok(list_jobs_where(cat, "WHERE j.id = ?1", params![id])?.into_iter().next())
+}
+
+pub fn list_jobs(cat: &Catalog) -> Result<Vec<JobInfo>> { list_jobs_where(cat, "", params![]) }
+
+fn list_jobs_where(cat: &Catalog, w: &str, p: &[&dyn rusqlite::ToSql]) -> Result<Vec<JobInfo>> {
+    let mut st = cat.conn.prepare(&format!(
+        "SELECT j.id, j.uid, j.kind, j.target_json, j.params_json, j.status, j.progress, j.created_at, j.started_at, j.finished_at,
+           (SELECT COUNT(*) FROM job_error e WHERE e.job_id = j.id)
+         FROM job j {w} ORDER BY j.created_at DESC, j.id DESC"))?;
+    let v = st.query_map(p, |r| Ok(JobInfo {
+        id: r.get(0)?, uid: r.get(1)?, kind: r.get(2)?, target_json: r.get(3)?, params_json: r.get(4)?, status: r.get(5)?,
+        progress: r.get(6)?, created_at: r.get(7)?, started_at: r.get(8)?, finished_at: r.get(9)?, errors: r.get(10)?,
+    }))?.collect::<std::result::Result<Vec<_>, _>>()?;
+    Ok(v)
+}
+
+/// Next job to run (oldest queued).
+pub fn next_queued(cat: &Catalog) -> Result<Option<JobInfo>> {
+    Ok(list_jobs_where(cat, "WHERE j.status = 'queued'", params![])?.into_iter().last())
+}
+
+/// After a crash or quit: running jobs go back to the queue (runs skip what they covered).
+pub fn requeue_interrupted(cat: &Catalog) -> Result<usize> {
+    Ok(cat.conn.execute("UPDATE job SET status = 'queued' WHERE status = 'running'", [])?)
+}
+
+pub fn job_errors(cat: &Catalog, id: i64) -> Result<Vec<(Option<String>, String)>> {
+    let mut st = cat.conn.prepare(
+        "SELECT a.rel_path, e.message FROM job_error e LEFT JOIN asset a ON a.id = e.asset_id WHERE e.job_id = ?1 ORDER BY e.rowid")?;
+    let v = st.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<std::result::Result<Vec<_>, _>>()?;
+    Ok(v)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spec(p: &str) -> RunSpec {
+        RunSpec { kind: "inference".into(), model: "BirdNET+ V3.0".into(), model_version: Some("3.0".into()), params_json: p.into() }
+    }
+
+    fn rec(cat: &Catalog) -> i64 {
+        cat.conn.execute("INSERT INTO recording(uid, source, start_ms) VALUES (?1, 'url', 0)", [new_uid()]).unwrap();
+        cat.conn.last_insert_rowid()
+    }
+
+    #[test]
+    fn same_spec_same_run_and_coverage() {
+        let mut cat = Catalog::open_in_memory().unwrap();
+        let a = ensure_run(&cat, &spec(r#"{"min":0.25}"#)).unwrap();
+        assert_eq!(ensure_run(&cat, &spec(r#"{"min":0.25}"#)).unwrap(), a);
+        assert_ne!(ensure_run(&cat, &spec(r#"{"min":0.1}"#)).unwrap(), a);
+        let (r1, r2) = (rec(&cat), rec(&cat));
+        assert_eq!(uncovered(&cat, a, &[r1, r2]).unwrap(), vec![r1, r2]);
+        let d = Det { t0: 0.0, t1: 3.0, f0: None, f1: None, class: "Dryocopus martius".into(), score: 0.9 };
+        store_results(&mut cat, a, r1, &[d.clone(), Det { class: "Parus major".into(), ..d.clone() }]).unwrap();
+        assert_eq!(uncovered(&cat, a, &[r1, r2]).unwrap(), vec![r2]);
+        let before = last_detection_id(&cat.conn).unwrap();
+        // again for the same recording: replaced, not doubled
+        store_results(&mut cat, a, r1, &[d]).unwrap();
+        assert!(last_detection_id(&cat.conn).unwrap() > before, "ids of replaced detections are not reused");
+        let runs = list_runs(&cat).unwrap();
+        let info = runs.iter().find(|r| r.id == a).unwrap();
+        assert_eq!((info.recordings, info.detections), (1, 1));
+        // empty result still counts as covered
+        store_results(&mut cat, a, r2, &[]).unwrap();
+        assert!(uncovered(&cat, a, &[r1, r2]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn job_lifecycle_and_requeue() {
+        let cat = Catalog::open_in_memory().unwrap();
+        let j1 = create_job(&cat, "birdnet", "{}", "{}").unwrap();
+        let j2 = create_job(&cat, "birdnet", "{}", "{}").unwrap();
+        assert_eq!(next_queued(&cat).unwrap().unwrap().id, j1);   // oldest first
+        set_job(&cat, j1, "running", 0.5).unwrap();
+        assert_eq!(next_queued(&cat).unwrap().unwrap().id, j2);
+        // "crash": running goes back to queued
+        assert_eq!(requeue_interrupted(&cat).unwrap(), 1);
+        assert_eq!(job(&cat, j1).unwrap().unwrap().status, "queued");
+        set_job(&cat, j1, "done", 1.0).unwrap();
+        let j = job(&cat, j1).unwrap().unwrap();
+        assert!(j.finished_at.is_some() && j.started_at.is_some());   // ran before the requeue
+        job_error(&cat, j2, None, "decode failed").unwrap();
+        assert_eq!(job(&cat, j2).unwrap().unwrap().errors, 1);
+        assert_eq!(job_errors(&cat, j2).unwrap()[0].1, "decode failed");
+    }
+
+    #[test]
+    fn target_takes_site_position_when_own_is_missing() {
+        let cat = Catalog::open_in_memory().unwrap();
+        cat.conn.execute("INSERT INTO site(uid, name, lat, lon) VALUES ('s', 'Site 2', 51.9, 8.5)", []).unwrap();
+        let sid = cat.conn.last_insert_rowid();
+        cat.conn.execute("INSERT INTO recording(uid, source, start_ms, site_id) VALUES ('r1', 'url', 1000, ?1)", [sid]).unwrap();
+        let r1 = cat.conn.last_insert_rowid();
+        cat.conn.execute("INSERT INTO recording(uid, source, start_ms, site_id, lat, lon) VALUES ('r2', 'url', 1000, ?1, 1.0, 2.0)", [sid]).unwrap();
+        let r2 = cat.conn.last_insert_rowid();
+        let t1 = target(&cat, r1).unwrap().unwrap();
+        assert_eq!((t1.lat, t1.lon), (Some(51.9), Some(8.5)));
+        let t2 = target(&cat, r2).unwrap().unwrap();
+        assert_eq!((t2.lat, t2.lon), (Some(1.0), Some(2.0)));
+    }
+}
+
+#[cfg(test)]
+mod fk_tests {
+    use super::*;
+    /// Deleting a run drops its coverage and detections (ON DELETE CASCADE needs foreign keys on).
+    #[test]
+    fn deleting_a_run_cascades() {
+        let mut cat = Catalog::open_in_memory().unwrap();
+        let fk: i64 = cat.conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0)).unwrap();
+        assert_eq!(fk, 1, "foreign keys must be on");
+        let run = ensure_run(&cat, &RunSpec { kind: "inference".into(), model: "m".into(), model_version: None, params_json: "{}".into() }).unwrap();
+        cat.conn.execute("INSERT INTO recording(uid, source) VALUES ('r', 'url')", []).unwrap();
+        let rec = cat.conn.last_insert_rowid();
+        store_results(&mut cat, run, rec, &[Det { t0: 0.0, t1: 3.0, f0: None, f1: None, class: "x".into(), score: 0.5 }]).unwrap();
+        cat.conn.execute("DELETE FROM run WHERE id = ?1", [run]).unwrap();
+        let left: i64 = cat.conn.query_row("SELECT (SELECT COUNT(*) FROM run_coverage) + (SELECT COUNT(*) FROM detection)", [], |r| r.get(0)).unwrap();
+        assert_eq!(left, 0);
+    }
+}

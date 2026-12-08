@@ -4,18 +4,22 @@
 
 pub mod clock;
 pub mod datasets;
+pub mod detections;
 pub mod entities;
 pub mod geo;
 pub mod hash;
+pub mod labels;
 pub mod header;
 pub mod pattern;
 pub mod preview;
 pub mod profile_spec;
 pub mod query;
 pub mod review;
+pub mod runs;
 pub mod scan;
 pub mod stats;
 pub mod suggest;
+pub mod suggest_review;
 pub mod sun;
 pub mod thumb;
 
@@ -48,6 +52,9 @@ const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
     ("thumb", "shown_hz", "REAL"),
     ("recording", "review", "TEXT"),
     ("recording", "review_ms", "INTEGER"),
+    ("label", "layer", "TEXT"),
+    ("detection", "review", "TEXT"),
+    ("run_coverage", "done_at", "INTEGER"),
 ];
 
 /// Recorder wall time of a recording (ms, as if UTC): stored since `wall_ms` exists; for older rows

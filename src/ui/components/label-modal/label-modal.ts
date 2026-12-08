@@ -32,6 +32,8 @@ export interface LabelModalHost {
     fitToCall: (id: string) => void;
     canFit: (label: any) => boolean;
     similar: (id: string) => void;
+    /** "Similar to these" for several labels of one species (Lite, Perch); absent: no button. */
+    similarMany?: (ids: string[]) => void;
     openInEditor: (id: string) => void;
     keepAsTemplate: (label: any) => void;
     /** dB patch for a time span (null: not ready). */
@@ -355,6 +357,15 @@ export class LabelModal {
         fit.disabled = !fitAble.length;
         fit.onclick = () => { if (this.visit) this.visit.changed = true; for (const l of fitAble) this.h.fitToCall(l.id); this.render(); };
         tb.append(this.playBtn, seq, loop, el('span', 'lm-gap'), fit);
+        if (this.h.similarMany) {
+            const species = new Set(ls.map((l) => l.label || ''));
+            const one = species.size === 1 && !species.has('') && !ls.some((l) => (l as any).polarity === 'absent');
+            const sim = btn('', '<span class="lm-ic">≈</span> Similar to these',
+                one ? 'Find calls like these in the project (Perch: they become examples, the class is trained)' : 'Needs present labels of one species');
+            sim.disabled = !one;
+            sim.onclick = () => { const ids = ls.map((l) => l.id); this.close(); this.h.similarMany!(ids); };
+            tb.append(sim);
+        }
         const grid = el('div', 'lm-grid');
         for (const l of ls) grid.append(this.tile(l));
         media.append(tb, grid, this.film(this.current, list));

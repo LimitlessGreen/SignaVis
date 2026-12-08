@@ -192,3 +192,15 @@ export function isSoloSet(hidden: ReadonlySet<string>, setIds: readonly string[]
     const others = setIds.filter((id) => id !== setId);
     return !hidden.has(setId) && others.length > 0 && others.every((id) => hidden.has(id));
 }
+
+/**
+ * Labels a drawn box touches (Ctrl-drag in the spectrogram → edit them together), in time order.
+ * Full-band and time-only labels match on time alone.
+ */
+export function labelsInBox(labels: any[], box: { start: number; end: number; freqMin: number; freqMax: number }): any[] {
+    return labels.filter((l) => {
+        if (!(l?.end > box.start && l.start < box.end)) return false;
+        if (l.fullBand || l.freqMin == null || l.freqMax == null) return true;
+        return l.freqMax > box.freqMin && l.freqMin < box.freqMax;
+    }).sort((a, b) => a.start - b.start);
+}

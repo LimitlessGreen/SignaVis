@@ -187,17 +187,21 @@ export class SimilarPanel {
         this.#render();
     }
 
-    async #run(what: string, fn: () => Promise<void>) {
+    /** Run a step with its status; false when it failed (the error is shown). */
+    async #run(what: string, fn: () => Promise<void>): Promise<boolean> {
+        let ok = true;
         this.#busy = what;
         this.#status = '';
         this.#render();
         try {
             await fn();
         } catch (e) {
+            ok = false;
             this.#status = errText(e);
         }
         this.#busy = '';
         this.#render();
+        return ok;
     }
 
     // ── Model + embeddings ────────────────────────────────────────────
@@ -248,6 +252,29 @@ export class SimilarPanel {
     async searchFor(q: SimilarQuery) {
         await this.refresh();
         await this.#search(q);
+    }
+
+    /**
+     * "Similar to these": the clips become positive examples of `className` (created if new),
+     * the class is trained and its ranking shown. Clips outside the store count as missing.
+     */
+    async similarToThese(className: string, clips: SimilarQuery[]) {
+        await this.refresh();
+        const root = this.#opts.getRoot();
+        const name = className.trim();
+        if (!root || !name || !clips.length) return;
+        if (!this.#info?.windows) {
+            this.#status = 'Embed the project first (Start), then try again.';
+            this.#render();
+            return;
+        }
+        const items = clips.map((q) => ({ path: q.path, start: this.#windowStart(q) }));
+        const saved = await this.#run('Adding examples…', async () => {
+            this.#labels = await this.#call<LabelsFile>('agile_label_set_many', { root, class: name, items, label: 'pos' });
+        });
+        if (!saved) return;
+        if (this.#cls !== name) this.#selectClass(name);
+        await this.#trainNow();
     }
 
     async #search(query: SimilarQuery | null = null) {

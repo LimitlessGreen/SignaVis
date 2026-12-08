@@ -147,6 +147,7 @@ CREATE TABLE IF NOT EXISTS run (
 CREATE TABLE IF NOT EXISTS run_coverage (           -- which recordings a run has processed
     run_id INTEGER NOT NULL REFERENCES run(id) ON DELETE CASCADE,
     recording_id INTEGER NOT NULL REFERENCES recording(id) ON DELETE CASCADE,
+    done_at INTEGER,                   -- when the run finished this recording (ms)
     PRIMARY KEY (run_id, recording_id)
 );
 CREATE TABLE IF NOT EXISTS detection (
@@ -154,7 +155,8 @@ CREATE TABLE IF NOT EXISTS detection (
     run_id INTEGER NOT NULL REFERENCES run(id) ON DELETE CASCADE,
     recording_id INTEGER NOT NULL REFERENCES recording(id) ON DELETE CASCADE,
     t0 REAL NOT NULL, t1 REAL NOT NULL, f0 REAL, f1 REAL,
-    class TEXT NOT NULL, score REAL NOT NULL
+    class TEXT NOT NULL, score REAL NOT NULL,
+    review TEXT                        -- NULL (open) / rejected / unsure; accepted = a label points here
 );
 CREATE INDEX IF NOT EXISTS detection_run_class_score ON detection(run_id, class, score);
 CREATE INDEX IF NOT EXISTS detection_recording ON detection(recording_id);
@@ -173,7 +175,7 @@ CREATE TABLE IF NOT EXISTS label (
     polarity TEXT NOT NULL DEFAULT 'present' CHECK (polarity IN ('present', 'absent', 'unsure')),
     source TEXT NOT NULL DEFAULT 'manual',          -- manual / accepted / agile
     run_id INTEGER REFERENCES run(id), detection_id INTEGER REFERENCES detection(id),
-    annotator TEXT, extra_json TEXT,
+    annotator TEXT, extra_json TEXT, layer TEXT,
     created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS label_recording ON label(recording_id);

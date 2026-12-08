@@ -325,7 +325,7 @@ pub(crate) fn open_embedder(model: &Path) -> Result<(aw_embed::Embedder, &'stati
 // ── Dekodieren ────────────────────────────────────────────────────────
 
 /// Beliebiges Audioformat (Symphonia) -> Mono f32 + Abtastrate.
-fn decode_mono(path: &Path) -> Result<(Vec<f32>, u32), String> {
+pub(crate) fn decode_mono(path: &Path) -> Result<(Vec<f32>, u32), String> {
     use symphonia::core::{audio::SampleBuffer, codecs::DecoderOptions, errors::Error as SErr, formats::FormatOptions,
                           io::MediaSourceStream, meta::MetadataOptions, probe::Hint};
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
@@ -358,7 +358,11 @@ fn decode_mono(path: &Path) -> Result<(Vec<f32>, u32), String> {
         }
         let decoded = match decoder.decode(&packet) {
             Ok(d) => d,
-            Err(SErr::DecodeError(_)) => continue,
+            Err(SErr::DecodeError(_)) => {
+                // a broken packet becomes silence, so everything after it keeps its time
+                mono.resize(mono.len() + packet.dur() as usize, 0.0);
+                continue;
+            }
             Err(e) => return Err(e.to_string()),
         };
         let spec = *decoded.spec();

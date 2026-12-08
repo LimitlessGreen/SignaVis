@@ -55,6 +55,13 @@ export function speciesFilterSet(list: SpeciesList | null | undefined): Set<stri
   return list ? new Set(list.species.map((s) => s.toLowerCase())) : null;
 }
 
+/** Short fingerprint of a species set (order does not matter): an edited list is another run. */
+export function speciesKey(set: Iterable<string> | null | undefined): string {
+  let h = 0x811c9dc5;
+  for (const ch of [...(set ?? [])].sort().join('\n')) h = Math.imul(h ^ ch.codePointAt(0)!, 0x01000193);
+  return (h >>> 0).toString(16);
+}
+
 /** Keep detections whose scientific name is in the set (null = no filter). */
 export function filterBySpeciesList<T extends { scientific?: string }>(dets: T[], set: Set<string> | null): T[] {
   if (!set) return dets;

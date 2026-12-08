@@ -36,7 +36,7 @@ import { isLite, installExternalLinkHandler } from '../../infrastructure/tauri/r
 import { pickAudioFile, readAudioPath } from '../../infrastructure/tauri/nativeFiles.ts';
 import { saveFile } from '../../infrastructure/saveFile.ts';
 import { ProjectAutosaver, acquireTabLock } from '../../app/project-autosave.ts';
-import { serializeProject, deserializeProject, filesNotInProject, folderFileEntry, projectRelativePath, xcRecordingPath, xcMetaPath } from '../../domain/project/workspaceProject.ts';
+import { serializeProject, toProjectRecording, deserializeProject, filesNotInProject, folderFileEntry, projectRelativePath, xcRecordingPath, xcMetaPath } from '../../domain/project/workspaceProject.ts';
 import { ProjectLocationPanel } from '../../ui/panels/project-location.ts';
 import { validateAnnotaPayload } from '../../infrastructure/xeno-canto/annotaPayload.ts';
 import { adoptionPlan, withoutKnownBoxes, boxSetsBoundsOf } from '../../app/adopt-detection.ts';
@@ -50,8 +50,8 @@ import { openLabelNameEditor } from '../../domain/annotations.ts';
 import { SimilarReview } from '../../ui/components/similar-review/similar-review.ts';
 import { keyScope } from '../../shared/keymap.ts';
 import { installOverlayPeekKey } from '../../ui/components/similar-review/overlay-peek.ts';
-import { isOwnSet, normalizeSet, setStatusFromValidation, adoptLabels, labelsToAdopt, adoptedSourceIds, withoutAdopted, applyPlayerRestore, migrateSessionState, setDisplayName, removeSetLabels, soloHidden, isSoloSet } from '../../app/annotation-sets.ts';
-import { OWN_SOURCE_ID, DEFAULT_LAYER_ID, migrateToOwnSource, activeLayerId, asOwnLabel, ownLayers, addLayer, renameLayer, setActiveLayer, removeLayer, setLayerAnnotator } from '../../app/label-sources.ts';
+import { isOwnSet, normalizeSet, setStatusFromValidation, adoptLabels, labelsToAdopt, adoptedSourceIds, withoutAdopted, labelsInBox, applyPlayerRestore, migrateSessionState, setDisplayName, removeSetLabels, soloHidden, isSoloSet } from '../../app/annotation-sets.ts';
+import { OWN_SOURCE_ID, DEFAULT_LAYER_ID, migrateToOwnSource, activeLayerId, asOwnLabel, isOwnLabel, ownLayers, addLayer, renameLayer, setActiveLayer, removeLayer, setLayerAnnotator } from '../../app/label-sources.ts';
 import { XenoCantoPanel, defaultSetInfo, SET_LICENSES } from '../../ui/panels/xc-panel.ts';
 import { AnnotatorProfile, onboardingPending } from '../../app/annotator-profile.ts';
 import { openOnboardingWizard } from '../../ui/components/onboarding/onboarding-wizard.ts';
@@ -1327,7 +1327,7 @@ const labelViews = new RenderScheduler([
     if (pending.has('list')) return;                   // already drawn with the list
     try { labelTable?.render(state.labels); } catch (e) { /* table not ready */ }
   }],
-  ['badge', () => sidebar.setBadge('labels', state.labels.length || '')],
+  ['badge', () => sidebar.setBadge('labels', _shownLabels().length || '')],   // same count as the list
   ['explore', () => explorePanel.notifyLabelsChanged()],
   ['suggestions', () => { void refreshSuggestions(); }],
   ['props', () => {
@@ -1475,6 +1475,7 @@ const PROJECT_LOCATION_KEY = 'signavis.project.location.v1';   // 'browser' | 'f
 const XC_TO_FOLDER_KEY = 'signavis.project.xc-to-folder.v1';
 let projectAutosaver = null;
 let projectStore = null;
+let openCatalogRecordingById = null;   // set once the library is there (Review: open a tile's recording)
 let projectKind = 'none';            // 'browser' | 'folder' | 'none'
 let projectStatus = '';
 // Lite keeps its default project in the app data folder — "browser" would be wrong there
@@ -1626,6 +1627,7 @@ async function openProject() {
   recordingManager.disableSessionPersistence();   // sessionStorage was only the migration source
   recordingManager.addEventListener('change', () => { projectAutosaver.schedule(); renderProjectLocation(); });
   recordingManager.addEventListener('activechange', () => projectAutosaver.schedule());
+  watchRunsOnOpen();
   if (!owner) {
     projectAutosaver.setReadOnly(true);
     showReadOnlyBanner();
@@ -1647,8 +1649,110 @@ async function openProject() {
     projectAutosaver.schedule();  // first save = migration of the legacy session state
     return false;
   }
+  for (const r of project.recordings) _runsChecked.add(r.id);   // loadProject brought their runs (before applying: that opens one)
   applyWorkspaceProject(project);
+  void countLegacyBirdnet(project);
   return true;
+}
+
+// ── BirdNET results in the catalog (Lite 2.0 phase 4): project-file sets move on request ──
+let _legacyBirdnet = 0;
+async function countLegacyBirdnet(project) {
+  try { _legacyBirdnet = (await projectStore?.legacyBirdnetSets?.(project) || []).reduce((n, s) => n + s.labels, 0); }
+  catch { _legacyBirdnet = 0; }
+}
+
+async function migrateBirdnetSets() {
+  if (!projectStore?.migrateBirdnetSets) return;
+  const project = buildWorkspaceProject();
+  const sets = await projectStore.legacyBirdnetSets(project);
+  const n = sets.reduce((k, s) => k + s.labels, 0);
+  if (!n) return;
+  if (!await appConfirm(`Move ${n} BirdNET detection${n === 1 ? '' : 's'} from ${sets.length === 1 ? `the set “${sets[0].name}”` : `${sets.length} sets`} into the catalog? `
+    + 'Each set becomes a run; reviews and accepted labels come along. A copy of the project file is kept (project.signavis.json.bak-<date>). The app reloads afterwards.',
+    { title: 'Move BirdNET results to the catalog', okLabel: 'Move' })) return;
+  await projectAutosaver?.flush();
+  projectAutosaver?.setReadOnly(true);   // the old state must not be saved over the moved one
+  try {
+    await projectStore.migrateBirdnetSets(buildWorkspaceProject());
+  } catch (e) {
+    projectAutosaver?.setReadOnly(false);
+    await appAlert(`Moving the BirdNET results failed: ${e?.message || e}`, { title: 'Move BirdNET results' });
+    return;
+  }
+  await spaces?.flush?.();
+  window.location.reload();
+}
+
+// recordings whose runs were looked up (at load, after a queue run, or when first opened)
+const _runsChecked = new Set();
+function watchRunsOnOpen() {
+  recordingManager.addEventListener('activechange', () => {
+    const entry = recordingManager.getActive();
+    if (entry && !_runsChecked.has(entry.id)) void loadFromCatalogOnOpen(entry);
+  });
+}
+
+/**
+ * First open of a recording (e.g. from the view list or the Review space): its own labels and newest
+ * run as the catalog holds them. Own labels already in the editor (made before this) stay.
+ */
+async function loadFromCatalogOnOpen(entry) {
+  _runsChecked.add(entry.id);
+  if (!projectStore?.reloadFromCatalog) return;
+  const [got] = await projectStore.reloadFromCatalog([toProjectRecording(entry)]).catch(() => [null]);
+  if (!got || (!got.own?.length && !got.run)) return;
+  if (got.run && !state.labelSets.has(got.run.set.id)) state.labelSets.set(got.run.set.id, got.run.set);
+  const isRun = (l) => String(l?.setId || '').startsWith('run:');
+  const active = entry.id === recordingManager.activeId;
+  const list = active ? state.labels : (entry.annotations || []);
+  const hasOwn = list.some(isOwnLabel);
+  const next = [...list.filter((l) => !isRun(l) && (hasOwn || !isOwnLabel(l))), ...(hasOwn ? [] : got.own ?? []), ...(got.run ? got.run.labels : list.filter(isRun))];
+  if (active) labelStore.replaceAll(next);
+  else recordingManager.update(entry.id, { annotations: next });
+  syncToPlayer();
+  relocalizeAllLabels();
+}
+
+/**
+ * Show the newest run of every project recording again (a queue run finished). Run labels of
+ * a recording are replaced only when its run changed, so reviews in progress are not touched.
+ */
+async function refreshRunsFromCatalog(only = null) {
+  if (!projectStore?.runsFor) return;
+  saveCurrentAnnotationsIfNeeded();
+  const entries = only ? only.filter(Boolean) : recordingManager.getAll();
+  for (const e of entries) _runsChecked.add(e.id);
+  let fresh;
+  try { fresh = await projectStore.runsFor(entries.map(toProjectRecording)); } catch (e) { console.warn('[runs] refresh failed', e); return; }
+  const isRun = (l) => String(l?.setId || '').startsWith('run:');
+  entries.forEach((entry, i) => {
+    const run = fresh[i];
+    if (!run) return;
+    if (!state.labelSets.has(run.set.id)) state.labelSets.set(run.set.id, run.set);
+    const active = entry.id === recordingManager.activeId;
+    const list = active ? state.labels : (entry.annotations || []);
+    if (list.some((l) => l.setId === run.set.id)) return;   // already the shown run
+    const next = [...list.filter((l) => !isRun(l)), ...run.labels];
+    if (active) labelStore.replaceAll(next);
+    else recordingManager.update(entry.id, { annotations: next });
+  });
+  syncToPlayer();
+  relocalizeAllLabels();
+}
+
+/** Editor BirdNET results of a catalog project become a run; null when they stay a project set. */
+async function storeBirdnetRun(recordingId, labels, meta) {
+  if (!meta || !recordingId || !(await projectStore?.catalogActive?.())) return null;
+  const entry = recordingManager.getById(recordingId);
+  if (!entry) return null;
+  try {
+    return await projectStore.storeRun({ kind: 'inference', model: meta.model, paramsJson: meta.paramsJson },
+      toProjectRecording(entry), labels);
+  } catch (e) {
+    console.warn('[birdnet] run not stored in the catalog', e);
+    return null;
+  }
 }
 
 // ── Project folder recommendation: once per session while the project lives in the browser.
@@ -3409,9 +3513,27 @@ const birdnetPanel = new BirdNETPanel({
     };
   },
   getRecordingId: () => recordingManager?.activeId || null,
-  onResults: (labels, startedFor) => {
+  onResults: async (labels, startedFor, meta) => {
+    const _runFor = startedFor ?? recordingManager?.activeId ?? null;
+    const run = await storeBirdnetRun(_runFor, labels, meta);
+    if (run) {
+      // the editor shows the newest run of a recording (as after a reload): it replaces the run shown so far
+      if (!state.labelSets.has(run.set.id)) state.labelSets.set(run.set.id, run.set);
+      const fresh = (list) => [...list.filter((l) => !String(l.setId || '').startsWith('run:')), ...run.labels];
+      if (_runFor !== recordingManager?.activeId) {
+        const entry = recordingManager.getById(_runFor);
+        if (entry) recordingManager.update(_runFor, { annotations: fresh(entry.annotations || []) });
+        recordingExplorer.render?.();
+        mobileApp.refresh();
+        return;
+      }
+      labelStore.replaceAll(fresh(state.labels));
+      syncToPlayer();
+      if (readFlag(BIRDNET_SHOW_LABELS_KEY, true)) sidebar.setActive('labels');
+      return;
+    }
     // Find or lazily create the shared BirdNET set
-    let birdnetSetId = [...state.labelSets.entries()].find(([, s]) => s.origin === 'BirdNET')?.[0];
+    let birdnetSetId = [...state.labelSets.entries()].find(([id, s]) => s.origin === 'BirdNET' && !String(id).startsWith('run:'))?.[0];   // run sets are not saved in the file
     if (!birdnetSetId) {
       const set = createLabelSet({ name: 'BirdNET', origin: 'BirdNET', locked: true });
       birdnetSetId = set.id;
@@ -3701,6 +3823,16 @@ async function carrySimilarExemplar(lbl, { perch = false } = {}) {
   }
 }
 
+/** M3 "Similar to these": the labels become Perch examples of their species, trained and ranked in Similar. */
+async function similarToThese(ids) {
+  const ls = state.labels.filter((l) => ids.includes(l.id) && l.end > l.start);
+  const path = recordingManager.getActive()?.path;
+  if (!ls.length || !similarPanel) return;
+  if (!path) { selectionMeta.textContent = 'Similar to these: only for recordings of the project folder'; return; }
+  sidebar.setActive('similar');
+  await similarPanel.similarToThese(ls[0].label, ls.map((l) => ({ path, start: l.start, end: l.end })));
+}
+
 function stopCarrying() {
   if (_carried) selectionMeta.textContent = `Stopped looking for ${_carried.exemplar.label}`;
   _carried = null;
@@ -3929,6 +4061,7 @@ function renderRecordingContext() {
   let durationSec = 0;
   try { durationSec = player.duration || 0; } catch { /* player not ready */ }
   recordingContextBlock.render(ctx, durationSec);
+  void refreshEditorSun();
   const line = document.getElementById('birdnetLocationLine');
   if (ctx?.coords.value) {
     const date = ctx.date.value ? ` · ${ctx.date.value}` : '';
@@ -4229,7 +4362,13 @@ if (isLite()) {
       watchEditorView(catalogView);
       void makeViewBar(catalogView).then((el) => spaces?.setBar(el));
       mountViewList();
+      ensureJobs();
     }
+  };
+  openCatalogRecordingById = async (id) => {
+    const entry = await openCatalogRecording(catalogRowPath(libRoot(), id));
+    if (entry) noteOpened({ id }, entry);
+    return entry;
   };
   /** Opening a catalog recording marks it "open" in the review (never undoes "done"). */
   function noteOpened(row, entry) {
@@ -4922,6 +5061,10 @@ async function loadBirdnetTaxonomy() {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
     taxonomy.load(data);
+    // catalog labels name species by scientific name, also when a label only has a display name
+    if (projectStore?.setClassResolver?.((name) => taxonomy.resolve(name)?.s || taxonomy.byCommonName(name)?.s || null)) {
+      projectAutosaver?.schedule();
+    }
     state.taxonomyLang = populateLanguageSelect(taxonomyLangSelect, taxonomy, getLangParam());
     taxonomyMeta.textContent = formatTaxonomyMeta(taxonomy, state.taxonomyLang);
     // Re-resolve any labels that were loaded before taxonomy was ready,
@@ -5312,8 +5455,11 @@ propsPanel.onChange = (id, updates) => {
 // Shift-drag inside a selected label without frequency bounds: the box becomes its bounds
 // (no new label, no species picker). Selection read at the press, before the layer changes it.
 let _pressBoundsTarget = null;
+// Lite: Ctrl-drag in the spectrogram selects the labels in the box for the label window (M3)
+let _pressSelectBox = false;
 document.addEventListener('pointerdown', (e) => {
   _pressBoundsTarget = null;
+  _pressSelectBox = isLite() && e.button === 0 && (e.ctrlKey || e.metaKey) && !e.shiftKey;
   if (!e.shiftKey || e.button !== 0) return;
   const layer = player.spectrogramLabels;
   if (!layer?.overlay || !layer._getRoot?.()?.contains?.(e.target)) return;
@@ -5323,6 +5469,14 @@ document.addEventListener('pointerdown', (e) => {
 
 player.on('spectrogramlabeldrawn', (e) => {
   const d = e.detail || {};
+  if (_pressSelectBox) {
+    _pressSelectBox = false;
+    d.handled = true;   // no new label
+    const hit = labelsInBox(_visibleLabels(), d.box);
+    if (!hit.length) { selectionMeta.textContent = 'No labels in the box'; return; }
+    void openLabelModal(hit[0].id, hit.map((l) => l.id));
+    return;
+  }
   const target = d.shift && _pressBoundsTarget ? state.labels.find((l) => l.id === _pressBoundsTarget) : null;
   _pressBoundsTarget = null;
   if (!target || !boxSetsBoundsOf({ ...target, fullBand: true }, d.box)) return;
@@ -5978,6 +6132,12 @@ async function installLiteSpaces() {
         // The lower right group folds to its tabs (B6); a click on a tab opens it.
         collapsible: ['analyse'], startCollapsed: ['analyse'] },
         { id: 'embeddings', title: 'Embeddings', icon: ChartScatter, panels: ['embeddings'], optional: true },
+        // B5: a run's detections over the whole view, species by species (appears once a run covers the view)
+        { id: 'review', title: 'Review', icon: ListChecks, panels: ['review-grid', 'review-species', 'review-check'], optional: true,
+          arrange: {
+            'review-species': { ref: 'review-grid', dir: 'left', size: 280 },
+            'review-check': { ref: 'review-grid', dir: 'right', size: 320 },
+          } },
       ],
       panels: [
         { id: 'editor', title: 'Editor', mount: (host) => { host.appendChild(workspace); } },
@@ -6003,6 +6163,11 @@ async function installLiteSpaces() {
           ...(k === 'recordings' ? { onShow: () => focusLibrarySoon() }
             : k === 'map' || k === 'stats' ? { onShow: () => libraryPartShown(k) } : {}),
         })),
+        ...[['review-grid', 'Suggestions', 'gridEl'], ['review-species', 'Species', 'speciesEl'], ['review-check', 'Check & accept', 'checkEl']].map(([id, title, part]) => ({
+          id, title,
+          mount: (host) => { void reviewSpace().then((rv) => rv && host.appendChild(rv[part])); },
+          ...(id === 'review-grid' ? { onShow: () => { void reviewSpace().then((rv) => rv?.shown()); } } : {}),
+        })),
         { id: 'embeddings', title: 'Embedding map', mount: (host) => { host.appendChild(embedMapHost); },
           onShow: () => {
             if (_embedMapOpened) return;
@@ -6026,6 +6191,121 @@ async function installLiteSpaces() {
   pendingBadges.clear();
   installTopMenus(shell).catch((e) => console.warn('[spaces] top-bar menus', e));
   return shell;
+}
+
+// ── Lite: space "Review" (Annotate v2 mockup B5) ──
+let _reviewView = null;
+let _reviewViewP = null;
+function reviewSpace() {
+  if (_reviewView) return Promise.resolve(_reviewView);
+  if (!catalogView) return Promise.resolve(null);
+  _reviewViewP ??= (async () => {
+    const [{ ReviewView }, logic, { invoke }] = await Promise.all([
+      import('../../ui/panels/review/review-view.ts'), import('../review-logic.ts'), import('@tauri-apps/api/core'),
+    ]);
+    const root = () => catalogView.projectRoot;
+    const f = () => catalogView.filter || {};
+    const name = (cls) => localizeSpeciesName(cls, cls) || cls;
+    _reviewView = new ReviewView({
+      runs: () => invoke('review_runs', { projectRoot: root(), filter: f() }),
+      species: (runId, minScore) => invoke('review_species', { projectRoot: root(), filter: f(), runId, minScore }),
+      tiles: (runId, cls, band, offset, limit) => invoke('review_tiles', { projectRoot: root(), filter: f(), runId, class: cls, band, offset, limit }),
+      histogram: (runId, cls, bins) => invoke('review_histogram', { projectRoot: root(), filter: f(), runId, class: cls, bins }),
+      sample: (runId, cls, band, n, seed) => invoke('review_sample', { projectRoot: root(), filter: f(), runId, class: cls, band, n, seed }),
+      openIds: (runId, cls, band) => invoke('review_open_ids', { projectRoot: root(), filter: f(), runId, class: cls, band }),
+      images: (ids) => invoke('review_tile_images', { projectRoot: root(), ids, padS: 0, spec: { w: 240, h: 80, maxHz: 12_000 } }),
+      decide: (dets, d, note) => decideInReview(logic, invoke, dets, d, note),
+      name,
+      open: (t) => void openFromReview(t),
+      viewCount: () => catalogView.total ?? 0,
+      viewKey: () => JSON.stringify(f()),
+      badge: (open) => spaces?.setSpaceBadge?.('review', open ? (open > 999 ? `${Math.round(open / 1000)} k` : String(open)) : ''),
+    });
+    return _reviewView;
+  })();
+  return _reviewViewP;
+}
+
+/** The Review tab shows once a run has detections in the project (badge: open ones of the newest run in the view). */
+async function checkReviewAvailable() {
+  if (!catalogView || !spaces) return;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    const runs = await invoke('review_runs', { projectRoot: catalogView.projectRoot, filter: catalogView.filter || {} });
+    if (!runs.length) return;
+    spaces.setAvailable('review');
+    const open = runs[0].open;
+    spaces.setSpaceBadge?.('review', open ? (open > 999 ? `${Math.round(open / 1000)} k` : String(open)) : '');
+  } catch (e) { console.warn('[review] runs', e); }
+}
+
+/** Write a Review decision to the catalog, offer Undo, bring open project recordings up to date. */
+async function decideInReview(logic, invoke, dets, d, note) {
+  const root = catalogView?.projectRoot;
+  if (!root || !dets.length) return 0;
+  await projectAutosaver?.flush();   // edits in the editor go first; the reload below starts from them
+  if (projectAutosaver?.hasUnsavedChanges) {
+    // the reload would put the catalog's older labels over them
+    await appAlert('Changes in the editor could not be saved, so nothing was decided. Solve that first, then try again.', { title: 'Review' });
+    return 0;
+  }
+  const info = await invoke('review_detections', { projectRoot: root, ids: dets.map((x) => x.id) });
+  const recOf = new Map(info.map((x) => [x.tile.id, x.tile.recordingId]));
+  const reviewOf = new Map(info.map((x) => [x.tile.id, x.review ?? null]));
+  const existing = await invoke('catalog_labels_for_detections', { projectRoot: root, ids: dets.map((x) => x.id) });
+  const full = dets.map((x) => ({ ...x, recordingId: recOf.get(x.id), review: reviewOf.get(x.id) ?? null }))
+    .filter((x) => x.recordingId != null);
+  const plan = logic.planDecision(full, d, existing, {
+    name: localizeSpeciesName(dets[0].cls, dets[0].cls) || dets[0].cls,
+    layer: activeLayerId(state.labelSets), author: annotatorProfile.name || '', note,
+  });
+  const apply = (p) => invoke('catalog_review_apply', { projectRoot: root, setUid: 'own', setName: 'Mine',
+    remove: p.remove, add: p.add, reviews: p.reviews });
+  await apply(plan);
+  const touched = [...new Set(full.map((x) => x.recordingId))];
+  await reloadProjectRecordings();
+  const n = full.length;
+  const what = { accepted: 'Accepted', rejected: 'Rejected', unsure: 'Marked unsure', open: 'Reopened' }[d];
+  showUndoToast(`${what} ${n} suggestion${n === 1 ? '' : 's'}`, async () => {
+    await apply(plan.undo);
+    await reloadProjectRecordings();
+    await _reviewView?.reload();
+  });
+  catalogView?.catalogChanged?.();
+  return touched.length;
+}
+
+/** Project recordings whose labels may have changed in the catalog: take its state into the editor. */
+async function reloadProjectRecordings() {
+  if (!projectStore?.reloadFromCatalog) return;
+  saveCurrentAnnotationsIfNeeded();
+  const entries = recordingManager.getAll();
+  const fresh = await projectStore.reloadFromCatalog(entries.map(toProjectRecording)).catch(() => []);
+  const isRun = (l) => String(l?.setId || '').startsWith('run:');
+  entries.forEach((entry, i) => {
+    const got = fresh[i];
+    if (!got) return;
+    if (got.run && !state.labelSets.has(got.run.set.id)) state.labelSets.set(got.run.set.id, got.run.set);
+    const active = entry.id === recordingManager.activeId;
+    const list = active ? state.labels : (entry.annotations || []);
+    const others = list.filter((l) => !isOwnLabel(l) && !isRun(l));
+    // own labels the catalog does not hold (file not known to it) stay as they are
+    const next = [...others, ...(got.own ?? list.filter(isOwnLabel)), ...(got.run ? got.run.labels : list.filter(isRun))];
+    if (active) labelStore.replaceAll(next);
+    else recordingManager.update(entry.id, { annotations: next });
+  });
+  syncToPlayer();
+  relocalizeAllLabels();
+}
+
+/** Double-click on a Review tile: the recording in Annotate, at the detection. */
+async function openFromReview(t) {
+  const root = catalogView?.projectRoot;
+  if (!root) return;
+  await spaces?.reveal?.('editor');
+  const entry = await openCatalogRecordingById?.(t.recordingId);
+  if (!entry) return;
+  try { player.zoomToTimeRange?.(Math.max(0, t.t0 - 1), t.t1 + 1); player.seekTo?.(t.t0); } catch { /* keep the view */ }
 }
 
 // ── Lite: "Project ▾" and "⚙" in the top bar (Annotate v2, mockup B3) ──
@@ -6091,13 +6371,10 @@ async function installTopMenus(shell) {
     'export-labels': (at) => showExportMenu(at.x, at.y),
     upload: () => sidebar.setActive('upload'),
     'new-session': () => document.getElementById('newSessionBtn')?.click(),
+    'migrate-birdnet': () => void migrateBirdnetSets(),
   };
   projectBtn.addEventListener('click', () => {
-    const recordBtn = document.getElementById('recordBtn');
-    show(below(projectBtn), projectMenu({
-      kind: projectKind, hasCatalog: !!catalogView, canRecord: !!recordBtn && !recordBtn.hidden,
-      xcToFolder: xcToFolder(), recentCount: loadRecent(_lsLite).length,
-    }), (id, at) => projectActions[id]?.(at));
+    show(below(projectBtn), projectMenu(projectContext()), (id, at) => projectActions[id]?.(at));
   });
 
   const settingsActions = {
@@ -6124,15 +6401,75 @@ async function installTopMenus(shell) {
   const projectContext = () => {
     const recordBtn = document.getElementById('recordBtn');
     return { kind: projectKind, hasCatalog: !!catalogView, canRecord: !!recordBtn && !recordBtn.hidden,
-      xcToFolder: xcToFolder(), recentCount: loadRecent(_lsLite).length };
+      xcToFolder: xcToFolder(), recentCount: loadRecent(_lsLite).length, legacyBirdnet: _legacyBirdnet };
   };
   settingsBtn.addEventListener('click', () => {
     show(below(settingsBtn), settingsMenu(settingsContext()), (id, at) => settingsActions[id]?.(at));
   });
+  jobsAnchor = settingsBtn;
+  ensureJobs();
   void installCommandPalette(shell, settingsBtn, { projectMenu: () => projectMenu(projectContext()), settingsMenu: () => settingsMenu(settingsContext()),
     projectActions, settingsActions, menuAt: () => below(settingsBtn) })
     .then((palette) => installAssistantTools(shell, palette))
     .catch((e) => console.warn('[assistant] not available:', e));
+}
+
+// ── Lite: task queue ("Run BirdNET on view", phase 4) ──
+let runBirdnetOnView = null;
+let jobsAnchor = null;       // top-bar button the Tasks chip goes before
+let jobsInstalled = false;
+/** Install the task queue once there is a catalog: at start, or after the first import. */
+function ensureJobs() {
+  if (jobsInstalled || !jobsAnchor || !catalogView) return;
+  jobsInstalled = true;
+  void installJobs(jobsAnchor).catch((e) => { jobsInstalled = false; console.warn('[jobs] not available:', e); });
+}
+async function installJobs(beforeEl) {
+  const [{ JobsChip, openRunDialog }, { endText }, { invoke }, { listen }] = await Promise.all([
+    import('../../ui/components/jobs/jobs-chip.ts'), import('../lite/jobs.ts'),
+    import('@tauri-apps/api/core'), import('@tauri-apps/api/event'),
+  ]);
+  const root = () => catalogView?.projectRoot;
+  const chip = new JobsChip({
+    list: () => invoke('jobs_list', { projectRoot: root() }),
+    cancel: (id) => invoke('jobs_cancel', { projectRoot: root(), id }),
+    errors: (id) => invoke('jobs_errors', { projectRoot: root(), id }),
+  });
+  beforeEl.parentElement?.insertBefore(chip.el, beforeEl);
+  await listen('lite-jobs', ({ payload }) => {
+    if (payload.projectRoot !== root()) return;
+    chip.update(payload);
+    const msg = endText(payload);
+    if (msg) {
+      selectionMeta.textContent = msg;
+      // new detections: facets ("Detected …"), suggestions
+      catalogView?.catalogChanged();
+      void catalogView?.reload();
+      void refreshRunsFromCatalog();
+      void checkReviewAvailable().then(() => _reviewView?.refresh());
+    }
+  });
+  runBirdnetOnView = async () => {
+    const r = root();
+    if (!r || !catalogView) return;
+    const status = await invoke('birdnet_model_status');
+    const label = catalogView.active?.name || (Object.keys(catalogView.filter || {}).length ? 'filtered view' : 'all recordings');
+    const params = await openRunDialog({
+      count: catalogView.total, label, modelPresent: status.present,
+      download: async (progress) => {
+        const un = await listen('lite-birdnet-model', ({ payload }) => progress(payload.file, payload.total ? payload.bytes / payload.total : null));
+        try { await invoke('birdnet_model_download'); } finally { un(); }
+      },
+    });
+    if (!params) return;
+    try {
+      await invoke('jobs_birdnet_start', { projectRoot: r, filter: catalogView.filter, label, params });
+      selectionMeta.textContent = `BirdNET queued for ${catalogView.total} recordings`;
+    } catch (e) { selectionMeta.textContent = `BirdNET: ${e?.message || e}`; }
+  };
+  // jobs a quit interrupted continue
+  invoke('jobs_resume', { projectRoot: root() }).catch(() => {});
+  void checkReviewAvailable();
 }
 
 // ── Lite: Ctrl K search for species, recordings, actions and panels (Annotate v2, mockup B3) ──
@@ -6546,6 +6883,16 @@ async function refreshEditorPlace() {
   editorLabelBar.setPlace(place);
   propsPanel.setCatalogRow(row, () => openSitesEditor?.());
   _refRow = row;
+  void refreshEditorSun();
+}
+/** Sun chip in the editor head: start of the view row at the recording's position (follows location edits). */
+async function refreshEditorSun() {
+  const { sunHint } = await import('../../ui/panels/editor-chrome.ts');
+  try {
+    if (!editorHead) return;
+    const c = refCoords();
+    editorHead.setSun(sunHint(_refRow?.startMs, c?.lat, c?.lon));
+  } catch { /* during startup, before the editor chrome exists */ }
 }
 // ── Lite: BirdNET suggestions to review (Annotate v2, mockup B4/B6) ──
 let suggPanel = null, reviewStrip = null, _suggCurrent = null, _suggGroups = [], _suggEntry = null;
@@ -6961,6 +7308,9 @@ async function openLabelModal(id, selection = []) {
   const { LabelModal } = await import('../../ui/components/label-modal/label-modal.ts');
   const { selectedSamples } = await import('../../shared/channels.ts');
   const { ravenClock } = await import('../../domain/recordingTime.ts');
+  // the window's spectrograms are dB patches from aw-dsp (otherwise only loaded by Snap / Compare)
+  const { loadWasmMain } = await import('../../infrastructure/wasm-dsp/WasmSpectrogramService.ts');
+  await loadWasmMain().catch(() => {});
   labelModal?.close();
   const start = player.recordingStart;
   const ab = () => player._state?.audioBuffer;
@@ -7010,6 +7360,7 @@ async function openLabelModal(id, selection = []) {
     canFit: (l) => isFullBandOwn(l),
     fitToCall: (lid) => { fitLabelToCall(lid, { undo: () => {}, toast: false }); },
     similar: (lid) => { const l = state.labels.find((x) => x.id === lid); if (l && canFindSimilar(l)) findSimilarCalls(l); },
+    similarMany: isLite() ? (ids) => void similarToThese(ids) : undefined,
     openInEditor: (lid) => {
       const l = state.labels.find((x) => x.id === lid);
       if (!l) return;
@@ -7072,6 +7423,7 @@ async function makeViewBar(view) {
   return new ViewBar(view, {
     onAddFilter: () => void spaces?.reveal('lib-fields'),
     onSaveDataset: () => void spaces?.reveal('lib-recordings').then(() => librarySaveAsDataset()),
+    onRun: () => void runBirdnetOnView?.(),
     // Detection classes may be eBird codes or "Scientific_Common": show the label-language name.
     className: (cls) => {
       if (!taxonomy.data) return '';

@@ -14,6 +14,7 @@ mod catalog;
 mod data_cache;
 mod embed_map;
 mod hdbscan;
+mod jobs;
 mod embeddings;
 mod geo_grid;
 mod guano;
@@ -119,6 +120,14 @@ pub fn run() {
             catalog::catalog_preview,
             catalog::catalog_suggest,
             catalog::catalog_import,
+            jobs::birdnet_model_status,
+            jobs::birdnet_model_download,
+            jobs::jobs_birdnet_start,
+            jobs::jobs_list,
+            jobs::jobs_errors,
+            jobs::jobs_cancel,
+            jobs::jobs_resume,
+            jobs::runs_list,
             catalog::catalog_profiles,
             catalog::catalog_roots,
             catalog::catalog_exists,
@@ -157,6 +166,21 @@ pub fn run() {
             catalog::catalog_map,
             catalog::catalog_thumbs,
             catalog::catalog_ids_for_paths,
+            catalog::catalog_labels_put,
+            catalog::catalog_labels_get,
+            catalog::catalog_run_store,
+            catalog::catalog_recording_runs,
+            catalog::catalog_detection_reviews,
+            catalog::review_runs,
+            catalog::review_species,
+            catalog::review_tiles,
+            catalog::review_histogram,
+            catalog::review_sample,
+            catalog::review_open_ids,
+            catalog::review_detections,
+            catalog::review_tile_images,
+            catalog::catalog_review_apply,
+            catalog::catalog_labels_for_detections,
             catalog::catalog_thumbs_clear,
             catalog::catalog_datasets,
             catalog::catalog_create_dataset,
@@ -188,6 +212,7 @@ pub fn run() {
         .manage(embeddings::EmbedState::default())
         .manage(geo_grid::GeoState::default())
         .manage(catalog::CatalogState::default())
+        .manage(jobs::JobsState::default())
         .manage(mcp::McpState::default())
         .setup(|app| {
             // Installers register signavis:// ; an AppImage, and a dev build on

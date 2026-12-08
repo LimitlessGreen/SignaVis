@@ -214,6 +214,16 @@ export class SpacesShell {
         if (panel && sp.folded.has(panel.group.id)) this.#unfold(sp, panel.group);
     }
 
+    /** Count on a space tab (Review: open suggestions); '' removes it. */
+    setSpaceBadge(spaceId: string, text: string) {
+        const sp = this.#spaces.get(spaceId);
+        if (!sp) return;
+        let b = sp.tab.querySelector<HTMLElement>('.spaces-tab-badge');
+        if (!text) { b?.remove(); return; }
+        if (!b) { b = document.createElement('em'); b.className = 'spaces-tab-badge'; sp.tab.appendChild(b); }
+        b.textContent = text;
+    }
+
     /** Count or note after a panel's title in its tab (e.g. labels of the recording); '' removes it. */
     setBadge(panelId: string, text: string) {
         const p = this.#panels.get(panelId);

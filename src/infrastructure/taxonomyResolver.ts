@@ -52,6 +52,7 @@ export class TaxonomyResolver {
     _byScientificNorm: Map<any, any> = new Map();
     _byGenus: Map<any, any> = new Map();
     _byEbird: Map<string, any> | null = null;
+    _byCommon: Map<string, any> | null = null;
     _cache: Map<any, any> = new Map();
     constructor() {
         this._data = null;
@@ -73,6 +74,7 @@ export class TaxonomyResolver {
         }
         this._data = data;
         this._byEbird = null;
+        this._byCommon = null;
         this._byScientific = new Map((data.records as any[]).map((r: any) => [r.s, r]));
         this._byScientificNorm = new Map();
         this._byGenus = new Map();
@@ -98,6 +100,7 @@ export class TaxonomyResolver {
     clear() {
         this._data = null;
         this._byEbird = null;
+        this._byCommon = null;
         this._byScientific = new Map();
         this._byScientificNorm = new Map();
         this._byGenus = new Map();
@@ -113,6 +116,25 @@ export class TaxonomyResolver {
             for (const rec of this._data.records) if (rec?.ebird) this._byEbird.set(String(rec.ebird).toLowerCase(), rec);
         }
         return this._byEbird.get(k) || null;
+    }
+
+    /** Record for a common name in any language ("European Robin", "Rotkehlchen"); null if unknown or ambiguous. */
+    byCommonName(name: unknown) {
+        const k = String(name || '').trim().toLowerCase();
+        if (!k || !this._data) return null;
+        if (!this._byCommon) {
+            this._byCommon = new Map();
+            for (const rec of this._data.records) {
+                for (const n of Object.values(rec?.n || {})) {
+                    const key = String(n || '').trim().toLowerCase();
+                    if (!key) continue;
+                    const had = this._byCommon.get(key);
+                    // the same name for two species (other languages) is not a match
+                    this._byCommon.set(key, had === undefined || had === rec ? rec : null);
+                }
+            }
+        }
+        return this._byCommon.get(k) || null;
     }
 
     resolveCommonName(record: any, lang: string) {

@@ -38,7 +38,7 @@ pub struct CatalogState {
 fn err(e: impl std::fmt::Display) -> String { e.to_string() }
 
 impl CatalogState {
-    fn get(&self, project_root: &str) -> Result<Arc<Mutex<Catalog>>, String> {
+    pub(crate) fn get(&self, project_root: &str) -> Result<Arc<Mutex<Catalog>>, String> {
         let mut open = self.open.lock().map_err(err)?;
         if let Some(c) = open.get(project_root) { return Ok(c.clone()); }
         let cat = Catalog::open(&Path::new(project_root).join(CATALOG_FILE)).map_err(err)?;
@@ -587,4 +587,154 @@ pub async fn catalog_dataset_remove_range(state: tauri::State<'_, CatalogState>,
 pub async fn catalog_ids_for_paths(state: tauri::State<'_, CatalogState>, project_root: String, paths: Vec<String>) -> Result<Vec<i64>, String> {
     let cat = state.get(&project_root)?;
     blocking(move || aw_catalog::recordings_by_paths(&*cat.lock().map_err(err)?, &paths, &machine_name()).map_err(err)).await
+}
+
+/// Replace the own labels of each given recording (see aw_catalog::labels). Per item: stored or not.
+#[tauri::command]
+pub async fn catalog_labels_put(
+    state: tauri::State<'_, CatalogState>, project_root: String, set_uid: String, set_name: String,
+    items: Vec<aw_catalog::labels::PutItem>,
+) -> Result<Vec<bool>, String> {
+    let cat = state.get(&project_root)?;
+    blocking(move || aw_catalog::labels::put_labels(&mut *cat.lock().map_err(err)?, &set_uid, &set_name, &items, &machine_name()).map_err(err)).await
+}
+
+/// Labels of set `set_uid` per recording reference (empty for recordings the catalog does not know).
+#[tauri::command]
+pub async fn catalog_labels_get(
+    state: tauri::State<'_, CatalogState>, project_root: String, set_uid: String, recs: Vec<aw_catalog::labels::RecRef>,
+) -> Result<Vec<Vec<aw_catalog::labels::LabelRow>>, String> {
+    let cat = state.get(&project_root)?;
+    blocking(move || aw_catalog::labels::get_labels(&*cat.lock().map_err(err)?, &set_uid, &recs, &machine_name()).map_err(err)).await
+}
+
+/// Store one recording's results of a run from the editor (see aw_catalog::detections).
+#[tauri::command]
+pub async fn catalog_run_store(
+    state: tauri::State<'_, CatalogState>, project_root: String, spec: aw_catalog::runs::RunSpec,
+    rec: aw_catalog::labels::RecRef, dets: Vec<aw_catalog::detections::DetIn>,
+) -> Result<Option<(String, Vec<i64>)>, String> {
+    let cat = state.get(&project_root)?;
+    blocking(move || aw_catalog::detections::store_run(&mut *cat.lock().map_err(err)?, &spec, &rec, &dets, &machine_name()).map_err(err)).await
+}
+
+/// Newest run with detections per recording reference.
+#[tauri::command]
+pub async fn catalog_recording_runs(
+    state: tauri::State<'_, CatalogState>, project_root: String, recs: Vec<aw_catalog::labels::RecRef>,
+) -> Result<Vec<Option<aw_catalog::detections::RecRun>>, String> {
+    let cat = state.get(&project_root)?;
+    blocking(move || aw_catalog::detections::recording_runs(&*cat.lock().map_err(err)?, &recs, &machine_name()).map_err(err)).await
+}
+
+/// Review states of detections ([id, state|null]).
+#[tauri::command]
+pub async fn catalog_detection_reviews(
+    state: tauri::State<'_, CatalogState>, project_root: String, changes: Vec<(i64, Option<String>)>,
+) -> Result<usize, String> {
+    let cat = state.get(&project_root)?;
+    blocking(move || aw_catalog::detections::set_reviews(&mut *cat.lock().map_err(err)?, &changes).map_err(err)).await
+}
+
+// ── Space "Review" (aw_catalog::suggest_review) ──
+use aw_catalog::suggest_review as rv;
+
+#[tauri::command]
+pub async fn review_runs(state: tauri::State<'_, CatalogState>, project_root: String, filter: Filter) -> Result<Vec<rv::ViewRun>, String> {
+    let cat = state.get(&project_root)?;
+    blocking(move || rv::view_runs(&*cat.lock().map_err(err)?, &filter).map_err(err)).await
+}
+
+#[tauri::command]
+pub async fn review_species(state: tauri::State<'_, CatalogState>, project_root: String, filter: Filter, run_id: i64, min_score: f64) -> Result<Vec<rv::SpeciesRow>, String> {
+    let cat = state.get(&project_root)?;
+    blocking(move || rv::species(&*cat.lock().map_err(err)?, &filter, run_id, min_score).map_err(err)).await
+}
+
+#[tauri::command]
+pub async fn review_tiles(
+    state: tauri::State<'_, CatalogState>, project_root: String, filter: Filter, run_id: i64, class: String, band: rv::Band, offset: usize, limit: usize,
+) -> Result<Vec<rv::Tile>, String> {
+    let cat = state.get(&project_root)?;
+    blocking(move || rv::tiles(&*cat.lock().map_err(err)?, &filter, run_id, &class, band, offset, limit.min(2000), &machine_name()).map_err(err)).await
+}
+
+#[tauri::command]
+pub async fn review_histogram(state: tauri::State<'_, CatalogState>, project_root: String, filter: Filter, run_id: i64, class: String, bins: usize) -> Result<Vec<[i64; 4]>, String> {
+    let cat = state.get(&project_root)?;
+    blocking(move || rv::histogram(&*cat.lock().map_err(err)?, &filter, run_id, &class, bins).map_err(err)).await
+}
+
+#[tauri::command]
+pub async fn review_sample(
+    state: tauri::State<'_, CatalogState>, project_root: String, filter: Filter, run_id: i64, class: String, band: rv::Band, n: usize, seed: i64,
+) -> Result<Vec<rv::Tile>, String> {
+    let cat = state.get(&project_root)?;
+    blocking(move || rv::sample(&*cat.lock().map_err(err)?, &filter, run_id, &class, band, n.min(500), seed, &machine_name()).map_err(err)).await
+}
+
+#[tauri::command]
+pub async fn review_open_ids(state: tauri::State<'_, CatalogState>, project_root: String, filter: Filter, run_id: i64, class: String, band: rv::Band) -> Result<Vec<i64>, String> {
+    let cat = state.get(&project_root)?;
+    blocking(move || rv::open_ids(&*cat.lock().map_err(err)?, &filter, run_id, &class, band).map_err(err)).await
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DetInfo { tile: rv::Tile, class: String, run_uid: String, review: Option<String> }
+
+#[tauri::command]
+pub async fn review_detections(state: tauri::State<'_, CatalogState>, project_root: String, ids: Vec<i64>) -> Result<Vec<DetInfo>, String> {
+    let cat = state.get(&project_root)?;
+    blocking(move || Ok(rv::by_ids(&*cat.lock().map_err(err)?, &ids, &machine_name()).map_err(err)?
+        .into_iter().map(|d| DetInfo { tile: d.tile, class: d.class, run_uid: d.run_uid, review: d.review }).collect())).await
+}
+
+/// Spectrogram tiles of detections (file found through the catalog; window padded by `pad_s`).
+#[tauri::command]
+pub async fn review_tile_images(
+    state: tauri::State<'_, CatalogState>, project_root: String, ids: Vec<i64>, pad_s: f64, spec: aw_catalog::thumb::ThumbSpec,
+) -> Result<Vec<crate::embed_map::Tile>, String> {
+    let cat = state.get(&project_root)?;
+    // one entry per requested id, in that order: a detection may be gone by now (a rerun replaced it)
+    let dets: Vec<Option<rv::Tile>> = blocking(move || {
+        let found: std::collections::HashMap<i64, rv::Tile> = rv::by_ids(&*cat.lock().map_err(err)?, &ids, &machine_name()).map_err(err)?
+            .into_iter().map(|d| (d.tile.id, d.tile)).collect();
+        Ok(ids.iter().map(|id| found.get(id).cloned()).collect())
+    }).await?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(8).max(1);
+        let one = |t: &Option<rv::Tile>| -> crate::embed_map::Tile {
+            let r = t.as_ref().ok_or_else(|| "detection no longer exists".to_string()).and_then(|t| t.path.as_ref().ok_or_else(|| "file not on this machine".to_string()).and_then(|p|
+                aw_catalog::thumb::render_window(Path::new(p), (t.t0 - pad_s).max(0.0), t.t1 + pad_s, spec).map_err(|e| e.to_string())));
+            match r {
+                Ok((data, max_hz)) => crate::embed_map::Tile { w: spec.w, h: spec.h, max_hz, data, error: None },
+                Err(e) => crate::embed_map::Tile { w: 0, h: 0, max_hz: 0.0, data: Vec::new(), error: Some(e) },
+            }
+        };
+        let chunk = dets.len().div_ceil(threads).max(1);
+        let tiles: Vec<crate::embed_map::Tile> = std::thread::scope(|s| {
+            let hs: Vec<_> = dets.chunks(chunk).map(|c| s.spawn(move || c.iter().map(one).collect::<Vec<_>>())).collect();
+            hs.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
+        });
+        tiles
+    }).await.map_err(err)
+}
+
+/// One Review decision or its undo, in one transaction (see aw_catalog::labels::apply_review).
+#[tauri::command]
+pub async fn catalog_review_apply(
+    state: tauri::State<'_, CatalogState>, project_root: String, set_uid: String, set_name: String,
+    remove: Vec<String>, add: Vec<(i64, aw_catalog::labels::LabelRow)>, reviews: Vec<(i64, Option<String>)>,
+) -> Result<(), String> {
+    let cat = state.get(&project_root)?;
+    blocking(move || aw_catalog::labels::apply_review(&mut *cat.lock().map_err(err)?, &set_uid, &set_name, &remove, &add, &reviews).map_err(err)).await
+}
+
+#[tauri::command]
+pub async fn catalog_labels_for_detections(
+    state: tauri::State<'_, CatalogState>, project_root: String, ids: Vec<i64>,
+) -> Result<Vec<(i64, aw_catalog::labels::LabelRow)>, String> {
+    let cat = state.get(&project_root)?;
+    blocking(move || aw_catalog::labels::for_detections(&*cat.lock().map_err(err)?, &ids).map_err(err)).await
 }

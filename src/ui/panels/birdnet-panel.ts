@@ -27,7 +27,7 @@
 import ModalManager from '../components/modal/modal-manager.ts';
 import { openMapModal, GEO_ICONS } from '../components/geo-map-modal/geo-map-modal.ts';
 import { onDemandUrl } from '../../infrastructure/tauri/runtime.ts';
-import { filterBySpeciesList } from '../../domain/species-lists.ts';
+import { filterBySpeciesList, speciesKey } from '../../domain/species-lists.ts';
 import { selectedSamples, getChannelSelection, labelChannel } from '../../shared/channels.ts';
 import { prefs } from '../../infrastructure/storage/prefs.ts';
 
@@ -554,7 +554,20 @@ export class BirdNETPanel {
       }));
 
       const labelsToAdd = mergeOverlapping ? mergeOverlappingLabels(newLabels) : newLabels;
-      this.onResults(labelsToAdd, recordingId);
+      // what makes a run: same model + parameters = same run (see aw_catalog::runs)
+      const r4 = (x: number) => Math.round(x * 1e4) / 1e4;
+      const runMeta = {
+        model: `BirdNET web ${modelVersion || ''}`.trim(),
+        paramsJson: JSON.stringify({
+          minConfidence: r4(confidence), overlap: r4(overlap),
+          geo: coords && geoEnabled && this.birdnet.hasAreaModel ? r4(geoThreshold) : null,
+          ...(speciesList ? { speciesList: speciesList.name, species: speciesKey(speciesList.set) } : {}),
+          ...(this._loadedModelUrl ? { modelDir: String(this._loadedModelUrl).split('/').filter(Boolean).pop() } : {}),
+          ...(mergeOverlapping ? { merge: true } : {}),
+          ...(channel !== undefined ? { channel } : {}),
+        }),
+      };
+      await this.onResults(labelsToAdd, recordingId, runMeta);
       this.statusEl.textContent = `Done — ${labelsToAdd.length} detection${labelsToAdd.length === 1 ? '' : 's'} added`
         + (speciesList && dropped ? ` · ${dropped} outside “${speciesList.name}” skipped.` : '.');
       return true;
