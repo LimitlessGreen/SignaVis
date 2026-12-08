@@ -1,6 +1,6 @@
 {
   "name": "signavis",
-  "version": "1.4.3",
+  "version": "1.4.8",
   "description": "DAW-like audio player with waveform + spectrogram for analysis",
   "readme": "README.md",
   "type": "module",
@@ -54,7 +54,7 @@
   },
   "dependencies": {
     "@photostructure/tz-lookup": "^11.8.0",
-    "dockview-core": "8.9.1",
+    "dockview-core": "8.11.1",
     "jsoneditor": "^10.4.3",
     "onnxruntime-web": "1.31.1"
   },

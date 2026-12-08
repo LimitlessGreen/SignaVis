@@ -443,3 +443,33 @@ test('number field in-place update preserves numeric formatting', async () => {
     assert.equal(Number(startInput.value), 5.678, 'number field updated in-place');
   });
 });
+
+test('read-only values refresh in place: measurement arrives while typing, hovered box moves', async () => {
+  await withFakeDOM(async () => {
+    const { PropertiesPanel } = await import('../src/ui/panels/properties-panel.ts');
+    const { measureKey } = await import('../src/domain/callMeasurements.ts');
+    const panel = new PropertiesPanel();
+    const lbl = makeLabel();
+    panel.pinLabel(lbl);
+    const m1 = { v: 1, fftSize: 512, hop: 256, box: measureKey(lbl), peakFreq: 4000, centerFreq: 4100 };
+    panel.refreshLabel({ ...lbl, measure: m1 });                 // first values: rows appear (rebuild)
+    const peak = panel._roDds.get('measure:peakFreq');
+    assert.ok(peak, 'peak row');
+    assert.match(peak.textContent, /4000/);
+
+    // typing a draft, then new values arrive: same input, draft kept, value updated
+    const author = panel._lblBody.querySelector('[data-focus-key="field:author"]');
+    author.focus();
+    author.value = 'Ali';
+    panel.refreshLabel({ ...lbl, measure: { ...m1, peakFreq: 4500 } });
+    assert.equal(panel._lblBody.querySelector('[data-focus-key="field:author"]'), author, 'input not rebuilt');
+    assert.equal(author.value, 'Ali', 'draft kept');
+    assert.match(panel._roDds.get('measure:peakFreq').textContent, /4500/);
+    author.blur();
+
+    // hovered label: all rows are text; a moved box shows the new start
+    panel.hoverLabel(makeLabel({ id: 'L2' }));
+    panel.refreshLabel(makeLabel({ id: 'L2', start: 3, end: 4 }));
+    assert.match(panel._roDds.get('start').textContent, /^3/);
+  });
+});

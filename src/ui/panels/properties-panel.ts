@@ -13,6 +13,7 @@
  * Inspired by the property editors in GIS software and modern IDEs.
  */
 
+import { summarizeSeason, seasonChartSvg, presentText, weekLabel, createGeoSourceInfo } from '../components/geo-season.ts';
 import { TAG_PRESETS } from './label-table.ts';
 import { createEditableSelect } from '../components/editable-select/editable-select.ts';
 import { openMapModal, GEO_ICONS } from '../components/geo-map-modal/geo-map-modal.ts';
@@ -20,6 +21,8 @@ import { formatCoords } from '../../app/recording-context.ts';
 import { buildQualityLight } from '../components/quality-light.ts';
 import { appPrompt } from '../components/modal/dialogs.ts';
 import { ANNOTA_FIELDS, ANNOTA_FIELD_KEYS, PROP_FIELDS, formatAnnotaValue, toYN } from '../../domain/labelFields.ts';
+import { MEASURE_FIELDS, formatMeasure, freshMeasure, measureKey, type MeasureCurves } from '../../domain/callMeasurements.ts';
+import { buildCallAnalysis, type CallAnalysisView } from '../components/call-analysis/call-analysis.ts';
 import { prefs } from '../../infrastructure/storage/prefs.ts';
 import { LabelFieldsForm, type FieldsFormOptions } from '../components/label-modal/label-fields-form.ts';
 
@@ -51,7 +54,9 @@ const RECORDING_FIELDS = [
  * @typedef {'text'|'number'|'color'} EditType
  */
 
-interface LabelRow { key: string; label: string; fmt?: (v: any) => string; edit?: 'text' | 'number' | 'color'; step?: number; suffix?: string }
+const isEmpty = (v: any) => v == null || v === '';
+
+interface LabelRow { key: string; label: string; get?: (lbl: any) => any; tip?: string; fmt?: (v: any) => string; edit?: 'text' | 'number' | 'color'; step?: number; suffix?: string }
 const LABEL_FIELDS: LabelRow[] = [
   { key: 'label',            label: 'Name',            edit: 'text' },
   { key: 'scientificName',   label: 'Scientific name', edit: 'text' },
@@ -61,7 +66,14 @@ const LABEL_FIELDS: LabelRow[] = [
   { key: 'freqMax',          label: 'Freq max',        edit: 'number', step: 1,     suffix: 'Hz', fmt: (v: any) => v != null ? `${Number(v).toFixed(0)} Hz` : '' },
   { key: 'confidence',       label: 'Confidence',      fmt: (v: any) => v != null ? `${(Number(v) * 100).toFixed(1)}%` : '' },
   // Property fields (channel, …): read-only, shown when set (domain/labelFields.ts)
-  ...PROP_FIELDS.map((f) => ({ key: f.key, label: f.label, fmt: f.display })),
+  // Object fields (measure) show their standard values as rows of their own.
+  ...PROP_FIELDS.flatMap((f): LabelRow[] => (f.expand
+    ? f.expand.filter((m) => m.standard).map((m) => ({
+      key: `${f.key}:${m.key}`, label: m.label, tip: m.hint,
+      get: (lbl: any) => freshMeasure(lbl)?.[m.key],
+      fmt: (v: any) => `${formatMeasure(m, v)} ${m.unit}`,
+    }))
+    : [{ key: f.key, label: f.label, fmt: f.display }])),
   { key: 'origin',           label: 'Origin' },
   { key: 'author',           label: 'Author',          edit: 'text' },
   { key: 'color',            label: 'Color',           edit: 'color' },
@@ -106,6 +118,16 @@ export class PropertiesPanel {
     _setSection: any;
     _snrCache: any;
     _snrDd: any;
+    /** Curves behind a label's measurements, by label id (box key they belong to). Few, newest last. */
+    _curves = new Map<string, { box: string; curves: MeasureCurves }>();
+    /** The analysis view on screen and the slice time chosen per label (kept across re-renders). */
+    _analysisView: CallAnalysisView | null = null;
+    /** Label the analysis view on screen belongs to, and the key of what it shows. */
+    _analysisLabel: any = null;
+    _analysisKey = '';
+    /** Read-only value cells of the label grid by field key (patched in place). */
+    _roDds = new Map<string, HTMLElement>();
+    _sliceTimes = new Map<string, number>();
     _tagStore: any;
     el: any;
     getSetInfo: any;
@@ -120,10 +142,16 @@ export class PropertiesPanel {
     _recordingMeta: any;
     _renderSig: any;
     _speciesSearchFactory: any;
+    _getSeason: any;
+    _onOpenRangeMap: ((scientific: string, week: number | null) => void) | null;
+    _seasonEl: HTMLElement | null = null;
+    _seasonKey = '';
   /**
    * @param {object} [opts]
    * @param {(setId: string) => object|null} [opts.getSetInfo]
    * @param {((anchor: HTMLElement, cb: function) => {el:HTMLElement,input:HTMLInputElement,destroy:function})|null} [opts.speciesSearchFactory]
+   * @param {(scientific: string) => {key: string, load: (allowModelLoad: boolean) => Promise<{scores:number[], week:number|null, threshold:number, modelName?:string|null}|{needsModel:true}|null>}|null} [opts.getSeason]
+   *   Year profile of a species at the recording place (geomodel); null when there is no place or area model.
    */
   constructor(opts: any = {}) {
     this.el = document.createElement('div');
@@ -153,6 +181,8 @@ export class PropertiesPanel {
     this._getSetInfo = opts.getSetInfo || null;
     /** @type {((anchor: HTMLElement, cb: function) => object)|null} */
     this._speciesSearchFactory = opts.speciesSearchFactory || null;
+    this._getSeason = opts.getSeason || null;
+    this._onOpenRangeMap = opts.onOpenRangeMap || null;
 
     /** Structural signature of the last full render — used to short-circuit to in-place value patching. */
     this._renderSig = null;
@@ -319,6 +349,32 @@ export class PropertiesPanel {
     if (this.displayedLabel?.id === id && this._snrDd) {
       this._snrDd.textContent = this._formatSnr(this._snrCache.get(id));
     }
+  }
+
+  /**
+   * Curves of a label's measurement (callMeasureComputer); shown in the
+   * Call analysis section while they match the label's box.
+   */
+  setMeasureCurves(id: string, box: string, curves: MeasureCurves | null) {
+    this._curves.delete(id);
+    if (curves) {
+      this._curves.set(id, { box, curves });
+      while (this._curves.size > 8) this._curves.delete(this._curves.keys().next().value as string);
+    }
+    if (this.displayedLabel?.id === id) this._renderLabel();
+  }
+
+  /**
+   * Playback position: inside the shown label's box the spectrum slice follows it (like Raven's slice view).
+   */
+  setPlayhead(t: number) {
+    const lbl = this._analysisLabel, view = this._analysisView;
+    // only the view of the label shown now (a focused input can keep an older one on screen)
+    if (!lbl || !view || !view.isConnected || this.displayedLabel?.id !== lbl.id) return;
+    const a = Math.min(lbl.start, lbl.end), b = Math.max(lbl.start, lbl.end);
+    if (!(t >= a && t <= b)) return;
+    this._sliceTimes.set(lbl.id, t);
+    view.setSlice(t);
   }
 
   /** @private */
@@ -531,7 +587,14 @@ export class PropertiesPanel {
     const customTagKeys = editable && lbl
       ? Object.keys(lbl.tags || {}).filter(k => !PRESET_MAP.has(k)).sort().join('\0')
       : '';
-    const sig = `${lbl?.id ?? ''}\0${isHover}\0${isLocked}\0${lbl?.setId ?? ''}\0${customTagKeys}`;
+    // Which read-only rows exist and whether the analysis section exists shape the form;
+    // their values are patched in place (_patchValues), so a measurement arriving while
+    // someone types does not rebuild the inputs.
+    const roRows = lbl
+      ? LABEL_FIELDS.filter((f) => (!editable || !f.edit) && !isEmpty(f.get ? f.get(lbl) : lbl[f.key])).map((f) => f.key).join('\0')
+      : '';
+    const hasAnalysis = lbl ? String(!!this._analysisFor(lbl)) : '';
+    const sig = `${lbl?.id ?? ''}\0${isHover}\0${isLocked}\0${lbl?.setId ?? ''}\0${customTagKeys}\0${roRows}\0${hasAnalysis}`;
 
     if (sig === this._renderSig && lbl !== null) {
       // Same structure — just update values in place without touching the DOM.
@@ -542,6 +605,8 @@ export class PropertiesPanel {
     this._renderSig = sig;
 
     // ── Full rebuild ────────────────────────────────────────────────
+    this._dropAnalysisView();
+    this._roDds.clear();
     for (const es of this._esInstances) es.destroy();
     this._esInstances = [];
     this._lblBody.innerHTML = '';
@@ -574,14 +639,89 @@ export class PropertiesPanel {
       return;
     }
     this._lblBody.appendChild(this._buildLabelGrid(lbl, editable));
+    this._seasonEl = document.createElement('div');
+    this._seasonEl.className = 'props-season';
+    this._seasonEl.hidden = true;
+    this._seasonKey = '';
+    this._lblBody.appendChild(this._seasonEl);
+    this._updateSeason(lbl);
     if (isLocked && !isHover) {
       const hint = document.createElement('div');
       hint.className = 'props-locked-hint';
       hint.textContent = '🔒 Label is locked — unlock the set to edit.';
       this._lblBody.appendChild(hint);
     }
+    const analysis = this._buildAnalysisSection(lbl);
+    if (analysis) this._lblBody.appendChild(analysis);
     this._lblBody.appendChild(this._buildTagsSection(lbl, editable));
     this._lblBody.appendChild(this._buildAnnotaSection(lbl, editable));
+  }
+
+  /** Collapsible "Call analysis": spectrum + envelope plots and every measurement. */
+  /** What the analysis section shows for a label (null: nothing) and a key that changes with it. */
+  _analysisFor(lbl: any): { m: any; curves: MeasureCurves | null; key: string } | null {
+    const m = freshMeasure(lbl);
+    const c = this._curves.get(lbl.id);
+    const curves = c && c.box === measureKey(lbl) ? c.curves : null;
+    if (!m && !curves) return null;
+    return { m, curves, key: `${lbl.id}\0${JSON.stringify(m ?? null)}\0${curves ? c!.box : ''}` };
+  }
+
+  _dropAnalysisView() {
+    this._analysisView?.destroy();
+    this._analysisView = null;
+    this._analysisLabel = null;
+    this._analysisKey = '';
+  }
+
+  _buildAnalysisSection(lbl: any): HTMLElement | null {
+    this._dropAnalysisView();
+    const a = this._analysisFor(lbl);
+    if (!a) return null;
+    const { m, curves } = a;
+    this._analysisKey = a.key;
+    const wrap = document.createElement('div');
+    wrap.className = 'props-annota props-analysis';
+    const header = document.createElement('button');
+    header.type = 'button';
+    header.className = 'props-tag-header props-annota-toggle';
+    header.innerHTML = '<span class="props-annota-chev" aria-hidden="true">▾</span> Call analysis';
+    header.title = `Spectrum, envelope and all measurements of the box${m ? ` (FFT ${m.fftSize}, hop ${m.hop}, Hann)` : ''}`;
+    const apply = (col: boolean) => {
+      wrap.classList.toggle('collapsed', col);
+      header.setAttribute('aria-expanded', String(!col));
+      prefs.setFlag('aw.props.analysisCollapsed', col);
+    };
+    header.addEventListener('click', () => apply(!wrap.classList.contains('collapsed')));
+    wrap.appendChild(header);
+    const body = document.createElement('div');
+    body.className = 'props-annota-grid';
+    if (curves) {
+      const id = lbl.id;
+      const view = buildCallAnalysis(curves, m, { sliceTime: this._sliceTimes.get(id), onSlice: (t) => this._sliceTimes.set(id, t) });
+      this._analysisView = view;
+      this._analysisLabel = lbl;
+      body.appendChild(view);
+    }
+    if (m) {
+      const dl = document.createElement('dl');
+      dl.className = 'props-grid';
+      for (const f of MEASURE_FIELDS) {
+        const v = m[f.key];
+        if (v == null) continue;
+        const dt = document.createElement('dt');
+        dt.textContent = f.label;
+        dt.title = `${f.hint} (Raven: ${f.raven})`;
+        const dd = document.createElement('dd');
+        dd.className = 'props-readonly';
+        dd.textContent = `${formatMeasure(f, v)} ${f.unit}`;
+        dl.append(dt, dd);
+      }
+      body.appendChild(dl);
+    }
+    wrap.appendChild(body);
+    apply(prefs.flag('aw.props.analysisCollapsed'));
+    return wrap;
   }
 
   /**
@@ -627,8 +767,104 @@ export class PropertiesPanel {
       }
     }
 
+    // Read-only cells (measurements, and every row of a hovered/locked label)
+    for (const f of LABEL_FIELDS) {
+      const dd = this._roDds.get(f.key);
+      if (dd) this._fillReadonly(dd, f, f.get ? f.get(lbl) : lbl[f.key]);
+    }
+    // Analysis section: replaced when what it shows changed (it holds no inputs)
+    const a = this._analysisFor(lbl);
+    const key = a ? a.key : '';
+    if (this._analysisLabel?.id === lbl.id) this._analysisLabel = lbl;
+    if (key !== this._analysisKey) {
+      const old = this._lblBody.querySelector('.props-analysis');
+      const next = this._buildAnalysisSection(lbl);
+      if (old && next) old.replaceWith(next);
+    }
+
+    this._updateSeason(lbl);
     // Set section is a read-only summary — re-render it
     this._renderSet();
+  }
+
+  /** Re-check the season block when the label, its species, the place or the date changed. */
+  refreshSeason() {
+    const lbl = this._hoverLabel || this._pinnedLabel;
+    if (lbl) this._updateSeason(lbl);
+  }
+
+  _updateSeason(lbl: any) {
+    const el = this._seasonEl;
+    if (!el) return;
+    const sci = String(lbl?.scientificName || '').trim();
+    const src = sci && this._getSeason ? this._getSeason(sci) : null;
+    const key = src ? `${sci}\0${src.key}` : '';
+    if (key === this._seasonKey) return;
+    this._seasonKey = key;
+    // Another species/place/model: drop the old chart (and its Map button) right away.
+    el.hidden = true; el.innerHTML = ''; el.classList.remove('props-season--unusual');
+    if (!src) return;
+    this._loadSeason(el, key, src, false, sci);
+  }
+
+  _loadSeason(el: HTMLElement, key: string, src: any, allowModelLoad: boolean, sci: string) {
+    src.load(allowModelLoad).then((res: any) => {
+      if (this._seasonKey !== key || this._seasonEl !== el) return; // outdated
+      if (res?.needsModel) {
+        // Loading BirdNET is heavy: only on request.
+        el.hidden = false;
+        el.classList.remove('props-season--unusual');
+        el.innerHTML = '';
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'props-season-load';
+        btn.textContent = 'Show season here (loads BirdNET)';
+        btn.addEventListener('click', () => {
+          btn.disabled = true;
+          btn.textContent = 'Loading BirdNET…';
+          this._loadSeason(el, key, src, true, sci);
+        });
+        el.appendChild(btn);
+        return;
+      }
+      if (!res?.scores?.length) { el.hidden = true; el.innerHTML = ''; return; }
+      const s = summarizeSeason(res.scores, res.week, res.threshold);
+      el.hidden = false;
+      el.classList.toggle('props-season--unusual', s.unusual);
+      const now = s.current == null ? ''
+        : `<span class="props-season-now">${s.unusual ? '⚠ Unusual here at this time' : 'Expected here at this time'} · ${weekLabel(s.week!)}: ${s.current.toFixed(2)}</span>`;
+      el.innerHTML = `<div class="props-season-head"><span class="props-season-title">Season here</span><span class="props-season-range">${presentText(s.presentRanges)}</span></div>`
+        + seasonChartSvg(res.scores, { week: res.week, threshold: res.threshold })
+        + now;
+      el.querySelector('.props-season-title')!.appendChild(createGeoSourceInfo(res.modelName));
+      if (this._onOpenRangeMap) {
+        const mb = document.createElement('button');
+        mb.type = 'button';
+        mb.className = 'props-season-map';
+        mb.textContent = 'Map';
+        mb.title = 'Range map over the year (geomodel)';
+        mb.addEventListener('click', () => this._onOpenRangeMap?.(sci, res.week));
+        el.querySelector('.props-season-title')!.appendChild(mb);
+      }
+      el.title = `Geomodel score per week at the recording place (peak ${s.peak.toFixed(2)}, ${weekLabel(s.peakWeek)}). Dashed line: area filter threshold ${res.threshold}.`;
+    }).catch((err: any) => {
+      if (this._seasonKey !== key || this._seasonEl !== el) return;
+      // Keep a way to try again (loading BirdNET stays an explicit click).
+      el.hidden = false;
+      el.classList.remove('props-season--unusual');
+      el.innerHTML = '';
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'props-season-load';
+      btn.textContent = 'Season here failed – try again';
+      btn.title = String(err?.message || err || '');
+      btn.addEventListener('click', () => {
+        btn.disabled = true;
+        btn.textContent = 'Loading…';
+        this._loadSeason(el, key, src, true, sci);
+      });
+      el.appendChild(btn);
+    });
   }
 
   // ── Grid builders ─────────────────────────────────────────────────
@@ -679,33 +915,43 @@ export class PropertiesPanel {
   }
 
   /** Label grid with editable / read-only fields. */
+  /** Text (or colour swatch) of a read-only cell. */
+  _fillReadonly(dd: HTMLElement, f: LabelRow, raw: any) {
+    dd.textContent = '';
+    if (f.key === 'color' && typeof raw === 'string' && raw.startsWith('#')) {
+      const swatch = document.createElement('span');
+      swatch.className = 'props-color-swatch';
+      swatch.style.background = raw;
+      dd.appendChild(swatch);
+      dd.appendChild(document.createTextNode(raw));
+    } else {
+      dd.textContent = f.fmt ? f.fmt(raw) : String(raw ?? '');
+    }
+  }
+
   _buildLabelGrid(lbl: any, editable: any) {
     const dl = document.createElement('dl');
     dl.className = 'props-grid';
 
     for (const f of LABEL_FIELDS) {
-      const raw = lbl[f.key];
+      const raw = f.get ? f.get(lbl) : lbl[f.key];
       // For editable fields, always show the row (even if empty) so user can fill it
       if (!f.edit && (raw == null || raw === '')) continue;
       if (!editable && (raw == null || raw === '')) continue;
 
       const dt = document.createElement('dt');
       dt.textContent = f.label;
+      if (f.tip) dt.title = f.tip;
 
       const dd = document.createElement('dd');
 
       if (editable && f.edit) {
         dd.classList.add('props-editable');
         dd.appendChild(this._buildInput(f, raw, lbl));
-      } else if (f.key === 'color' && typeof raw === 'string' && raw.startsWith('#')) {
-        const swatch = document.createElement('span');
-        swatch.className = 'props-color-swatch';
-        swatch.style.background = raw;
-        dd.appendChild(swatch);
-        dd.appendChild(document.createTextNode(raw));
       } else {
-        dd.textContent = f.fmt ? f.fmt(raw) : String(raw ?? '');
+        this._fillReadonly(dd, f, raw);
         if (!f.edit) dd.classList.add('props-readonly');
+        this._roDds.set(f.key, dd);
       }
 
       dl.appendChild(dt);

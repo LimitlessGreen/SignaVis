@@ -162,12 +162,34 @@ async function ensurePlayer() {
   const opts = Object.assign({ WaveSurfer: window.WaveSurfer }, __OPTIONS__);
   state.player = new mod.BirdNETPlayer(host, opts);
   await state.player.ready;
+  releaseOnRemoval();
   state.player.on('ready', () => trigger('load'));
   // The page can follow the playhead (e.g. mark the table rows it is in).
   state.player.on('timeupdate', (e) => element.dispatchEvent(new CustomEvent('signavis-timeupdate', {
     bubbles: true, detail: { currentTime: Number(e.detail?.currentTime ?? state.player.currentTime) || 0 },
   })));
   return state.player;
+}
+
+// Gradio takes an invisible component out of the page and later starts this script anew:
+// the player left behind would keep its audio and spectrogram in memory.
+function releaseOnRemoval() {
+  if (typeof MutationObserver === 'undefined') return;
+  let timer = 0;
+  const check = () => {
+    if (element.isConnected) { clearTimeout(timer); timer = 0; return; }
+    timer ||= setTimeout(() => {
+      timer = 0;
+      if (element.isConnected) return;
+      observer.disconnect();
+      const player = state.player;
+      Object.assign(state, { player: null, src: null, labels: null, select: null, spectrogram: null });
+      player?.destroy();
+    }, 1000);
+  };
+  const observer = new MutationObserver(check);
+  observer.observe(document.body, { childList: true, subtree: true });
+  check();
 }
 
 function toLabels(detections) {
@@ -193,7 +215,7 @@ async function sync() {
   element.querySelector('.signavis-root').style.display = v.src ? '' : 'none';
   // Without audio the component keeps some height, so Gradio's progress shows on it.
   element.style.minHeight = v.src ? '' : '120px';
-  if (!v.src) return;
+  if (!v.src || element.isConnected === false) return;
   const player = await ensurePlayer();
   // Before loading, so a hidden spectrogram is never computed.
   if (v.viewMode && v.viewMode !== player.viewMode) player.setViewMode(v.viewMode);
@@ -207,7 +229,7 @@ async function sync() {
     }
   }
   // Before loading, so the new spectrogram is framed as asked.
-  if (v.autoFreqView != null && v.autoFreqView !== (player.options.autoFreqView !== false)) {
+  if (v.autoFreqView != null && v.autoFreqView !== (player.autoFreqView ?? player.options.autoFreqView !== false)) {
     player.setAutoFreqView(v.autoFreqView);
   }
   if (v.src !== state.src) {
@@ -215,6 +237,7 @@ async function sync() {
     state.labels = null;
     state.select = null;
     await player.loadUrl(v.src);
+    if (state.player !== player) return;   // removed from the page meanwhile
   }
   if (v.showConfidence != null && !!v.showConfidence !== !!player.options.labelConfidence) {
     player.options.labelConfidence = !!v.showConfidence;
@@ -291,6 +314,7 @@ class SignaVisPlayer(gr.HTML):
         View and listen only: no drawing or editing of labels.
     toolbar
         Toolbar controls to keep (see the player's ``toolbar`` option);
+        ``'ultrasound'`` adds listening controls for ultrasonic recordings;
         ``None`` keeps all of them. Defaults to :data:`VIEWER_TOOLBAR`.
     label_table
         Show the detections in a sortable table below the player.

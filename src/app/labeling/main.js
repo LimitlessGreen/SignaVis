@@ -19,11 +19,13 @@ import { MobileApp } from '../../ui/mobile/mobile-app.ts';
 import { t as mt } from '../../ui/mobile/i18n.ts';
 import { populateLanguageSelect, createSuggestionProvider, createSpeciesSearchWidget, normalizeSearch, altNameMatch } from '../../ui/components/taxonomy-ui/taxonomy-ui.ts';
 import { matchTier, MATCH, LOCAL_THRESHOLD } from '../../ui/components/taxonomy-ui/species-ranking.ts';
-import { createSpeciesGeoCache } from '../../ui/components/taxonomy-ui/species-geo-cache.ts';
+import { createSpeciesGeoCache, geoContextKey } from '../../ui/components/taxonomy-ui/species-geo-cache.ts';
 import { LabelList } from '../../ui/panels/label-list.ts';
 import { LabelGrid } from '../../ui/panels/label-grid.ts';
 import { buildLabelExport } from '../../infrastructure/export/labelTableFormats.ts';
 import { BirdNETPanel } from '../../ui/panels/birdnet-panel.ts';
+import { geoWeek, unusualHintText } from '../../ui/components/geo-season.ts';
+import { openRangeMap } from '../../ui/components/geo-range-map/geo-range-map.ts';
 import { BirdBoxPanel, BIRDBOX_ORIGIN } from '../../ui/panels/birdbox-panel.ts';
 import { initModeTiles } from '../../ui/panels/mode-tiles.ts';
 import { initModelPicker } from '../../ui/panels/model-picker.ts';
@@ -60,6 +62,8 @@ import { SpectrogramSettingsPanel } from '../../ui/panels/spectrogram-panel.ts';
 import { spectrogramCache } from '../../infrastructure/SpectrogramCache.js';
 import { PropertiesPanel } from '../../ui/panels/properties-panel.ts';
 import { SnrComputer } from '../../ui/components/snr-computer/snr-computer.ts';
+import { CallMeasureComputer } from '../callMeasureComputer.ts';
+import { freshMeasure, measureKey } from '../../domain/callMeasurements.ts';
 import { CustomTagStore } from '../../app/custom-tag-store.ts';
 import { TAG_PRESETS, setTagPresetOptions } from '../../ui/panels/label-table.ts';
 import { createTemplateTags } from '../../ui/components/label-template/template-tags.ts';
@@ -93,7 +97,7 @@ import {
 import { loadRecent, saveRecent, addRecent, recentMenuItems } from '../../app/recent-items.ts';
 import { RenderScheduler } from './render-scheduler.ts';
 import { LabelStore } from './label-store.ts';
-import { installThemeToggle } from './features/theme.ts';
+import { installThemeToggle, installAccent, createAccentSection } from './features/theme.ts';
 import { createRavenExport } from './features/raven-export.ts';
 import { installAnnotaImport } from './features/annota-import.ts';
 import { installFileDrop } from './features/file-drop.ts';
@@ -101,6 +105,9 @@ import { installMicRecording } from './features/mic-recording.ts';
 import { createXcUpload } from './features/xc-upload.ts';
 import { dedupeLabels } from './dedupe-labels.ts';
 import { initSponsorCard } from './sponsor-card.ts';
+import { initCommunityHint, COMMUNITY_URL } from './community-hint.ts';
+import { initWipNotice } from './wip-notice.ts';
+import { SIGNAVIS_VERSION } from '../../version.ts';
 import { initHelpMenu, HELP_ICONS } from './help-menu.ts';
 import { formatMinSec } from '../../shared/utils.ts';
 import { prefs, prefsStorage } from '../../infrastructure/storage/prefs.ts';
@@ -690,11 +697,26 @@ initHelpMenu({
     { group: 'Learn', icon: HELP_ICONS.PlayCircle, label: 'Load demo recording', hint: 'Try SignaVis on a sample', keywords: 'example sample try', action: () => loadDemoRecording() },
     { group: 'Learn', icon: HELP_ICONS.RotateCcw, label: 'Run setup again', hint: 'Language, region and model', keywords: 'onboarding wizard start', action: () => runOnboarding() },
     { group: 'SignaVis', icon: HELP_ICONS.Info, label: 'About SignaVis', keywords: 'version license credits', action: () => openInfoDialog(aboutPanelEl, 'About') },
+    { group: 'SignaVis', icon: HELP_ICONS.MessagesSquare, label: 'Community on Telegram', hint: 'Questions, ideas, recordings', keywords: 'chat forum telegram discuss help support', action: () => window.open(COMMUNITY_URL, '_blank', 'noopener') },
     { group: 'SignaVis', icon: HELP_ICONS.Bug, label: 'Report a problem', hint: 'Opens GitHub issues', keywords: 'bug issue feedback idea', action: () => window.open(ISSUES_URL, '_blank', 'noopener') },
     { group: 'SignaVis', icon: HELP_ICONS.Shield, label: 'Privacy policy', keywords: 'gdpr data datenschutz', action: () => openInfoDialog(privacyPanelEl, 'Privacy policy') },
     { group: 'SignaVis', icon: HELP_ICONS.Heart, label: 'Sponsor SignaVis', keywords: 'donate support', action: () => { sponsorCard?.startSponsor(); window.open(SPONSOR_URL, '_blank', 'noopener'); } },
   ],
 });
+
+// Telegram community: one non-modal hint from the second start on (help menu + About keep the link).
+// Started here, not after project loading, so a slow restore does not hold it back; the veto is read
+// lazily and waits while the phone viewer or the onboarding is up (or not yet initialised).
+try {
+  initCommunityHint({ suppress: () => { try { return mobileApp.isActive || _onboardingOpen; } catch { return true; } } });
+} catch { /* ignore */ }
+
+// Desktop app (Lite): "work in progress" notice with feedback links, until dismissed for this version.
+if (isLite()) {
+  try {
+    initWipNotice({ version: SIGNAVIS_VERSION, suppress: () => { try { return mobileApp.isActive || _onboardingOpen || (_onboardingAtStart && !annotatorProfile.onboardingDone); } catch { return true; } } });
+  } catch { /* ignore */ }
+}
 
 // About panel simplified to a GitHub link (no extra runtime handlers)
 
@@ -793,8 +815,10 @@ keyScope('app').addEventListener('keydown', (e) => {
 });
 
 // ── Right sidebar ─────────────────────────────────────────────────
+installAccent(); // early, so the first paint already has the chosen accent
 const specPanel = new SpectrogramSettingsPanel(player);
 specPanel.relocate();
+specPanel.el.appendChild(createAccentSection());
 
 // Add "Clear spectrogram cache" button at the bottom of the spectrogram settings panel
 (() => {
@@ -894,8 +918,96 @@ specPanel.relocate();
 
 /** Opens "Sites & recorders" (set by installTopMenus). */
 let openSitesEditor = null;
+
+// Year profile of a label's species at the recording place (geomodel), cached per place.
+const seasonProfiles = new Map(); // `${lat},${lon}\0${sci}` → Promise<number[]|null>
+/** Range map of a species from the geomodel (loads BirdNET when needed). */
+async function openSpeciesRangeMap(sci, week = null) {
+  if (!sci) return;
+  let bp = null;
+  try { bp = birdnetPanel; } catch { return; }
+  if (!birdnet.loaded) await bp.loadModel();
+  if (!birdnet.hasAreaModel || !birdnet.getRangeGrid) { await appAlert('The loaded BirdNET model has no area model.', { title: 'Range map' }); return; }
+  const record = taxonomy.resolve(sci);
+  const title = (record && taxonomy.resolveCommonName(record, state.taxonomyLang)) || sci;
+  const ep = (await geoGridRunner(bp._loadedModelUrl))?.ep || '';
+  const gpu = ep === 'webgpu' || ep.startsWith('native');
+  await openRangeMap({
+    ...(gpu ? { fine: { cellPx: 5, max: 30000 }, playFine: true } : {}),
+    backend: ep === 'webgpu' ? 'WebGPU' : ep === 'wasm' ? 'CPU (WASM)' : ep.startsWith('native-') ? `native ${ep.slice(7).toUpperCase()}` : 'CPU (BirdNET worker)',
+    scientific: sci, title,
+    place: bp.getCoords?.() || null,
+    week: week ?? geoWeek(bp.getRecordingDate?.()),
+    modelName: birdnet.geoModelName,
+    minScore: bp.getGeoThreshold(),
+    fetchGrid: async (grid, w) => {
+      const fast = await geoGridRunner(bp._loadedModelUrl);
+      // A trunk error is shown in the map: the full model on the BirdNET worker takes minutes on a phone.
+      if (fast) return fast.grid(sci, grid, w);
+      return birdnet.getRangeGrid(sci, grid, w);
+    },
+  });
+}
+
+/**
+ * Trunk runner for the range map (WebGPU or WASM, own worker), one per model folder;
+ * null when the model has no trunk files (then the BirdNET worker computes the grid).
+ */
+const _geoRunners = new Map();
+function geoGridRunner(modelUrl) {
+  if (!modelUrl) return Promise.resolve(null);
+  if (!_geoRunners.has(modelUrl)) {
+    _geoRunners.set(modelUrl, (async () => {
+      try {
+        const base = new URL(modelUrl.endsWith('/') ? modelUrl : `${modelUrl}/`, location.href).href;
+        const cfg = await fetch(`${base}model_config.json`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+        const { geoTrunkFor, GeoGridRunner, NativeGeoGridRunner } = await import('../../infrastructure/geo/geoGrid.ts');
+        const src = geoTrunkFor(base, cfg?.geoModel?.labelsFile || null);
+        if (!src) return null;
+        let runner = null;
+        if (isLite()) {
+          try { runner = await NativeGeoGridRunner.create(src); } catch (err) { console.warn('[range map] native trunk failed, WASM instead:', err); }
+        }
+        runner ??= await GeoGridRunner.create(src);
+        console.info(`[range map] geomodel trunk on ${runner.ep}`);
+        return runner;
+      } catch (err) {
+        console.warn('[range map] no geomodel trunk:', err?.message || err);
+        return null;
+      }
+    })());
+  }
+  return _geoRunners.get(modelUrl);
+}
 const propsPanel = new PropertiesPanel({
+  onOpenRangeMap: (sci, week) => { openSpeciesRangeMap(sci, week).catch((e) => console.warn('[range map]', e)); },
   getSetInfo: (setId) => (setId === OWN_SOURCE_ID ? null : state.labelSets?.get(setId) || null),
+  getSeason: (sci) => {
+    let bp = null;
+    try { bp = birdnetPanel; } catch { return null; } // not created yet during start-up
+    const c = bp.getCoords?.();
+    if (!c) return null;
+    const week = geoWeek(bp.getRecordingDate?.());
+    const threshold = bp.getGeoThreshold();
+    const place = `${c.lat.toFixed(3)},${c.lon.toFixed(3)}`;
+    return {
+      key: `${place}\0${week}\0${threshold}\0${birdnet.loaded ? `${bp._loadedModelUrl || ''}\0${birdnet.hasAreaModel}` : 'unloaded'}`,
+      load: async (allowModelLoad) => {
+        if (!birdnet.loaded) {
+          if (!allowModelLoad) return { needsModel: true };
+          await bp.loadModel();
+        }
+        if (!birdnet.hasAreaModel || !birdnet.getYearProfile) return null;
+        const k = `${bp._loadedModelUrl || ''}\0${place}\0${sci}`;
+        if (!seasonProfiles.has(k)) {
+          seasonProfiles.set(k, birdnet.getYearProfile(c.lat, c.lon, [sci]).then((p) => p?.[sci] || null)
+            .catch((err) => { seasonProfiles.delete(k); throw err; }));
+        }
+        const scores = await seasonProfiles.get(k);
+        return scores ? { scores, week, threshold, modelName: birdnet.geoModelName } : null;
+      },
+    };
+  },
 });
 propsPanel.setTagStore(tagStore);
 
@@ -911,10 +1023,49 @@ snrComputer.setOnResult((id, status, value) => {
   try { labelTable?.updateLabel(lbl); } catch (e) { /* table not ready */ }
   saveCurrentAnnotationsIfNeeded();
 });
-/** Compute the SNR of every own label that has none yet (worker, debounced per label). */
+// Raven-style measurements of the box (domain/callMeasurements.ts), kept on label.measure.
+const measureComputer = new CallMeasureComputer();
+measureComputer.setOnResult((id, m, curves) => {
+  const lbl = state.labels.find((l) => l.id === id);
+  if (!lbl || lbl.readonly) return;
+  // measured for a box the label no longer has (moved, undone meanwhile): the sweep measures again
+  if (m && m.box !== measureKey(lbl)) { scheduleMeasureSweep(); return; }
+  propsPanel.setMeasureCurves(id, m?.box ?? '', curves);
+  if (JSON.stringify(lbl.measure ?? null) === JSON.stringify(m)) return;
+  if (m) lbl.measure = m; else delete lbl.measure;
+  try { labelTable?.updateLabel(lbl); } catch (e) { /* table not ready */ }
+  if (propsPanel.displayedLabel?.id === id) propsPanel.refreshLabel(lbl);
+  saveCurrentAnnotationsIfNeeded();   // not an edit: updatedAt stays
+});
+/** Measure own labels whose values are missing or belong to an older box (debounced). */
+let measureSweepTimer = null;
+function scheduleMeasureSweep() {
+  clearTimeout(measureSweepTimer);
+  measureSweepTimer = setTimeout(() => {
+    const ab = player._state?.audioBuffer;
+    if (!ab) return;
+    for (const l of state.labels) {
+      if (!l.readonly && !freshMeasure(l) && !measureComputer.isPending(l.id)) measureComputer.request(l, ab);
+    }
+  }, 400);
+}
+/** SNR + measurements of a label's box (both debounced per label). */
+function requestBoxStats(lbl, ab) {
+  if (!lbl || !ab) return;
+  snrComputer.request(lbl, ab, ab.sampleRate);
+  if (!lbl.readonly) measureComputer.request(lbl, ab);
+}
+function invalidateBoxStats(id) {
+  snrComputer.invalidate(id);
+  measureComputer.invalidate(id);
+}
+/** Compute SNR and measurements of every own label that has none yet (worker, debounced per label). */
 function requestMissingSnr() {
   const ab = player._state?.audioBuffer;
   if (!ab) return;
+  for (const l of state.labels) {
+    if (!l.readonly && !freshMeasure(l) && !measureComputer.isPending(l.id)) measureComputer.request(l, ab);
+  }
   for (const l of state.labels) {
     if (l.readonly || Number.isFinite(l.snr)) continue;
     const st = snrComputer.getStatus(l.id);
@@ -1224,6 +1375,8 @@ for (const type of ['pointerdown', 'keydown']) {
 }
 labelStore.subscribe((change) => {
   if (change.kind !== 'load' && change.kind !== 'clear') saveCurrentAnnotationsIfNeeded();
+  // Labels added or changed by any path (adopt, undo/redo, import, …): measure what is missing or stale.
+  if (change.kind !== 'remove' && change.kind !== 'clear' && change.kind !== 'touch') scheduleMeasureSweep();
   labelViews.invalidate(...(change.views ?? ALL_LABEL_VIEWS));
   scheduleProjectAutosave();
 });
@@ -2430,11 +2583,13 @@ async function activateRecordingEntry(entry) {
     const also = meta?.also;
     player.setBackgroundSpecies(Array.isArray(also) ? also : []);
     birdnetPanel.setLocationFromMeta(meta);
+    propsPanel.refreshSeason();
   } else {
     updateUrlXcId(null);
     player.setSpeciesBar('', {});
     player.setBackgroundSpecies([]);
     birdnetPanel.setLocationFromMeta(null);
+    propsPanel.refreshSeason();
   }
   xcPanel._rebuildSetSection?.();
   try { renderRecordingContext(); } catch (e) { /* not initialized yet */ }
@@ -2785,12 +2940,40 @@ function selectLabel(labelId, opts = {}) {
   // Trigger non-blocking SNR computation for the selected label
   const _audioBuffer = player._state?.audioBuffer;
   if (lbl && _audioBuffer) {
-    snrComputer.request(lbl, _audioBuffer, _audioBuffer.sampleRate);
+    requestBoxStats(lbl, _audioBuffer);
   }
 }
 
 // ── Label list ────────────────────────────────────────────────────
+/**
+ * ⚠ tooltip for species unusual at the recording place in the recording week (geomodel score
+ * below the area filter threshold). Only with a recording date and a loaded area model; uses
+ * the scores of the species search cache (filled in the background, never loads BirdNET).
+ */
+function unusualHint(sci) {
+  let bp = null;
+  try { bp = birdnetPanel; } catch { return null; }
+  const date = bp.getRecordingDate?.();
+  const week = geoWeek(date);
+  const c = bp.getCoords?.();
+  if (!week || !c || !birdnet.loaded || !birdnet.hasAreaModel) return null;
+  let cache = null;
+  try { cache = speciesGeo; } catch { return null; } // not created yet during start-up
+  if (cache.key !== geoContextKey({ lat: c.lat, lon: c.lon, date })) {
+    // Scores of another place/date (or none yet): fetch after this render, re-render on arrival.
+    if (!unusualHint.queued) {
+      unusualHint.queued = true;
+      queueMicrotask(() => { unusualHint.queued = false; refreshSpeciesGeoScores(); });
+    }
+    return null;
+  }
+  const score = speciesGeoScore(sci);
+  if (score == null) return null;
+  const threshold = bp.getGeoThreshold();
+  return score < threshold ? unusualHintText(score, threshold, week) : null;
+}
 const labelList = new LabelList({
+  unusualHint,
   container: document.getElementById('labelList'),
   emptyEl:   document.getElementById('labelsEmpty'),
   badgeEl:   document.getElementById('labelListCount'),
@@ -2987,6 +3170,7 @@ labelList.onRemove = (lbl) => {
 // Review queue with accept (copy into My labels) / discard; strings in src/ui/mobile/i18n.ts.
 const mobileApp = new MobileApp({
   player,
+  openRangeMap: (sci) => { openSpeciesRangeMap(sci).catch((e) => console.warn('[range map]', e)); },
   playerRoot: document.getElementById('playerRoot'),
   getRecordings: () => recordingManager.getAll().map((e) => ({
     id: e.id,
@@ -3021,7 +3205,7 @@ const mobileApp = new MobileApp({
   discardLabel: (id) => {
     const lbl = state.labels.find((l) => l.id === id);
     if (!lbl) return null;
-    snrComputer.invalidate(id);
+    invalidateBoxStats(id);
     touchOwnSet(lbl.setId);
     labelStore.remove(id);
     return { ...lbl };
@@ -3169,6 +3353,7 @@ function labelTableRowMenu(ids, lbl) {
 const labelTableHost = player.enableLabelTable?.();
 const labelTable = labelTableHost ? new LabelGrid({
   host: labelTableHost,
+  unusualHint,
   tools: player.getLabelTableTools?.(),
   resolveName,
   tagStore,
@@ -3195,7 +3380,7 @@ const labelTable = labelTableHost ? new LabelGrid({
   onDelete: async (ids) => {
     if (ids.length > 1 && !await appConfirm(`Delete ${ids.length} labels?`, { title: 'Delete labels', okLabel: 'Delete', danger: true })) return;
     const del = new Set(ids);
-    for (const id of ids) { snrComputer.invalidate(id); touchOwnSet(state.labels.find((l) => l.id === id)?.setId); }
+    for (const id of ids) { invalidateBoxStats(id); touchOwnSet(state.labels.find((l) => l.id === id)?.setId); }
     labelStore.remove(del);
     selectionMeta.textContent = `Deleted ${ids.length} label${ids.length > 1 ? 's' : ''}`;
   },
@@ -3229,7 +3414,7 @@ if (labelTable) {
   // Every place that redraws the label list redraws the table as well.
   const renderList = labelList.render.bind(labelList);
   labelList.render = (labels) => { renderList(labels); labelTable.render(labels); };
-  player.on('timeupdate', (e) => labelTable.setPlayhead(Number(e.detail?.currentTime) || 0));
+  player.on('timeupdate', (e) => { const t = Number(e.detail?.currentTime) || 0; labelTable.setPlayhead(t); propsPanel.setPlayhead(t); });
   player.on('labelfocus', (e) => {
     const d = e.detail || {};
     if (d.source === 'table') return;
@@ -3369,6 +3554,9 @@ const birdnetPanel = new BirdNETPanel({
     if (readFlag(BIRDNET_SHOW_LABELS_KEY, true)) sidebar.setActive('labels');
   },
 });
+// Season block in Properties follows the threshold slider and a model loaded elsewhere.
+birdnetPanel.onModelLoaded = () => { propsPanel.refreshSeason(); labelList.render(_shownLabels()); };
+document.getElementById('birdnetGeoThreshold')?.addEventListener('change', () => { propsPanel.refreshSeason(); labelList.render(_shownLabels()); });
 initModelPicker({
   seg: document.getElementById('birdnetModelSeg'),
   select: document.getElementById('birdnetModelPreset'),
@@ -3881,6 +4069,7 @@ function renderRecordingContext() {
   } else {
     line.textContent = 'No location set — the geo filter needs one.';
   }
+  propsPanel.refreshSeason();
 }
 
 document.getElementById('birdnetLocationEditBtn').addEventListener('click', () => { rightBar.setActive('properties'); propsPanel.showRecordingContext(); });
@@ -3900,6 +4089,7 @@ player.on('ultrasoundinfo', (e) => {
 
 // ── Explore panel (species cards) ─────────────────────────────────
 const explorePanel = new ExplorePanel({
+  onOpenRangeMap: ({ scientificName }) => { openSpeciesRangeMap(scientificName).catch((e) => console.warn('[range map]', e)); },
   birdnet,
   getLabels:        () => state.labels,
   getLang:          () => state.taxonomyLang,
@@ -3943,7 +4133,7 @@ const speciesGeo = createSpeciesGeoCache({
     const all = await birdnet.getAllSpecies();
     return new Map(all.filter((sp) => sp.geoscore != null).map((sp) => [sp.scientific, sp.geoscore]));
   },
-  onUpdate: () => { speciesSearchWidgets.forEach((w) => w.refresh?.()); labelViews.invalidate('suggestions'); },
+  onUpdate: () => { speciesSearchWidgets.forEach((w) => w.refresh?.()); labelList.render(_shownLabels()); labelViews.invalidate('suggestions'); },
   onError: (err) => console.warn('[species search] geo ranking unavailable:', err?.message || err),
 });
 const speciesGeoScore = (sci) => speciesGeo.score(sci);
@@ -4526,6 +4716,7 @@ async function importXenoCantoLabels(xcId) {
   state.xcLabelPool = XenoCantoPanel.buildLabelPool(result);
   state.recordingMeta = result.recordingMeta || null;
   birdnetPanel.setLocationFromMeta(state.recordingMeta);
+  propsPanel.refreshSeason();
   try { renderRecordingContext(); } catch (e) { /* not initialized yet */ }
   try { applyTagVocabulary(); } catch (e) { /* not initialized yet */ }
   const recGen = result.recording?.gen || '';
@@ -5261,7 +5452,7 @@ propsPanel.onChange = (id, updates) => {
     updates.freqMin !== undefined || updates.freqMax !== undefined;
   if (snrAffected) {
     const _ab = player._state?.audioBuffer;
-    if (_ab) snrComputer.request(state.labels[idx], _ab, _ab.sampleRate);
+    if (_ab) requestBoxStats(state.labels[idx], _ab);
   }
 };
 
@@ -5309,7 +5500,7 @@ player.on('spectrogramlabelupdate', (e) => {
   const lbl = e.detail?.label;
   if (lbl) {
     const _ab = player._state?.audioBuffer;
-    if (_ab) snrComputer.request(lbl, _ab, _ab.sampleRate);
+    if (_ab) requestBoxStats(lbl, _ab);
   }
 });
 // Waveform track (player.annotations): moving, resizing, renaming and deleting a label there
@@ -5326,13 +5517,13 @@ player.on('annotationupdate', (e) => {
   if (changes.start !== prev.start || changes.end !== prev.end) {
     const _ab = player._state?.audioBuffer;
     const fresh = state.labels.find((l) => l.id === a.id);
-    if (_ab && fresh) snrComputer.request(fresh, _ab, _ab.sampleRate);
+    if (_ab && fresh) requestBoxStats(fresh, _ab);
   }
 });
 player.on('annotationremove', (e) => {
   const id = e.detail?.annotation?.id;
   if (!id || !state.labels.some((l) => l.id === id)) return;
-  snrComputer.invalidate(id);
+  invalidateBoxStats(id);
   touchOwnSet(state.labels.find((l) => l.id === id)?.setId);
   labelStore.remove(id, { views: EDIT_VIEWS });   // the context-menu path removes it from the track only, not from the spectrogram
 });
@@ -5353,7 +5544,7 @@ player.on('spectrogramlabelremove', (e) => {
   if (!id) return;
   // ✗ on a similar-call suggestion = reject it (not proposed again)
   if (e.detail?.label?.origin === SIMILAR_ORIGIN) { rejectSimilar([id]); return; }
-  snrComputer.invalidate(id);
+  invalidateBoxStats(id);
   const removed = state.labels.find((l) => l.id === id);
   touchOwnSet(removed?.setId);
   // the player removed it already; a deleted copy brings its detection back, so redraw the player then
@@ -5369,7 +5560,7 @@ player.on('labelrestore', (e) => {
   const next = applyPlayerRestore(state.labels, before, after, OWN_SOURCE_ID,
     (l) => ({ ...l, origin: l.origin || 'manual', setId: l.setId ?? (state.activeSetId || OWN_SOURCE_ID) }));
   const nextIds = new Set(next.map((l) => l.id));
-  for (const l of before) if (!nextIds.has(l.id)) snrComputer.invalidate(l.id);
+  for (const l of before) if (!nextIds.has(l.id)) invalidateBoxStats(l.id);
   // One change (one save); the player shows the restored state already
   labelStore.replaceAll(next, { views: ['list', 'badge'] });
 });

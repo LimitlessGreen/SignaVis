@@ -7,6 +7,7 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import type { DomRefs } from '../../app/domRefs.ts';
+import { HIGHLIGHT_DEFAULTS, highlightSchemeKey, normalizeHighlightOptions } from '../spectrogram.ts';
 
 export interface DspSettings {
     scale:             string;
@@ -22,6 +23,10 @@ export interface DspSettings {
     pcenRoot:          number;
     pcenTimeConstant:  number;
     colorScheme:       string;
+    /** Options of the 'highlight' colour scheme. */
+    highlightColor?:      string;
+    highlightFrom?:       number;
+    highlightBackground?: string;
     reassigned:        boolean;
     noiseReduction:    boolean;
     clahe:             boolean;
@@ -46,6 +51,9 @@ export const DSP_SETTINGS_DEFAULTS: Required<DspSettings> = {
     pcenRoot:          4.0,
     pcenTimeConstant:  0.4,
     colorScheme:       'grayscale',
+    highlightColor:      HIGHLIGHT_DEFAULTS.color,
+    highlightFrom:       HIGHLIGHT_DEFAULTS.from,
+    highlightBackground: HIGHLIGHT_DEFAULTS.background,
     reassigned:        false,
     noiseReduction:    false,
     clahe:             false,
@@ -76,6 +84,7 @@ export function readDspSettings(d: DomRefs): DspSettings {
         pcenRoot:          parseFloat(d.pcenRootInput?.value     ?? String(D.pcenRoot)),
         pcenTimeConstant:  parseFloat(d.pcenTimeConstantInput?.value ?? String(D.pcenTimeConstant)),
         colorScheme:       d.colorSchemeSelect?.value        || D.colorScheme,
+        ...readHighlightOptions(d),
         reassigned:        d.reassignedCheck?.checked            ?? D.reassigned,
         noiseReduction:    d.noiseReductionCheck?.checked        ?? D.noiseReduction,
         clahe:             d.claheCheck?.checked                 ?? D.clahe,
@@ -108,6 +117,7 @@ export function applyDspSettings(d: DomRefs, p: DspSettings): void {
     if (d.pcenRootInput)        d.pcenRootInput.value        = String(p.pcenRoot      ?? DSP_SETTINGS_DEFAULTS.pcenRoot);
     if (d.pcenTimeConstantInput) d.pcenTimeConstantInput.value = String(p.pcenTimeConstant ?? DSP_SETTINGS_DEFAULTS.pcenTimeConstant);
     if (p.colorScheme && d.colorSchemeSelect) d.colorSchemeSelect.value = p.colorScheme;
+    applyHighlightOptions(d, p);
     if (d.reassignedCheck)      d.reassignedCheck.checked    = !!p.reassigned;
     if (p.colourScale    != null && d.colourScaleSelect)   d.colourScaleSelect.value     = p.colourScale;
     if (p.noiseReduction != null && d.noiseReductionCheck) d.noiseReductionCheck.checked = !!p.noiseReduction;
@@ -125,4 +135,45 @@ export function applyDspSettings(d: DomRefs, p: DspSettings): void {
     if (maxFreqMode === 'fixed' && p.maxFreqHz != null && d.maxFreqSelect) {
         d.maxFreqSelect.value = String(p.maxFreqHz);
     }
+}
+
+// ─── Highlight colour scheme ─────────────────────────────────────────
+
+function readHighlightOptions(d: DomRefs) {
+    const o = normalizeHighlightOptions({
+        color: d.highlightColorInput?.value,
+        from: d.highlightFromSlider ? Number(d.highlightFromSlider.value) : undefined,
+        background: d.highlightBgInput?.value,
+    });
+    return { highlightColor: o.color, highlightFrom: o.from, highlightBackground: o.background };
+}
+
+/** Writes the highlight controls; older settings without them get the defaults. */
+export function applyHighlightOptions(d: DomRefs, p: Partial<DspSettings>): void {
+    const o = normalizeHighlightOptions({ color: p.highlightColor, from: p.highlightFrom, background: p.highlightBackground });
+    if (d.highlightColorInput) d.highlightColorInput.value = o.color;
+    if (d.highlightFromSlider) d.highlightFromSlider.value = String(o.from);
+    if (d.highlightBgInput)    d.highlightBgInput.value    = o.background;
+    syncHighlightRow(d);
+}
+
+/** Shows the highlight controls only for that scheme and updates the % label. */
+export function syncHighlightRow(d: DomRefs): void {
+    if (d.highlightRow) d.highlightRow.hidden = d.colorSchemeSelect?.value !== 'highlight';
+    if (d.highlightFromValue && d.highlightFromSlider) d.highlightFromValue.textContent = `${d.highlightFromSlider.value} %`;
+}
+
+/**
+ * Scheme string the renderers use: the select value, or for 'highlight' a key that
+ * also carries its options (see highlightSchemeKey).
+ */
+export function effectiveColorScheme(d: DomRefs, fallback = 'grayscale'): string {
+    const scheme = d.colorSchemeSelect?.value || fallback;
+    return scheme === 'highlight' ? highlightSchemeFromControls(d) : scheme;
+}
+
+/** Highlight scheme key from the controls, whatever scheme is selected (swatch previews). */
+export function highlightSchemeFromControls(d: DomRefs): string {
+    const h = readHighlightOptions(d);
+    return highlightSchemeKey({ color: h.highlightColor, from: h.highlightFrom, background: h.highlightBackground });
 }

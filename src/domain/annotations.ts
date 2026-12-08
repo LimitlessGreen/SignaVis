@@ -14,10 +14,10 @@ import { prefs } from '../infrastructure/storage/prefs.ts';
 import { labelChannel } from '../shared/channels.ts';
 import { labelColorForName } from './labelColors.ts';
 import { labelProps } from './labelFields.ts';
+import { layoutLanes, LANE_H, LANE_GAP, type LanePlace } from './laneLayout.ts';
+import { groupLanes, MAX_GROUP_ROWS, type LaneGroup } from './laneGroups.ts';
+import { LaneGroupLayer } from './laneGroupLayer.ts';
 
-/** Height of one strip in the 'lanes' label display, and the gap above it. */
-const LANE_H = 18;
-const LANE_GAP = 2;
 
 const _colorCtx = (() => {
     try {
@@ -368,7 +368,7 @@ class AnnotationLayerBase extends EventTarget {
         this._elById = nextById;
         const keep = new Set<Element>(elements);
         // A culling render can run mid-drag (scroll past the rendered window): keep the previews
-        for (const preview of [this._draftEl, (this as any)._zoomBoxEl]) if (preview) keep.add(preview);
+        for (const preview of [this._draftEl, (this as any)._zoomBoxEl, (this as any)._groupLayer?.el]) if (preview) keep.add(preview);
         for (const child of [...overlay.children]) if (!keep.has(child)) child.remove();
         let ref = overlay.firstChild;
         for (const el of elements) {
@@ -1314,6 +1314,8 @@ export class SpectrogramLabelLayer extends AnnotationLayerBase {
     }
 
     detach() {
+        this._groupLayer?.destroy();
+        this._groupLayer = null;
         super.detach();
         this._draftEl = null;
         this._drawing = null;
@@ -1410,7 +1412,7 @@ export class SpectrogramLabelLayer extends AnnotationLayerBase {
         // Keyed update: an element is kept while its label and display state are unchanged
         // (only its position follows zoom/scroll), so one edit touches one element, not all.
         // Stamp ghost, snap preview and draft are removed, as the old full wipe did.
-        this._assignLanes(height);
+        this._assignLanes(height, width / Math.max(0.001, duration));
         const p = this.player as any;
         const shown = this._itemsToRender(this._items);
         // Position of the similar call under review ("3 / 12"): part of its signature, so the
@@ -1423,7 +1425,7 @@ export class SpectrogramLabelLayer extends AnnotationLayerBase {
             signature: (label) => this._signature(label, this._lockedIds.has(label.id), this._liveLinkedId === label.id,
                 this._lanes.has(label.id), p?.options?.labelConfidence === true, p?._readOnly === true,
                 (label as any).reviewing ? this._reviewCount.get(label.id) : ''),
-            geometry: (label) => { const g = geoById.get(label.id)!; return `${g.left},${g.top},${g.width},${g.height},${height}`; },
+            geometry: (label) => { const g = geoById.get(label.id)!; return `${g.left},${g.top},${g.width},${g.height},${height},${this._laneKey(label.id)}`; },
             create: (label) => {
                 const el = this._createLabelElement(label, width, height);
                 if (label.id === this._liveLinkedId) this._placeLinkedLive(el, label, geoById.get(label.id)!, width, height);
@@ -1433,9 +1435,10 @@ export class SpectrogramLabelLayer extends AnnotationLayerBase {
                 const g = geoById.get(label.id)!;
                 this._setGeometry(el, g);
                 if (label.id === this._liveLinkedId) this._placeLinkedLive(el, label, g, width, height);
-                if (this._lanes.has(label.id)) el.style.setProperty('--lane-column', `${Math.max(0, height - g.top - g.height)}px`);
+                if (this._lanes.has(label.id)) this._styleLane(el, label.id, height - g.top - g.height);
             },
         });
+        this._renderLaneGroups(width, height);
         const geometries = shown.map((label) => geoById.get(label.id)!);
         // Resolve overlapping text badges
         this._resolveTextCollisions(elements, geometries);
@@ -1490,6 +1493,21 @@ export class SpectrogramLabelLayer extends AnnotationLayerBase {
         const els = [...this.overlay.querySelectorAll('.spectrogram-label-region')] as HTMLElement[];
         const pins = els.map((el) => this._measurePin(el, view));
         for (let i = 0; i < els.length; i++) this._applyPin(els[i], pins[i]);
+        this._nameRuns(els, view.viewL);
+    }
+    /** A run of windows of one species shows its name on the first one that is in view. */
+    _nameRuns(els: HTMLElement[], viewL: number) {
+        const named = new Map<string, { el: HTMLElement; left: number }>();
+        const runs = els.filter((el) => this._lanes.get(el.dataset.id || '')?.run);
+        for (const el of runs) {
+            const key = this._lanes.get(el.dataset.id!)!.runId!;
+            const left = parseFloat(el.style.left) || 0;
+            const inView = left + (parseFloat(el.style.width) || 0) > viewL + 60;
+            const known = named.get(key);
+            if (inView && (!known || left < known.left)) named.set(key, { el, left });
+        }
+        const first = new Set([...named.values()].map((n) => n.el));
+        for (const el of els) el.classList.toggle('lane-run-name', first.has(el));
     }
     _pinView(): { viewL: number; viewR: number; viewH: number } | null {
         const wrap = this._getRoot() as HTMLElement | null;
@@ -1616,8 +1634,7 @@ export class SpectrogramLabelLayer extends AnnotationLayerBase {
         const inLane = this._lanes.has(label.id);
         if (inLane) {
             el.classList.add('spectrogram-label-region--lane');
-            // The selected strip shades its time span down to the bottom edge.
-            el.style.setProperty('--lane-column', `${Math.max(0, canvasHeight - geo.top - geo.height)}px`);
+            this._styleLane(el, label.id, canvasHeight - geo.top - geo.height);
         }
         this._applyGeometryToElement(el, geo);
         const colorStyle = getOverlayColorStyle(label.color);
@@ -1942,28 +1959,85 @@ export class SpectrogramLabelLayer extends AnnotationLayerBase {
     }
 
     /** Lane of each full-band label in 'lanes' display (empty in other modes). */
-    _lanes = new Map<string, number>();
+    _lanes = new Map<string, LanePlace>();
+    _laneGroups: LaneGroup<any>[] = [];
+    _groupLayer: LaneGroupLayer | null = null;
 
     /**
      * 'lanes' display: labels without frequency bounds (BirdNET's 3 s windows)
-     * become strips along the top edge. Overlapping ones go to the next lane
-     * down, up to half the spectrogram height; beyond that they share the last.
+     * become strips along the top edge, in up to half the spectrogram height
+     * (see laneLayout.ts).
      */
-    _assignLanes(canvasHeight: number) {
+    _assignLanes(canvasHeight: number, pxPerSec: number) {
         this._lanes.clear();
+        this._laneGroups = [];
         if ((this.player as any)?.options?.labelDisplay !== 'lanes') return;
-        const maxLanes = Math.max(1, Math.floor((canvasHeight * 0.5) / LANE_H));
-        const laneEnds: number[] = [];
-        const items = this._items.filter((l: any) => l.fullBand).sort((a, b) => a.start - b.start || b.end - a.end);
-        for (const l of items) {
-            let lane = laneEnds.findIndex((end) => end <= l.start + 1e-6);
-            if (lane < 0) lane = Math.min(laneEnds.length, maxLanes - 1);
-            laneEnds[lane] = Math.max(laneEnds[lane] ?? 0, l.end);
-            this._lanes.set(l.id, lane);
+        const items = this._items.filter((l: any) => l.fullBand) as any[];
+        // A read-only player shows detector output: overlapping windows of a species share a lane.
+        const speciesOf = (l: any) => `${l.origin ?? ''}|${l.scientificName || l.label || ''}`;
+        const groupOf = (this.player as any)?._readOnly ? speciesOf : undefined;
+        const budget = canvasHeight * 0.5;
+        // ... and labels whose names do not fit share one strip with a list.
+        const { groups, grouped } = groupOf
+            ? groupLanes(items, budget, pxPerSec, speciesOf) : { groups: [], grouped: new Set<string>() };
+        this._laneGroups = groups;
+        const { places, maxLanes } = layoutLanes(items.filter((l) => !grouped.has(l.id)), budget, groupOf);
+        this._lanes = places;
+        const rows = this._groupRows(canvasHeight);
+        for (const id of grouped) {
+            places.set(id, {
+                lane: rows, top: LANE_GAP + rows * LANE_H, height: LANE_H - LANE_GAP,
+                thin: false, run: false, follows: false, z: 0, grouped: true,
+            });
         }
         // Dense mode: from this many stacked lanes, unselected strips shrink to thin strokes
         const dense = this._denseFrom('labelDenseLanes');
-        this.overlay?.classList?.toggle('label-lanes-dense', laneEnds.length >= dense);
+        this.overlay?.classList?.toggle('label-lanes-dense', maxLanes >= dense);
+    }
+
+    /** Rows of names in a group strip: fewer in a low spectrogram. */
+    _groupRows(canvasHeight: number): number {
+        return clamp(Math.floor(canvasHeight / (5 * LANE_H)), 1, MAX_GROUP_ROWS);
+    }
+
+    _renderLaneGroups(width: number, height: number) {
+        if (!this._laneGroups.length && !this._groupLayer) return;
+        if (!this._groupLayer) {
+            this._groupLayer = new LaneGroupLayer({
+                hover: (id) => this.dispatchEvent(new CustomEvent('labelfocus', { detail: { id, source: 'spectrogram', interaction: 'hover' } })),
+                click: (label) => this._clickLabel(label),
+                colorOf: (label) => getOverlayColorStyle(label.color)?.edge ?? '#94a3b8',
+                rows: () => this._groupRows(this.overlay?.offsetHeight ?? 0),
+                view: () => {
+                    const sc = this._scrollEl();
+                    return { left: sc?.scrollLeft ?? 0, width: sc?.clientWidth ?? 0, height: this.overlay?.offsetHeight ?? 0 };
+                },
+            });
+        }
+        this.overlay!.appendChild(this._groupLayer.el);
+        const win = this._renderedWindow;
+        const near = win ? this._laneGroups.filter((g) => g.end >= win.start && g.start <= win.end) : this._laneGroups;
+        this._groupLayer.update(near.map((group) => {
+            const geo = this._toGeometry({ id: '', start: group.start, end: group.end, fullBand: true }, width, height);
+            return { group, left: geo.left, width: Math.max(4, geo.width - 1) };
+        }), (this.player as any)?.options?.labelConfidence === true);
+    }
+
+    _laneKey(id: string): string {
+        const p = this._lanes.get(id);
+        return p ? `${p.thin ? 't' : ''}${p.run ? 'r' : ''}${p.follows ? 'f' : ''}${p.grouped ? 'g' : ''}${p.z}` : '';
+    }
+
+    /** @param below px from the strip to the bottom edge: the selected strip marks its time span there */
+    _styleLane(el: HTMLElement, id: string, below: number) {
+        const p = this._lanes.get(id);
+        if (!p) return;
+        el.style.setProperty('--lane-column', `${Math.max(0, below)}px`);
+        el.style.setProperty('--lane-z', String(p.z));
+        el.classList.toggle('lane-thin', p.thin);
+        el.classList.toggle('lane-run', p.run);
+        el.classList.toggle('lane-follows', p.follows);
+        el.classList.toggle('lane-grouped', p.grouped === true);
     }
 
     _toGeometry(label: SpectrogramLabel | any, canvasWidth: number, canvasHeight: number) {
@@ -1976,9 +2050,9 @@ export class SpectrogramLabelLayer extends AnnotationLayerBase {
         if (lane != null) {
             return {
                 left: Math.min(x1, x2),
-                top: LANE_GAP + lane * LANE_H,
+                top: lane.top,
                 width: Math.max(1, Math.abs(x2 - x1)),
-                height: LANE_H - LANE_GAP,
+                height: lane.height,
             };
         }
         // Not clipped to the visible frequency view: a label reaching past the
@@ -3245,9 +3319,12 @@ export class SpectrogramLabelLayer extends AnnotationLayerBase {
             ctx.fillText(opts.readout, 6, H - 10);
         }
         if (opts.fine ?? this._fineActive) {
-            ctx.fillStyle = 'rgba(56, 189, 248, 0.9)';
+            // Opaque accent with the theme's on-accent text: readable over any spectrogram (light: white on #0284c7)
+            const css = typeof document !== 'undefined' ? getComputedStyle(document.documentElement) : null;
+            const rgb = css?.getPropertyValue('--color-accent-rgb').trim() || '56, 189, 248';
+            ctx.fillStyle = `rgb(${rgb})`;
             ctx.fillRect(W - 42, 4, 38, 18);
-            ctx.fillStyle = '#0f172a';
+            ctx.fillStyle = css?.getPropertyValue('--color-on-accent').trim() || '#0f172a';
             ctx.fillText('FINE', W - 37, 13);
         }
     }
