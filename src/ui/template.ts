@@ -116,13 +116,13 @@ export function createPlayerHTML(opts = {}) {
         <button class="toolbar-btn toggle-btn" data-aw="normalizeBtn" title="Normalize playback: amplify to -1 dBFS peak (max +40 dB)"${hide(o.showVolume)}>Norm</button>
         </span>
         </span>
-        <select data-aw="slowdownSelect" class="toolbar-select" title="Listening mode for ultrasound: slow down (pitch drops along, ×10 makes bat calls audible), or a heterodyne / frequency-division detector"${hide(o.showVolume)}>
-            <option value="1">×1</option>
-            <option value="2">×2</option>
-            <option value="4">×4</option>
-            <option value="8">×8</option>
-            <option value="10">×10</option>
-            <option value="16">×16</option>
+        <select data-aw="slowdownSelect" class="toolbar-select" title="Playback speed: slower also lowers the pitch (1/10× makes bat calls audible). For ultrasound also heterodyne, frequency division and pitch shift"${hide(o.showVolume)}>
+            <option value="1">1×</option>
+            <option value="2">1/2×</option>
+            <option value="4">1/4×</option>
+            <option value="8">1/8×</option>
+            <option value="10">1/10×</option>
+            <option value="16">1/16×</option>
             <option value="heterodyne">Heterodyne</option>
             <option value="division">Freq. division</option>
             <option value="pitch">Pitch ÷</option>

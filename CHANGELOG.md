@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.4.8] - Unreleased
+
+### Changed
+- **Playback speed**: the slower speeds in the toolbar read 1/2×, 1/4×, … instead
+  of ×2, ×4, …, which looked like faster playback.
+
 ## [1.4.7] - 2026-12-08
 
 ### Added

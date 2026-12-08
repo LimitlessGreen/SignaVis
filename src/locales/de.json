@@ -12,7 +12,7 @@
     "Mute / Unmute": "Stumm / Ton an",
     "Volume": "Lautstärke",
     "Norm": "Norm",
-    "Listening mode for ultrasound: slow down (pitch drops along, ×10 makes bat calls audible), or a heterodyne / frequency-division detector": "Hörmodus für Ultraschall: verlangsamen (die Tonhöhe sinkt mit, ×10 macht Fledermausrufe hörbar) oder ein Mischer-/Frequenzteiler-Detektor",
+    "Playback speed: slower also lowers the pitch (1/10× makes bat calls audible). For ultrasound also heterodyne, frequency division and pitch shift": "Wiedergabetempo: langsamer senkt auch die Tonhöhe (1/10× macht Fledermausrufe hörbar). Für Ultraschall auch Mischer, Frequenzteiler und Tonhöhe ÷",
     "Pitch ÷": "Tonhöhe ÷",
     "Heterodyne": "Mischer",
     "Freq. division": "Frequenzteiler",

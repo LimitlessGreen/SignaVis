@@ -37,6 +37,12 @@ test('the player has the controls', () => {
     assert.match(createPlayerHTML(), /data-aw="listenCarrier"/);
 });
 
+test('slower playback reads as a fraction', () => {
+    const html = createPlayerHTML();
+    assert.deepEqual(['1', '2', '10'].map((v) => html.match(new RegExp(`<option value="${v}">([^<]*)`))[1]), ['1×', '1/2×', '1/10×']);
+    assert.ok(german(html.match(/data-aw="slowdownSelect"[^>]*title="([^"]*)"/)[1]));
+});
+
 test('chip and dialog have German texts', () => {
     for (const s of ['Ultrasound ≈ 29 kHz — listen…', 'Heterodyne at 29 kHz  · recommended', 'Time expansion ×10', 'Not now',
         'Calls around 29 kHz, recognised from the spectrum. How do you want to listen?']) assert.ok(german(s), s);
