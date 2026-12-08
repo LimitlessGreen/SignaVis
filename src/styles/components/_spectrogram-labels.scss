@@ -617,8 +617,14 @@
     --lane-bg: rgb(13, 18, 27);
     z-index: var(--lane-z, auto);
     &:not(.has-conf) { background: var(--lane-bg); }
-    &.lane-follows:not(.selected) .spectrogram-label-text { visibility: hidden; }
-    &.selected { z-index: 60; }
+    &:not(.lane-run-name):not(.selected):not(.lane-thin) .spectrogram-label-text { visibility: hidden; }
+    &.lane-run-name { z-index: 9000; }
+    &.lane-run-name:not(.lane-thin) .spectrogram-label-text {
+        width: calc(100% - var(--label-text-dx, 0px));
+        transform: translateX(var(--label-text-dx, 0));
+    }
+    // Above every run, however long
+    &.selected { z-index: 10000; }
 }
 
 /* More lanes than names fit: thin strips in the species colour. The name hangs below the hovered
@@ -632,8 +638,8 @@
     &::before { display: none; }
     &.lane-run:not(.selected) { border-right: 1px solid rgb(2, 6, 23); }
     .spectrogram-label-text { display: none; }
-    &:hover, &.focused, &.selected {
-        z-index: 61;
+    &:hover, &:focus-visible, &.focused, &.selected {
+        z-index: 10001;
         background: var(--label-c);
         outline: 1px solid #fff;
         .spectrogram-label-text {
@@ -664,7 +670,7 @@
 }
 
 /* Group strips (laneGroups.ts): the labels of a stretch of time whose names do not fit. */
-.lane-groups { position: absolute; inset: 0; z-index: 70; pointer-events: none; }
+.lane-groups { position: absolute; inset: 0; z-index: 10002; pointer-events: none; }
 .lane-group, .lane-group-row {
     display: flex;
     align-items: center;
@@ -740,7 +746,7 @@
 }
 .spectrogram-label-region.spectrogram-label-region--lane.spectrogram-label-region--lane.lane-grouped {
     pointer-events: none;
-    z-index: 61;
+    z-index: 10001;
     &:not(.focused):not(.selected) { display: none; }
     // Often too narrow for its name
     .spectrogram-label-text { width: max-content; min-width: 100%; border-radius: 3px; background: rgba(0, 0, 0, 0.8); }

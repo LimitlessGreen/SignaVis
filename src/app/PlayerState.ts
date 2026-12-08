@@ -892,7 +892,12 @@ export class PlayerState {
         });
     }
 
+    _disposed = false;
+
     dispose() {
+        this._disposed = true;
+        this._usDialog?.dispose();
+        this._usDialog = null;
         if (this._redrawFrame !== null) cancelAnimationFrame(this._redrawFrame);
         this._redrawFrame = null;
         this._offChannelSelection?.();
@@ -944,6 +949,7 @@ export class PlayerState {
             const result = await this._engine.loadFromFile(file);
             await this._onAudioLoaded(result, file.name, 'file-loaded', file);
         } catch (error) {
+            if (this._disposed) return;
             this._onAudioLoadError(error, 'file');
             throw error;
         }
@@ -990,12 +996,14 @@ export class PlayerState {
                 : new File([], url, { type: 'application/x-audio-url', lastModified: 0 });
             await this._onAudioLoaded(result, name, 'url-loaded', sourceRef, localPath);
         } catch (error) {
+            if (this._disposed) return;
             this._onAudioLoadError(error, 'url');
             throw error;
         }
     }
 
     async _onAudioLoaded({ duration, sampleRate }: { duration: number; sampleRate: number }, displayName: string, readyReason?: string, sourceFile: File | null = null, sourcePath: string | null = null) {
+        if (this._disposed) return;
         this.sampleRateHz = sampleRate;
         this._usDialog?.close(null);
         this._setTimeExpansion(1);
@@ -1038,6 +1046,7 @@ export class PlayerState {
         // until then nothing else ends the loading overlay.
         if (this._showSpectrogram) await this._generateSpectrogram();
         else if (this.d.recomputingOverlay) this.d.recomputingOverlay.hidden = true;
+        if (this._disposed) return;
         this._offerUltrasoundListening();
         this._drawMainWaveform();
         this._drawOverviewWaveform();
@@ -1174,10 +1183,9 @@ export class PlayerState {
     setAutoFreqView(on: boolean) {
         this.autoFreqView = on;
         if (this.autoFreqToggle) this._updateAutoFreqButton();
-        if (!this.bandProfile) return;
         if (on) {
-            this.applyAutoFreqView();
-        } else {
+            if (this.bandProfile) this.applyAutoFreqView();
+        } else if (this.bandProfile || this.audioBuffer) {
             this._freqZoom.reset();
             this._freqZoom.refresh();
         }

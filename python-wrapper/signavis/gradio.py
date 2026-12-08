@@ -176,7 +176,7 @@ async function ensurePlayer() {
 function releaseOnRemoval() {
   if (typeof MutationObserver === 'undefined') return;
   let timer = 0;
-  const observer = new MutationObserver(() => {
+  const check = () => {
     if (element.isConnected) { clearTimeout(timer); timer = 0; return; }
     timer ||= setTimeout(() => {
       timer = 0;
@@ -186,8 +186,10 @@ function releaseOnRemoval() {
       Object.assign(state, { player: null, src: null, labels: null, select: null, spectrogram: null });
       player?.destroy();
     }, 1000);
-  });
+  };
+  const observer = new MutationObserver(check);
   observer.observe(document.body, { childList: true, subtree: true });
+  check();
 }
 
 function toLabels(detections) {
@@ -227,7 +229,7 @@ async function sync() {
     }
   }
   // Before loading, so the new spectrogram is framed as asked.
-  if (v.autoFreqView != null && v.autoFreqView !== (player.options.autoFreqView !== false)) {
+  if (v.autoFreqView != null && v.autoFreqView !== (player.autoFreqView ?? player.options.autoFreqView !== false)) {
     player.setAutoFreqView(v.autoFreqView);
   }
   if (v.src !== state.src) {
@@ -235,6 +237,7 @@ async function sync() {
     state.labels = null;
     state.select = null;
     await player.loadUrl(v.src);
+    if (state.player !== player) return;   // removed from the page meanwhile
   }
   if (v.showConfidence != null && !!v.showConfidence !== !!player.options.labelConfidence) {
     player.options.labelConfidence = !!v.showConfidence;

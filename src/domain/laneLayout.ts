@@ -10,7 +10,8 @@ export const LANE_GAP = 2;
 /** Below this pitch a strip has no room for its name. */
 export const MIN_NAMED_PITCH = 14;
 const THIN_PITCH = 8;
-const MIN_PITCH = 3;
+/** For a spectrogram without height; otherwise strips get as thin as it takes to stay apart. */
+const MIN_PITCH = 0.1;
 const EPS = 1e-6;
 
 export interface LaneLabel { id: string; start: number; end: number; }
@@ -25,6 +26,8 @@ export interface LanePlace {
     run: boolean;
     /** Starts under an earlier label of its run, which shows the name. */
     follows: boolean;
+    /** Id of the first label of the run. */
+    runId?: string;
     /** Stacking order inside a run: earlier labels on top, so each keeps its tail visible. */
     z: number;
     /** Part of a group strip (laneGroups.ts): drawn below it only while hovered or selected. */
@@ -69,20 +72,21 @@ export function layoutLanes<T extends LaneLabel>(
         maxLanes = Math.max(maxLanes, n);
         let pitch = Math.min(LANE_H, (budget - LANE_GAP) / n);
         const thin = n > 1 && pitch < MIN_NAMED_PITCH;
-        if (thin) pitch = Math.max(MIN_PITCH, Math.min(THIN_PITCH, pitch));
-        pitch = Math.max(MIN_PITCH, n === 1 ? LANE_H : pitch);
-        const last = Math.max(0, Math.floor((budget - LANE_GAP) / pitch) - 1);
+        if (thin) pitch = Math.min(THIN_PITCH, pitch);
+        if (n === 1) pitch = LANE_H;
+        pitch = Math.max(MIN_PITCH, pitch);
         for (const l of cluster) {
-            const lane = n === 1 ? 0 : Math.min(laneOf.get(l)!, last);
+            const lane = laneOf.get(l)!;
             const run = runOf.get(l)!;
             const i = run.indexOf(l);
             places.set(l.id, {
                 lane,
                 top: LANE_GAP + lane * pitch,
-                height: pitch - (thin ? 1 : LANE_GAP),
+                height: thin ? Math.max(pitch / 2, pitch - 1) : pitch - LANE_GAP,
                 thin,
                 run: run.length > 1,
                 follows: i > 0,
+                runId: run[0].id,
                 z: run.length > 1 ? run.length - i : 0,
             });
         }

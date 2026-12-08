@@ -1487,6 +1487,21 @@ export class SpectrogramLabelLayer extends AnnotationLayerBase {
         const els = [...this.overlay.querySelectorAll('.spectrogram-label-region')] as HTMLElement[];
         const pins = els.map((el) => this._measurePin(el, view));
         for (let i = 0; i < els.length; i++) this._applyPin(els[i], pins[i]);
+        this._nameRuns(els, view.viewL);
+    }
+    /** A run of windows of one species shows its name on the first one that is in view. */
+    _nameRuns(els: HTMLElement[], viewL: number) {
+        const named = new Map<string, { el: HTMLElement; left: number }>();
+        const runs = els.filter((el) => this._lanes.get(el.dataset.id || '')?.run);
+        for (const el of runs) {
+            const key = this._lanes.get(el.dataset.id!)!.runId!;
+            const left = parseFloat(el.style.left) || 0;
+            const inView = left + (parseFloat(el.style.width) || 0) > viewL + 60;
+            const known = named.get(key);
+            if (inView && (!known || left < known.left)) named.set(key, { el, left });
+        }
+        const first = new Set([...named.values()].map((n) => n.el));
+        for (const el of els) el.classList.toggle('lane-run-name', first.has(el));
     }
     _pinView(): { viewL: number; viewR: number; viewH: number } | null {
         const wrap = this._getRoot() as HTMLElement | null;

@@ -127,7 +127,7 @@ export function createPlayerHTML(opts = {}) {
             <option value="division">Freq. division</option>
             <option value="pitch">Pitch ÷</option>
         </select>
-        <span data-aw="listenParam" class="listen-param" hidden>
+        <span data-aw="listenParam" class="listen-param"${hide(o.showVolume)} hidden>
             <label data-aw="listenCarrierField" title="Tuned frequency: calls near it become audible. The dashed line in the spectrogram can be dragged, too."><input type="number" data-aw="listenCarrier" min="10" max="190" step="1" aria-label="Tuned frequency in kHz"> kHz</label>
             <select data-aw="listenDivisor" class="toolbar-select" title="All frequencies are divided by this factor" aria-label="Divisor">
                 ${[4, 5, 8, 10, 16, 20, 32].map((n) => `<option value="${n}">÷${n}</option>`).join('')}

@@ -2,6 +2,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { SpectrogramController } from '../src/app/SpectrogramController.ts';
+import { AudioEngine } from '../src/infrastructure/audio/AudioEngine.ts';
+import { PlayerState } from '../src/app/PlayerState.ts';
 import { releaseThemeRedraw } from '../src/ui/components/waveform/waveform.ts';
 
 test('the spectrogram lets go of the audio and its tiles', () => {
@@ -20,4 +22,30 @@ test('the theme listeners of a canvas end', () => {
     releaseThemeRedraw(canvas);
     assert.deepEqual([ended, canvas._aw_lastRender], [2, null]);
     releaseThemeRedraw(canvas);
+});
+
+test('a load that ends after the player was destroyed brings nothing back', async () => {
+    const engine = Object.assign(Object.create(AudioEngine.prototype), { _closeMediaGraph() {} });
+    engine.destroy();
+    assert.throws(() => engine._assertAlive());
+    const shown = [];
+    const s = Object.assign(Object.create(PlayerState.prototype), {
+        loadGeneration: 0, _disposed: false, d: { fileInfo: { classList: { add() {} } } }, _setTransportState() {},
+        _onAudioLoadError: () => shown.push('error'),
+        _engine: { async loadFromFile() { s._disposed = true; engine._assertAlive(); } },
+    });
+    await s.loadFile({ name: 'a.wav' });
+    assert.deepEqual(shown, []);
+});
+
+test('a generation waiting for its first frame stops when the player is destroyed', async () => {
+    const before = globalThis.requestAnimationFrame;
+    globalThis.requestAnimationFrame = (f) => f();
+    const c = Object.assign(Object.create(SpectrogramController.prototype), {
+        _generateSeq: 0, _d: {}, _emit() {}, _sfProcessor: { dispose() {} }, colorizer: { dispose() {} }, _audioBuffer: { sampleRate: 48000 },
+    });
+    const run = c.generate();
+    c.destroy();
+    await run;
+    globalThis.requestAnimationFrame = before;
 });

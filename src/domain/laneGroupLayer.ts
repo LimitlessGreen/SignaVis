@@ -97,15 +97,17 @@ export class LaneGroupLayer {
     }
 
     update(placed: PlacedGroup[], showConfidence: boolean) {
-        const signature = JSON.stringify([showConfidence, placed.map((p) => [keyOf(p.group), p.left, p.width,
-            p.group.members.map((m) => [m.label, m.confidence, this.#host.colorOf(m)])])]);
+        const { width: viewW, height: viewH } = this.#host.view();
+        const signature = JSON.stringify([showConfidence, this.#host.rows(), viewW, viewH, placed.map((p) => [keyOf(p.group), p.left, p.width,
+            p.group.members.map((m) => [m.label, m.confidence, m.start, m.end, this.#host.colorOf(m)])])]);
         if (signature === this.#signature) return;
         this.#signature = signature;
         this.#groups = new Map(placed.map((p) => [keyOf(p.group), p]));
         this.el.querySelectorAll('.lane-group').forEach((s) => s.remove());
         for (const [key, p] of this.#groups) this.el.insertBefore(this.#strip(key, p, showConfidence), this.#list);
         if (!this.#openKey) return;
-        if (this.#groups.has(this.#openKey)) this.#placeList();
+        const open = this.#groups.get(this.#openKey);
+        if (open) { this.#fillList(open); this.#placeList(); }
         else this.#close();
     }
 
@@ -169,6 +171,16 @@ export class LaneGroupLayer {
         this.#unhover();
         this.#openKey = key;
         this.#pinned = false;
+        this.#fillList(placed);
+        this.#list.hidden = false;
+        this.#markOpen();
+        this.#placeList();
+    }
+
+    /** Writes the rows; scroll position and keyboard focus survive a rewrite. */
+    #fillList(placed: PlacedGroup) {
+        const scrollTop = this.#list.firstElementChild?.scrollTop ?? 0;
+        const focused = [...this.#list.querySelectorAll('.lane-group-row')].indexOf(document.activeElement as Element);
         const rows = document.createElement('div');
         rows.className = 'lane-group-rows';
         for (const label of placed.group.members) {
@@ -186,9 +198,8 @@ export class LaneGroupLayer {
             rows.append(row);
         }
         this.#list.replaceChildren(rows);
-        this.#list.hidden = false;
-        this.#markOpen();
-        this.#placeList();
+        rows.scrollTop = scrollTop;
+        (rows.children[focused] as HTMLElement | undefined)?.focus({ preventScroll: true });
     }
 
     #placeList() {

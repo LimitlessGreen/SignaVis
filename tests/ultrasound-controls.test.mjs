@@ -60,7 +60,7 @@ test('the Auto button as a switch remembers the choice', () => {
     const stored = new Map();
     globalThis.localStorage = { getItem: (k) => stored.get(k) ?? null, setItem: (k, v) => stored.set(k, v), removeItem: (k) => stored.delete(k) };
     const attrs = {};
-    const s = Object.assign(fakeState(), { options: {}, autoFreqToggle: true, autoFreqView: true });
+    const s = Object.assign(fakeState(), { options: {}, autoFreqToggle: true, autoFreqView: true, _freqZoom: { reset() {}, refresh() {} } });
     s.d.freqAutoBtn = { setAttribute: (k, v) => { attrs[k] = v; } };
     s.toggleAutoFreqView();
     assert.deepEqual([s.autoFreqView, attrs['aria-pressed'], stored.get('aw.autoFreqView')], [false, 'false', '0']);

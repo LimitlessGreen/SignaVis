@@ -12,7 +12,7 @@ test('few labels keep full strips with names', () => {
     assert.equal(places.get('0-1').top, 20);
 });
 
-for (const n of [11, 20, 43, 49]) {
+for (const n of [11, 20, 43, 49, 50, 120]) {
     test(`${n} labels at once: none covers another, all within the space`, () => {
         const places = [...layoutLanes(at(n), 150, bySpecies).places.values()].sort((a, b) => a.top - b.top);
         assert.equal(new Set(places.map((p) => p.top)).size, n);

@@ -1098,6 +1098,11 @@ export class BirdNETPlayer {
         return () => { stopped = true; stop?.(); };
     }
 
+    /** Whether recordings are fitted now: the option, setAutoFreqView() or the user's switch (autoFreqToggle). */
+    get autoFreqView(): boolean {
+        return this._state?.autoFreqView ?? this.options.autoFreqView !== false;
+    }
+
     /** See options.autoFreqView; applies to the loaded recording at once. */
     setAutoFreqView(on: boolean) {
         this.options.autoFreqView = !!on;
