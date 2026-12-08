@@ -169,6 +169,12 @@ export class UltrasoundDialog {
         }
     }
 
+    /** The player goes away: no choice is reported, even if it has left the page already. */
+    dispose() {
+        document.removeEventListener('keydown', this.#keyHandler, true);
+        this.el.remove();
+    }
+
     close(choice: UltrasoundChoice | null) {
         if (!this.el.isConnected) return;
         document.removeEventListener('keydown', this.#keyHandler, true);

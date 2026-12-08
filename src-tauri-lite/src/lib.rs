@@ -16,6 +16,7 @@ mod embed_map;
 mod hdbscan;
 mod jobs;
 mod embeddings;
+mod geo_grid;
 mod guano;
 mod launch;
 mod mcp;
@@ -99,6 +100,8 @@ pub fn run() {
             launch::take_launch_requests,
             menu::set_recent_items,
             data_cache::prefetch_model,
+            geo_grid::geo_grid,
+            geo_grid::geo_grid_ep,
             embeddings::embed_model_status,
             embeddings::embed_model_download,
             embeddings::embed_info,
@@ -208,6 +211,7 @@ pub fn run() {
         .manage(launch::LaunchQueue::default())
         .manage(updater::PendingUpdate::default())
         .manage(embeddings::EmbedState::default())
+        .manage(geo_grid::GeoState::default())
         .manage(catalog::CatalogState::default())
         .manage(jobs::JobsState::default())
         .manage(mcp::McpState::default())

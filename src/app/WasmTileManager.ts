@@ -13,7 +13,7 @@
 //   'tileready'  — a tile finished loading (or the colour options changed)
 // ═══════════════════════════════════════════════════════════════════════
 
-import { floatWavHeader, writePcmWavFile } from '../infrastructure/storage/pcmCache.ts';
+import { floatWavHeader, removePcmWavFile, writePcmWavFile } from '../infrastructure/storage/pcmCache.ts';
 import {
     buildOverviewImage,
     buildSpectrogramGrayscale,
@@ -216,6 +216,8 @@ export class WasmTileManager extends EventTarget {
     private buildFull: (() => Promise<{ svc: PyramidSource; meta: PyramidMeta; fromCache: boolean }>) | null = null;
     private buildingService: PyramidSource | null = null;
     private previewMode = false;
+    /** The decoded PCM the pyramid is built from; not needed once it is complete. */
+    private pcmSource: Blob | undefined;
     private readonly duration: number;
     private readonly frameSec: number;       // seconds per level-0 frame
     private colorOptions: TileColorOptions;
@@ -248,18 +250,23 @@ export class WasmTileManager extends EventTarget {
         colorOptions: TileColorOptions;
         onProgress?: (fraction: number) => void;
     }): Promise<WasmTileManager> {
-        const { WasmSpectrogramService } = await import('../infrastructure/wasm-dsp/WasmSpectrogramService.ts');
-        const preview = await WasmSpectrogramService.create(1);
+        let preview: WasmSpectrogramService | null = null;
         try {
+            const { WasmSpectrogramService } = await import('../infrastructure/wasm-dsp/WasmSpectrogramService.ts');
+            preview = await WasmSpectrogramService.create(1);
             const initial = await preview.openPreview(params.file, params.wasmParams, params.source, params.sourceTag, params.cacheMaxBytes);
             const manager = new WasmTileManager(preview, initial.meta, initial.fromCache, params.duration, params.colorOptions);
-            if (!initial.fromCache) {
+            manager.pcmSource = params.source;
+            if (initial.fromCache) {
+                manager.releasePcmSource();
+            } else {
                 manager.previewMode = true;
                 manager.buildFull = () => manager.openFull(params, WasmSpectrogramService);
             }
             return manager;
         } catch (err) {
-            preview.dispose();
+            preview?.dispose();
+            void removePcmWavFile(params.source);
             throw err;
         }
     }
@@ -636,6 +643,7 @@ export class WasmTileManager extends EventTarget {
                 else tile.canvas = null;
             }
             old.dispose();
+            this.releasePcmSource();
             this.dispatchEvent(new CustomEvent('tileready'));
         }).catch(err => {
             if (!this.disposed) console.warn('Background spectrogram build failed:', err);
@@ -693,8 +701,16 @@ export class WasmTileManager extends EventTarget {
         this.disposed = true;
         this.buildingService?.dispose();
         this.svc.dispose();
+        this.releasePcmSource();
         this.tiles.clear();
         this.queue = [];
+    }
+
+    /** Its OPFS file is as large as the decoded audio and not part of the cache cap. */
+    private releasePcmSource(): void {
+        const source = this.pcmSource;
+        this.pcmSource = undefined;
+        if (source) void removePcmWavFile(source);
     }
 
     // ── Private ─────────────────────────────────────────────────────

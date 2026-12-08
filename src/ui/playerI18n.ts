@@ -43,7 +43,7 @@ export function translateText(tr: Translation, text: string): string | null {
 const ATTRS = ['title', 'aria-label', 'placeholder'];
 // Label names are data, not UI text (attributes are still
 // translated: a label's tooltip ends in UI text).
-const SKIP = '.spectrogram-label-region, .annotation-region, .overview-label-row-name, [data-aw="fileInfo"] .statusbar-label';
+const SKIP = '.spectrogram-label-region, .lane-groups, .annotation-region, .overview-label-row-name, [data-aw="fileInfo"] .statusbar-label';
 
 function translateNode(tr: Translation, node: Node) {
     if (node.nodeType === 3) {

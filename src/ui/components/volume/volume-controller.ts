@@ -9,6 +9,8 @@ export interface VolumeHost {
     _setTimeExpansion(factor: number): void;
     _selectListenMode(value: string): void;
     _applyUltrasoundSuggestion(): void;
+    _setListenCarrier(kHz: number): void;
+    _setListenDivisor(n: number): void;
 }
 
 export class VolumeController implements UiController {
@@ -25,6 +27,12 @@ export class VolumeController implements UiController {
         on(this.d.normalizeBtn, 'click', () => this.host._toggleNormalize());
         on(this.d.slowdownSelect, 'change', (e: Event) => {
             this.host._selectListenMode((e.target as HTMLSelectElement).value);
+        });
+        on(this.d.listenCarrier, 'change', (e: Event) => {
+            this.host._setListenCarrier(parseFloat((e.target as HTMLInputElement).value));
+        });
+        on(this.d.listenDivisor, 'change', (e: Event) => {
+            this.host._setListenDivisor(parseInt((e.target as HTMLSelectElement).value, 10));
         });
         on(this.d.ultrasoundChip, 'click', () => this.host._applyUltrasoundSuggestion());
     }

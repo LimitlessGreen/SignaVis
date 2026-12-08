@@ -182,6 +182,13 @@ export const DSP_PROFILES: Record<string, DspProfile> = {
         overlapLevel: 3,       // 75 %
         oversamplingLevel: 0,  // 1× → fft 1024
     },
+    // Raven/Kaleidoscope-style look: band noise floor removed, calls in red on a quiet background.
+    highlight: {
+        ...CLASSIC_BASE,
+        label: 'Highlight calls',
+        colorScheme: 'highlight',
+        noiseReduction: true,
+    },
     // spectrolipi default: FFT 1024, Hann, hop N/2 (50 %), no zero-padding, SpectroFlare.
     spectrolipi: {
         scale: 'linear',
