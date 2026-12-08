@@ -311,6 +311,7 @@ pub fn run() {
         // macOS hands files from Finder ("Open With") over as an event, not as arguments.
         #[cfg(target_os = "macos")]
         if let tauri::RunEvent::Opened { urls } = &_event {
+            let _ = open_main_window(_handle);   // Lite may run without one
             launch::push_urls(_handle, urls);
         }
     });

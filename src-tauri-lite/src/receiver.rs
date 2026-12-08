@@ -67,7 +67,8 @@ pub fn is_running(app: &AppHandle) -> bool { crate::drop_server::running_info(ap
 
 /// Lite stays alive without a window (the last window closed, or started for the receiver only).
 /// Online folders that fetch on their own count as background work too.
-pub fn keeps_app_alive(app: &AppHandle) -> bool { has_work(app) && load(app).keep_in_background }
+/// Without a tray icon there would be no way back to the window.
+pub fn keeps_app_alive(app: &AppHandle) -> bool { has_work(app) && load(app).keep_in_background && app.tray_by_id(TRAY_ID).is_some() }
 
 /// Something runs in the background: the receiver, or connected online folders.
 fn has_work(app: &AppHandle) -> bool { is_running(app) || crate::online_sources::has_active(app) }
@@ -87,7 +88,7 @@ pub fn on_startup(app: &AppHandle, background: bool) -> bool {
     refresh_tray(app);
     spawn_watchdog(app.clone());
     // A background start without work has nothing to do in the background: show the window.
-    background && (running || crate::online_sources::has_active(app)) && s.keep_in_background
+    background && (running || crate::online_sources::has_active(app)) && s.keep_in_background && app.tray_by_id(TRAY_ID).is_some()
 }
 
 // ── Tray ─────────────────────────────────────────────────────────────────
@@ -161,15 +162,15 @@ fn spawn_watchdog(app: AppHandle) {
         std::thread::sleep(Duration::from_secs(600));
         let s = load(&app);
         if s.pause_after_days == 0 { continue; }
-        let Some((_, _, _, age)) = crate::drop_server::running_info(&app) else { continue };
-        if age < Duration::from_secs(s.pause_after_days as u64 * 86_400) { continue; }
-        crate::drop_server::stop(&app);
-        let mut s = s;
+        if !crate::drop_server::stop_if_quiet(&app, Duration::from_secs(s.pause_after_days as u64 * 86_400)) { continue; }
+        let mut s = load(&app);
         s.enabled = false;
         let _ = save(&app, &s);
         refresh_tray(&app);
-        let _ = app.notification().builder().title("Receiving paused")
-            .body(format!("No uploads for {} days. Start it again in the library.", s.pause_after_days)).show();
+        if s.notify {
+            let _ = app.notification().builder().title("Receiving paused")
+                .body(format!("No uploads for {} days. Start it again in the library.", s.pause_after_days)).show();
+        }
         if app.get_webview_window("main").is_none() && !has_work(&app) { app.exit(0); }
     }).ok();
 }

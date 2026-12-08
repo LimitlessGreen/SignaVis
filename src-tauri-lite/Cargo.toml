@@ -33,7 +33,7 @@ serde      = { version = "1", features = ["derive"] }
 serde_json = "1"
 walkdir    = "2"
 reqwest    = { version = "0.12", default-features = false, features = ["rustls-tls"] }
-tokio      = { version = "1", features = ["fs"] }
+tokio      = { version = "1", features = ["fs", "sync"] }
 half       = "2"
 sha2       = "0.10"
 tiny_http  = "0.12"

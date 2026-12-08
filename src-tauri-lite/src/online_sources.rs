@@ -68,8 +68,15 @@ fn path(app: &AppHandle) -> Option<PathBuf> {
     Some(dir.join(FILE))
 }
 
-pub fn load(app: &AppHandle) -> Vec<Connected> {
-    path(app).and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+pub fn load(app: &AppHandle) -> Vec<Connected> { path(app).and_then(|p| read_list(&p).ok()).unwrap_or_default() }
+
+/// The stored list; only a missing file is an empty one (an unreadable file must not be replaced).
+fn read_list(p: &Path) -> Result<Vec<Connected>, String> {
+    match std::fs::read(p) {
+        Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("{}: {e}", p.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
+        Err(e) => Err(format!("{}: {e}", p.display())),
+    }
 }
 
 fn save(app: &AppHandle, v: &[Connected]) -> Result<(), String> {
@@ -84,7 +91,7 @@ fn save(app: &AppHandle, v: &[Connected]) -> Result<(), String> {
 fn update<T>(app: &AppHandle, f: impl FnOnce(&mut Vec<Connected>) -> T) -> Result<T, String> {
     let st = app.state::<OnlineState>();
     let _g = st.lock.lock().map_err(|e| e.to_string())?;
-    let mut v = load(app);
+    let mut v = read_list(&path(app).ok_or("no config folder")?)?;
     let r = f(&mut v);
     save(app, &v)?;
     Ok(r)
@@ -103,13 +110,21 @@ fn new_id() -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-/// Fetch + import one folder; stores the outcome. Returns the sessions imported.
-async fn run_one(app: &AppHandle, id: &str) -> Result<usize, String> {
+/// What a fetch brought: sessions imported, and what went wrong with the others.
+#[derive(Debug, Serialize)]
+pub struct Fetched { pub sessions: usize, pub warning: Option<String> }
+
+/// Fetch + import one folder; stores the outcome. `auto`: only if it is still due once claimed.
+async fn run_one(app: &AppHandle, id: &str, auto: bool) -> Result<Fetched, String> {
     let st = app.state::<OnlineState>();
     {
         let mut r = st.running.lock().map_err(|e| e.to_string())?;
         if r.iter().any(|x| x == id) { return Err("already fetching".into()); }
         r.push(id.to_string());
+    }
+    if auto && !load(app).iter().any(|c| c.id == id && c.due(now_ms())) {
+        if let Ok(mut r) = st.running.lock() { r.retain(|x| x != id); }
+        return Ok(Fetched { sessions: 0, warning: None });
     }
     let res = run_inner(app, id).await;
     if let Ok(mut r) = st.running.lock() { r.retain(|x| x != id); }
@@ -117,14 +132,20 @@ async fn run_one(app: &AppHandle, id: &str) -> Result<usize, String> {
     let _ = update(app, |v| if let Some(c) = v.iter_mut().find(|c| c.id == id) {
         c.last_run_ms = Some(now);
         match &res {
-            Ok(n) => { c.last_error = None; c.last_new = *n; c.total_new += n; }
+            Ok(f) => { c.last_error = f.warning.clone(); c.last_new = f.sessions; c.total_new += f.sessions; }
             Err(e) => c.last_error = Some(e.clone()),
         }
     });
     res
 }
 
-async fn run_inner(app: &AppHandle, id: &str) -> Result<usize, String> {
+/// "2 files could not be fetched: <first reason>"
+fn problem(failed: &[(String, String)], what: &str) -> Option<String> {
+    let (f, e) = failed.first()?;
+    Some(format!("{} {} {what}: {f}: {e}", failed.len(), if failed.len() == 1 { "file" } else { "files" }))
+}
+
+async fn run_inner(app: &AppHandle, id: &str) -> Result<Fetched, String> {
     let c = load(app).into_iter().find(|c| c.id == id).ok_or("online folder not found")?;
     let root = PathBuf::from(&c.project_root);
     if !root.is_dir() { return Err(format!("project folder not found: {}", c.project_root)); }
@@ -141,10 +162,12 @@ async fn run_inner(app: &AppHandle, id: &str) -> Result<usize, String> {
         crate::catalog::import_birdnet_live_folder(&mut cat, &root2, &mirror)
     }).await.map_err(|e| e.to_string())??;
     let n = report.sessions;
-    let ev = crate::drop_server::ImportedEvent { project_root: c.project_root.clone(), report: Some(report), error: None };
+    let warning = [problem(&synced.failed, "could not be fetched"), problem(&report.failed, "could not be imported")]
+        .into_iter().flatten().collect::<Vec<_>>().join("; ");
+    let ev = crate::drop_server::ImportedEvent { project_root: c.project_root.clone(), report: Some(report), error: None, origin: Some(c.name.clone()) };
     let _ = app.emit("birdnet-live-received", &ev);
     if n > 0 { notify(app, &c, n); }
-    Ok(n)
+    Ok(Fetched { sessions: n, warning: (!warning.is_empty()).then_some(warning) })
 }
 
 fn notify(app: &AppHandle, c: &Connected, n: usize) {
@@ -165,7 +188,7 @@ pub fn spawn_worker(app: AppHandle) {
             tokio::time::sleep(TICK).await;
             let now = now_ms();
             for c in load(&app).into_iter().filter(|c| c.due(now)) {
-                if let Err(e) = run_one(&app, &c.id).await { eprintln!("[online] {}: {e}", c.name); }
+                if let Err(e) = run_one(&app, &c.id, true).await { eprintln!("[online] {}: {e}", c.name); }
             }
         }
     });
@@ -198,7 +221,8 @@ pub fn online_connect(app: AppHandle, project_root: String, address: String, use
     let interval_min = if interval_min == 0 { 0 } else { interval_min.max(MIN_INTERVAL) };
     let now = now_ms();
     update(&app, |v| {
-        if let Some(c) = v.iter_mut().find(|c| c.project_root == project_root && c.address == address && c.user == user) {
+        if let Some(c) = v.iter_mut().find(|c| c.project_root == project_root && c.user == user
+            && crate::webdav_source::resolve_source(&c.address).is_ok_and(|s| s.url == src.url)) {
             c.interval_min = interval_min;
         } else {
             v.push(Connected { id: new_id(), project_root: project_root.clone(), address, user, name: src.name.clone(), interval_min,
@@ -218,7 +242,7 @@ pub fn online_set_interval(app: AppHandle, id: String, interval_min: u32) -> Res
 }
 
 #[tauri::command]
-pub async fn online_sync_now(app: AppHandle, id: String) -> Result<usize, String> { run_one(&app, &id).await }
+pub async fn online_sync_now(app: AppHandle, id: String) -> Result<Fetched, String> { run_one(&app, &id, false).await }
 
 /// Stop fetching. Imported recordings and the mirror stay; the password stays in the keychain
 /// (forgotten in the folder form).
@@ -242,6 +266,18 @@ mod tests {
         assert!(c.due(1_000_000 + 15 * 60_000));
         c.interval_min = 0;
         assert!(!c.due(i64::MAX), "only by hand");
+    }
+
+    #[test]
+    fn unreadable_list_is_an_error_not_empty() {
+        let p = std::env::temp_dir().join(format!("svonline-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        assert_eq!(read_list(&p).unwrap(), vec![]);
+        std::fs::write(&p, "[{\"id\":").unwrap();
+        assert!(read_list(&p).is_err());
+        std::fs::remove_file(&p).unwrap();
+        assert_eq!(problem(&[("a".into(), "x".into()), ("b".into(), "y".into())], "could not be fetched").as_deref(), Some("2 files could not be fetched: a: x"));
+        assert_eq!(problem(&[], "z"), None);
     }
 
     #[test]

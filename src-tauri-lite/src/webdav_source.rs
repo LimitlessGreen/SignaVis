@@ -63,7 +63,9 @@ pub fn resolve_source(input: &str) -> Result<ResolvedSource, String> {
     }
     let segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
     // Nextcloud/ownCloud public share: …/s/<token> (also /index.php/s/<token>).
-    if let Some(i) = segs.iter().position(|s| *s == "s") {
+    // Below a DAV endpoint, `s` is a folder of that name.
+    let dav = |s: &str| matches!(s, "remote.php" | "public.php" | "dav" | "webdav");
+    if let Some(i) = segs.iter().position(|s| *s == "s").filter(|&i| !segs[..i].iter().any(|s| dav(s))) {
         if let Some(token) = segs.get(i + 1) {
             let prefix = segs[..i].iter().filter(|s| **s != "index.php").map(|s| format!("/{s}")).collect::<String>();
             return Ok(ResolvedSource {
@@ -154,12 +156,14 @@ pub fn parse_multistatus(xml: &str, root_url: &str) -> Result<Vec<DavEntry>, Str
     Ok(out)
 }
 
+/// A session as the importer sees it.
+fn is_session(rel: &str) -> bool { aw_catalog::birdnet_live::classify_zip(rel).is_some() }
+
 /// Files of a BirdNET Live folder worth mirroring: session ZIPs and device registrations.
 fn wanted(rel: &str) -> bool {
     let name = rel.rsplit('/').next().unwrap_or(rel);
-    let lower = name.to_ascii_lowercase();
-    (lower.ends_with(".zip") && lower.contains("birdnet_live"))
-        || (lower.ends_with(".json") && (rel.starts_with(".birdnet-live/") || name.starts_with(".birdnet-live__")))
+    is_session(rel)
+        || (name.to_ascii_lowercase().ends_with(".json") && (rel.starts_with(".birdnet-live/") || name.starts_with(".birdnet-live__")))
 }
 
 /// Only descend into the registration folder and device folders.
@@ -174,6 +178,16 @@ fn safe_join(dir: &Path, rel: &str) -> Option<PathBuf> {
     Some(dir.join(p))
 }
 
+/// No existing part of `base`/… down to `path` below `root` is a link (it could lead out of the mirror).
+fn no_links(root: &Path, path: &Path) -> bool {
+    let Ok(rel) = path.strip_prefix(root) else { return false };
+    let mut p = root.to_path_buf();
+    rel.components().all(|c| {
+        p.push(c);
+        std::fs::symlink_metadata(&p).map_or(true, |m| !m.file_type().is_symlink())
+    })
+}
+
 #[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq)]
 struct ManifestEntry { size: Option<u64>, etag: Option<String>, modified: Option<String> }
 
@@ -181,6 +195,8 @@ fn changed(e: &DavEntry, known: Option<&ManifestEntry>, local: &Path) -> bool {
     let Some(k) = known else { return true };
     if !local.is_file() { return true; }
     if e.etag.is_some() && k.etag.is_some() { return e.etag != k.etag; }
+    // The length alone proves nothing.
+    if e.modified.is_none() || k.modified.is_none() { return true; }
     e.size != k.size || e.modified != k.modified
 }
 
@@ -197,6 +213,8 @@ impl Remote {
         let client = reqwest::Client::builder()
             .user_agent(concat!("SignaVis-Lite/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(std::time::Duration::from_secs(15))
+            // A server that stops answering; a slow download may go on as long as data comes.
+            .read_timeout(std::time::Duration::from_secs(60))
             .build().map_err(|e| e.to_string())?;
         Ok(Self { client, url, user, password, fallback: None })
     }
@@ -217,7 +235,7 @@ impl Remote {
         if !url.ends_with('/') { url.push('/'); }
         let body = r#"<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/><d:getcontentlength/><d:getetag/><d:getlastmodified/></d:prop></d:propfind>"#;
         let res = self.req(reqwest::Method::from_bytes(b"PROPFIND").unwrap(), &url)
-            .header("Depth", "1").header("Content-Type", "application/xml; charset=utf-8")
+            .timeout(std::time::Duration::from_secs(180)).header("Depth", "1").header("Content-Type", "application/xml; charset=utf-8")
             .body(body).send().await.map_err(|e| format!("{url}: {e}"))?;
         let status = res.status();
         if status.as_u16() != 207 {
@@ -240,22 +258,27 @@ impl Remote {
     pub async fn list(&mut self) -> Result<Vec<DavEntry>, String> {
         // Old share endpoint refused (newer Nextcloud): the token is in the path, no user; a share
         // password goes with the user name "anonymous".
-        if let Err(e) = self.propfind("").await {
+        let mut root = self.propfind("").await;
+        if let Err(e) = &root {
+            let e = e.clone();
             let Some(alt) = self.fallback.take() else { return Err(e) };
             let old = (std::mem::replace(&mut self.url, alt), self.user.clone());
             if self.password.is_some() { self.user = Some("anonymous".into()); } else { self.user = None; }
-            if self.propfind("").await.is_err() {
+            root = self.propfind("").await;
+            if root.is_err() {
                 (self.url, self.user) = old;
                 return Err(e);
             }
         }
         let mut out = Vec::new();
-        let mut stack = vec![(String::new(), 0usize)];
-        while let Some((rel, depth)) = stack.pop() {
-            for e in self.propfind(&rel).await? {
+        let mut stack: Vec<(String, usize)> = Vec::new();
+        let mut next = Some((root?, 0usize));
+        while let Some((entries, depth)) = next.take() {
+            for e in entries {
                 if e.is_dir { if descend(&e.rel, depth + 1) { stack.push((e.rel.clone(), depth + 1)); } }
                 else if wanted(&e.rel) { out.push(e); }
             }
+            if let Some((rel, depth)) = stack.pop() { next = Some((self.propfind(&rel).await?, depth)); }
         }
         out.sort_by(|a, b| a.rel.cmp(&b.rel));
         Ok(out)
@@ -268,6 +291,7 @@ impl Remote {
         if !res.status().is_success() { return Err(format!("{rel}: HTTP {}", res.status().as_u16())); }
         if let Some(parent) = dest.parent() { tokio::fs::create_dir_all(parent).await.map_err(|e| e.to_string())?; }
         let tmp = dest.with_extension("part");
+        let _ = tokio::fs::remove_file(&tmp).await;   // left from an interrupted fetch (or a link)
         let mut f = tokio::fs::File::create(&tmp).await.map_err(|e| e.to_string())?;
         let mut n = 0u64;
         while let Some(chunk) = res.chunk().await.map_err(|e| format!("{rel}: {e}"))? {
@@ -303,7 +327,18 @@ pub struct SourceInput {
     #[serde(default)] pub remember: bool,
 }
 
-struct Prepared { src: ResolvedSource, remote: Remote, from_keychain: bool }
+struct Prepared { src: ResolvedSource, remote: Remote, from_keychain: bool, remember: Option<(String, String)> }
+
+impl Prepared {
+    /// List the folder; a password to remember is stored once the server has accepted it.
+    async fn list(&mut self) -> Result<Vec<DavEntry>, String> {
+        let files = self.remote.list().await?;
+        if let Some((user, password)) = self.remember.take() {
+            keyring_entry(&self.src.url, &user)?.set_password(&password).map_err(|e| format!("Could not store the password: {e}"))?;
+        }
+        Ok(files)
+    }
+}
 
 fn prepare(input: &SourceInput) -> Result<Prepared, String> {
     let mut src = resolve_source(&input.address)?;
@@ -317,14 +352,10 @@ fn prepare(input: &SourceInput) -> Result<Prepared, String> {
         (None, Some(u)) => stored_password(&src.url, u),
         (None, None) => None,
     };
-    if input.remember {
-        if let (Some(u), Some(p)) = (&src.user, &input.password) {
-            keyring_entry(&src.url, u)?.set_password(p).map_err(|e| format!("Could not store the password: {e}"))?;
-        }
-    }
+    let remember = src.user.clone().zip(input.password.clone()).filter(|_| input.remember);
     let from_keychain = from_keychain && password.is_some();
     let remote = Remote::new(src.url.clone(), src.user.clone(), password)?.with_fallback(src.fallback_url.clone());
-    Ok(Prepared { src, remote, from_keychain })
+    Ok(Prepared { src, remote, from_keychain, remember })
 }
 
 #[derive(Debug, Serialize)]
@@ -341,10 +372,10 @@ pub struct ProbeResult {
 #[tauri::command]
 pub async fn birdnet_live_webdav_probe(input: SourceInput) -> Result<ProbeResult, String> {
     let mut p = prepare(&input)?;
-    let files = p.remote.list().await?;
+    let files = p.list().await?;
     let has_stored_password = p.from_keychain;
     Ok(ProbeResult {
-        sessions: files.iter().filter(|f| f.rel.to_ascii_lowercase().ends_with(".zip")).count(),
+        sessions: files.iter().filter(|f| is_session(&f.rel)).count(),
         registrations: files.iter().filter(|f| f.rel.ends_with(".json")).count(),
         bytes: files.iter().filter_map(|f| f.size).sum(),
         source: p.src,
@@ -384,28 +415,48 @@ pub async fn birdnet_live_webdav_sync(project_root: String, input: SourceInput) 
     sync(Path::new(&project_root), &input).await
 }
 
+/// One fetch at a time per mirror (the form and the background worker can meet).
+fn mirror_lock(mirror: &Path) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+    static LOCKS: std::sync::Mutex<Option<HashMap<PathBuf, std::sync::Arc<tokio::sync::Mutex<()>>>>> = std::sync::Mutex::new(None);
+    LOCKS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).entry(mirror.to_path_buf()).or_default().clone()
+}
+
+/// What the mirror holds is written after this many files: an interrupted fetch repeats at most these.
+const MANIFEST_EVERY: usize = 50;
+
+fn save_manifest(path: &Path, m: &HashMap<String, ManifestEntry>) -> Result<(), String> {
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_vec(m).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+}
+
 /// Download new/changed files of the online folder into the project's mirror.
 pub async fn sync(project_root: &Path, input: &SourceInput) -> Result<SyncResult, String> {
     let mut p = prepare(input)?;
-    let files = p.remote.list().await?;
     let mirror = mirror_dir(project_root, &p.src);
+    let lock = mirror_lock(&mirror);
+    let _one = lock.lock().await;
+    let files = p.list().await?;
+    if !no_links(project_root, &mirror) { return Err(format!("{} is a link; the mirror must be a folder of the project", mirror.display())); }
     tokio::fs::create_dir_all(&mirror).await.map_err(|e| e.to_string())?;
     let manifest_path = mirror.join(MANIFEST);
     let mut manifest: HashMap<String, ManifestEntry> = std::fs::read(&manifest_path).ok()
         .and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let mut out = SyncResult { source: p.src.clone(), mirror: mirror.to_string_lossy().into_owned(), downloaded: 0, unchanged: 0, bytes: 0, failed: vec![] };
     for f in &files {
-        let Some(local) = safe_join(&mirror, &f.rel) else { out.failed.push((f.rel.clone(), "unsafe path".into())); continue };
+        let Some(local) = safe_join(&mirror, &f.rel).filter(|l| no_links(&mirror, l)) else { out.failed.push((f.rel.clone(), "unsafe path".into())); continue };
         if !changed(f, manifest.get(&f.rel), &local) { out.unchanged += 1; continue; }
         match p.remote.download(&f.rel, &local).await {
             Ok(n) => {
                 out.downloaded += 1; out.bytes += n;
                 manifest.insert(f.rel.clone(), ManifestEntry { size: f.size, etag: f.etag.clone(), modified: f.modified.clone() });
-                // Saved after every file: an interrupted sync resumes where it stopped.
-                let _ = std::fs::write(&manifest_path, serde_json::to_vec_pretty(&manifest).unwrap_or_default());
+                if out.downloaded % MANIFEST_EVERY == 0 { let _ = save_manifest(&manifest_path, &manifest); }
             }
             Err(e) => out.failed.push((f.rel.clone(), e)),
         }
+    }
+    if out.downloaded > 0 {
+        if let Err(e) = save_manifest(&manifest_path, &manifest) { out.failed.push((MANIFEST.into(), e)); }
     }
     Ok(out)
 }
@@ -435,6 +486,8 @@ mod tests {
         assert_eq!(s.kind, "share");
         // Nextcloud 28+: token in the path
         assert_eq!(s.fallback_url.as_deref(), Some("https://cloud.example.org/nc/public.php/dav/files/Tok/"));
+        // a folder called "s" inside a WebDAV address is no share
+        assert_eq!(resolve_source("https://h.example/remote.php/dav/files/lead/s/Field/").unwrap().kind, "webdav");
         assert_eq!(resolve_source("https://h.example/remote.php/dav/files/u/x").unwrap().fallback_url, None);
     }
 
@@ -486,6 +539,7 @@ mod tests {
         assert!(wanted(".birdnet-live__abcd1234.json"));
         assert!(!wanted("notes.txt"));
         assert!(!wanted("other.zip"));
+        assert!(!wanted("old_birdnet_live_notes.zip"), "not a session for the importer");
         assert!(!wanted("abcd1234/settings.json"));
         assert!(descend("abcd1234", 1));
         assert!(!descend("abcd1234/deeper", 2));
@@ -500,6 +554,19 @@ mod tests {
         assert_eq!(safe_join(d, "abcd1234/x.zip").unwrap(), Path::new("/p/m/abcd1234/x.zip"));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn links_in_the_mirror_are_refused() {
+        let tmp = std::env::temp_dir().join(format!("svwd-ln-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(tmp.join("m/real")).unwrap();
+        std::fs::create_dir_all(tmp.join("out")).unwrap();
+        std::os::unix::fs::symlink(tmp.join("out"), tmp.join("m/abcd1234")).unwrap();
+        assert!(!no_links(&tmp.join("m"), &tmp.join("m/abcd1234/x.zip")));
+        assert!(no_links(&tmp.join("m"), &tmp.join("m/real/x.zip")));
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
     #[test]
     fn redownloads_only_changed_files() {
         let tmp = std::env::temp_dir().join(format!("svwd-{}", std::process::id()));
@@ -512,6 +579,8 @@ mod tests {
         assert!(!changed(&e, Some(&k), &local));
         assert!(changed(&DavEntry { etag: Some("y".into()), ..e.clone() }, Some(&k), &local));
         assert!(changed(&e, None, &local));
+        let bare = DavEntry { etag: None, ..e.clone() };
+        assert!(changed(&bare, Some(&ManifestEntry { etag: None, ..k.clone() }), &local), "same length is no proof");
         std::fs::remove_dir_all(&tmp).unwrap();
     }
 

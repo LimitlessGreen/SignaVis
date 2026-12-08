@@ -17,6 +17,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager};
@@ -29,6 +30,8 @@ const DEFAULT_PORT: u16 = 8787;
 const CONTRIBUTOR_METHODS: &str = "OPTIONS, MKCOL, PUT, HEAD";
 /// Quiet time after the last finished session upload before importing.
 const IMPORT_DEBOUNCE: Duration = Duration::from_secs(3);
+/// Uploads that keep coming put the import off no longer than this.
+const IMPORT_MAX_WAIT: Duration = Duration::from_secs(30);
 
 // ── Config (per project) ─────────────────────────────────────────────────
 
@@ -158,34 +161,40 @@ fn route(url: &str) -> Option<(Vec<String>, bool)> {
 
 // ── Request handling ─────────────────────────────────────────────────────
 
-struct RateLimiter { per_minute: usize, hits: HashMap<String, VecDeque<Instant>> }
+#[derive(Default)]
+struct RateLimiter { hits: HashMap<String, VecDeque<Instant>> }
 impl RateLimiter {
-    fn allow(&mut self, key: &str) -> bool {
+    fn allow(&mut self, key: &str, per_minute: usize) -> bool {
         let now = Instant::now();
         let q = self.hits.entry(key.to_string()).or_default();
         while q.front().is_some_and(|t| now.duration_since(*t) > Duration::from_secs(60)) { q.pop_front(); }
-        if q.len() >= self.per_minute { return false; }
+        if q.len() >= per_minute { return false; }
         q.push_back(now);
         true
     }
 }
 
+const AUTH_FAILS_PER_MINUTE: usize = 30;
+
 struct Shared {
     /// Projects this server receives for, with their invites. The invite (user name) picks the project.
     projects: Mutex<HashMap<PathBuf, DropConfig>>,
     token_limit: Mutex<RateLimiter>,
-    /// Failed logins per client address (guessing), 30 per minute.
+    /// Failed logins per client address (guessing).
     auth_fail: Mutex<RateLimiter>,
-    stats: Mutex<Stats>,
+    /// What arrived, per project.
+    stats: Mutex<HashMap<PathBuf, Stats>>,
+    /// Uploads being written right now.
+    uploading: AtomicUsize,
     on_session: Mutex<Option<mpsc::Sender<PathBuf>>>,
     last_upload_at: Mutex<Option<Instant>>,
 }
 
 impl Shared {
-    /// Project and token of matching credentials.
-    fn verify(&self, id: &str, secret: &str) -> Option<(PathBuf, String)> {
+    /// Project, token and requests per minute of matching credentials.
+    fn verify(&self, id: &str, secret: &str) -> Option<(PathBuf, String, usize)> {
         let projects = self.projects.lock().unwrap();
-        projects.iter().find_map(|(root, cfg)| cfg.verify(id, secret).map(|t| (root.clone(), t.id.clone())))
+        projects.iter().find_map(|(root, cfg)| cfg.verify(id, secret).map(|t| (root.clone(), t.id.clone(), cfg.rate_per_minute)))
     }
 }
 
@@ -247,17 +256,17 @@ fn process(shared: &Shared, req: &mut tiny_http::Request) -> Resp {
     let method = req.method().as_str().to_ascii_uppercase();
     let unauthorized = || resp(401).with_header(header("WWW-Authenticate", "Basic realm=\"SignaVis Lite\""));
     // Credentials first: nothing is revealed (not even 404) without a valid token.
-    let (project_root, token_id) = {
+    let (project_root, token_id, per_minute) = {
         match basic_auth(req).and_then(|(u, p)| shared.verify(&u, &p)) {
             Some(x) => x,
             None => {
-                let allowed = shared.auth_fail.lock().unwrap().allow(&client);
+                let allowed = shared.auth_fail.lock().unwrap().allow(&client, AUTH_FAILS_PER_MINUTE);
                 drain(req);
                 return if allowed { unauthorized() } else { resp(429) };
             }
         }
     };
-    if !shared.token_limit.lock().unwrap().allow(&token_id) { drain(req); return resp(429); }
+    if !shared.token_limit.lock().unwrap().allow(&token_id, per_minute) { drain(req); return resp(429); }
     let Some((rest, is_dir)) = route(req.url()) else { drain(req); return resp(404) };
     if !rest.iter().all(|s| segment_ok(s)) { drain(req); return resp(403); }
     let base = uploads_root(&project_root).join(&token_id);
@@ -278,7 +287,12 @@ fn process(shared: &Shared, req: &mut tiny_http::Request) -> Resp {
             drain(req);
             if local.is_file() || local.is_dir() { resp(200) } else { resp(404) }
         }
-        "PUT" => put(shared, req, &project_root, &token_id, &base, &local, rest.is_empty() || is_dir),
+        "PUT" => {
+            shared.uploading.fetch_add(1, Ordering::SeqCst);
+            let r = put(shared, req, &project_root, &token_id, &base, &local, rest.is_empty() || is_dir);
+            shared.uploading.fetch_sub(1, Ordering::SeqCst);
+            r
+        }
         // Reading, listing, deleting, moving: never over HTTP.
         _ => { drain(req); resp(403) }
     }
@@ -310,14 +324,15 @@ fn put(shared: &Shared, req: &mut tiny_http::Request, project_root: &Path, token
         Ok(n) => n,
         Err(e) => {
             let _ = std::fs::remove_file(&tmp);
-            shared.stats.lock().unwrap().last_error = Some(format!("{name}: {e}"));
+            shared.stats.lock().unwrap().entry(project_root.to_path_buf()).or_default().last_error = Some(format!("{name}: {e}"));
             return resp(500);
         }
     };
     let session = name.to_ascii_lowercase().ends_with(".zip");
     let now = now_iso();
     {
-        let mut s = shared.stats.lock().unwrap();
+        let mut stats = shared.stats.lock().unwrap();
+        let s = stats.entry(project_root.to_path_buf()).or_default();
         s.files += 1; s.bytes += n; s.last_upload = Some(now.clone());
         *shared.last_upload_at.lock().unwrap() = Some(Instant::now());
         if session { s.sessions += 1; }
@@ -339,6 +354,7 @@ fn put(shared: &Shared, req: &mut tiny_http::Request, project_root: &Path, token
 
 pub(crate) struct Running {
     server: Arc<tiny_http::Server>,
+    dispatch: Option<std::thread::JoinHandle<()>>,
     shared: Arc<Shared>,
     url: String,
     host: String,
@@ -351,7 +367,10 @@ pub(crate) struct Running {
 pub struct DropState(pub(crate) Mutex<Option<Running>>);
 
 impl Drop for Running {
-    fn drop(&mut self) { self.server.unblock(); }
+    fn drop(&mut self) {
+        self.server.unblock();
+        if let Some(t) = self.dispatch.take() { let _ = t.join(); }
+    }
 }
 
 /// Start the one server of the app on `host:port` for `projects` (their invites are loaded).
@@ -361,24 +380,23 @@ fn start_server(projects: &[PathBuf], host: &str, port: u16, on_session: Option<
     })?);
     let port = server.server_addr().to_ip().map_or(port, |a| a.port());
     let mut map = HashMap::new();
-    let mut rate = default_rate();
     for root in projects {
         if !root.is_dir() { continue; }   // project moved or on a disk that is not attached
         let cfg = DropConfig::load(root)?;
-        rate = rate.max(cfg.rate_per_minute);
         std::fs::create_dir_all(uploads_root(root)).map_err(|e| e.to_string())?;
         map.insert(root.clone(), cfg);
     }
     let shared = Arc::new(Shared {
         projects: Mutex::new(map),
-        token_limit: Mutex::new(RateLimiter { per_minute: rate, hits: HashMap::new() }),
-        auth_fail: Mutex::new(RateLimiter { per_minute: 30, hits: HashMap::new() }),
-        stats: Mutex::new(Stats::default()),
+        token_limit: Mutex::new(RateLimiter::default()),
+        auth_fail: Mutex::new(RateLimiter::default()),
+        stats: Mutex::new(HashMap::new()),
+        uploading: AtomicUsize::new(0),
         on_session: Mutex::new(on_session),
         last_upload_at: Mutex::new(None),
     });
     let (srv, sh) = (server.clone(), shared.clone());
-    std::thread::Builder::new().name("drop-server".into()).spawn(move || {
+    let dispatch = std::thread::Builder::new().name("drop-server".into()).spawn(move || {
         for req in srv.incoming_requests() {
             let sh = sh.clone();
             // One thread per request: a phone's long upload must not hold the others.
@@ -386,7 +404,7 @@ fn start_server(projects: &[PathBuf], host: &str, port: u16, on_session: Option<
         }
     }).map_err(|e| e.to_string())?;
     let url_host = if host.contains(':') { format!("[{host}]") } else { host.to_string() };
-    Ok(Running { url: format!("http://{url_host}:{port}/{SLUG}/"), host: host.to_string(), port, server, shared, started: Instant::now() })
+    Ok(Running { url: format!("http://{url_host}:{port}/{SLUG}/"), host: host.to_string(), port, server, dispatch: Some(dispatch), shared, started: Instant::now() })
 }
 
 impl Running {
@@ -394,10 +412,19 @@ impl Running {
     fn add_project(&self, root: &Path) -> Result<(), String> {
         let mut p = self.shared.projects.lock().unwrap();
         if !p.contains_key(root) {
+            let cfg = DropConfig::load(root)?;
             std::fs::create_dir_all(uploads_root(root)).map_err(|e| e.to_string())?;
-            p.insert(root.to_path_buf(), DropConfig::load(root)?);
+            p.insert(root.to_path_buf(), cfg);
+            drop(p);
+            self.recover(root);
         }
         Ok(())
+    }
+    /// Sessions that arrived but were not imported (Lite was closed right after the upload).
+    fn recover(&self, root: &Path) {
+        let waiting = aw_catalog::birdnet_live::scan_source(&uploads_root(root)).is_ok_and(|s| !s.bundles.is_empty());
+        if !waiting { return; }
+        if let Some(tx) = self.shared.on_session.lock().unwrap().as_ref() { let _ = tx.send(root.to_path_buf()); }
     }
     fn has_project(&self, root: &Path) -> bool { self.shared.projects.lock().unwrap().contains_key(root) }
     /// Newest upload over all projects (for "pause after N days without uploads").
@@ -453,25 +480,29 @@ pub(crate) fn import_uploads(app: &tauri::AppHandle, project_root: &Path) -> Res
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct ImportedEvent { pub project_root: String, pub report: Option<aw_catalog::birdnet_live::ImportReport>, pub error: Option<String> }
+pub(crate) struct ImportedEvent { pub project_root: String, pub report: Option<aw_catalog::birdnet_live::ImportReport>, pub error: Option<String>,
+    /// The online folder it came from; None: phones.
+    pub origin: Option<String> }
 
 fn spawn_importer(app: tauri::AppHandle, rx: mpsc::Receiver<PathBuf>, shared: std::sync::Weak<Shared>) {
     std::thread::Builder::new().name("drop-import".into()).spawn(move || {
         while let Ok(first) = rx.recv() {
             // Wait until uploads pause (a phone sends several sessions in a row); collect the projects.
             let mut roots = vec![first];
-            while let Ok(r) = rx.recv_timeout(IMPORT_DEBOUNCE) { if !roots.contains(&r) { roots.push(r); } }
+            let since = Instant::now();
+            while let Ok(r) = rx.recv_timeout(IMPORT_DEBOUNCE.min(IMPORT_MAX_WAIT.saturating_sub(since.elapsed()))) { if !roots.contains(&r) { roots.push(r); } }
             for root in roots {
                 let res = import_uploads(&app, &root);
                 if let Some(sh) = shared.upgrade() {
-                    let mut s = sh.stats.lock().unwrap();
+                    let mut stats = sh.stats.lock().unwrap();
+                    let s = stats.entry(root.clone()).or_default();
                     match &res {
                         Ok(r) => { s.last_import = Some(format!("{} at {}", r.sessions, now_iso())); }
                         Err(e) => s.last_error = Some(e.clone()),
                     }
                 }
                 let (report, error) = match res { Ok(r) => (Some(r), None), Err(e) => (None, Some(e)) };
-                let ev = ImportedEvent { project_root: root.to_string_lossy().into(), report, error };
+                let ev = ImportedEvent { project_root: root.to_string_lossy().into(), report, error, origin: None };
                 crate::receiver::on_imported(&app, &ev);
                 let _ = app.emit("birdnet-live-received", ev);
             }
@@ -479,15 +510,58 @@ fn spawn_importer(app: tauri::AppHandle, rx: mpsc::Receiver<PathBuf>, shared: st
     }).ok();
 }
 
+/// Start a server; the port may take a moment to be free after another one on it stopped.
+fn start_server_waiting(projects: &[PathBuf], host: &str, port: u16) -> Result<(Running, mpsc::Receiver<PathBuf>), String> {
+    let mut tries = 0;
+    loop {
+        let (tx, rx) = mpsc::channel();
+        match start_server(projects, host, port, Some(tx)) {
+            Ok(r) => return Ok((r, rx)),
+            Err(e) if tries >= 10 => return Err(e),
+            Err(_) => { tries += 1; std::thread::sleep(Duration::from_millis(100)); }
+        }
+    }
+}
+
+/// The server on `host:port` in place of `old`; if that cannot be, `old` goes on (or is started again).
+fn replace_server(old: &mut Option<Running>, projects: &[PathBuf], host: &str, port: u16) -> Result<mpsc::Receiver<PathBuf>, (String, Option<mpsc::Receiver<PathBuf>>)> {
+    // Same port on another address: the old one has to let go of it first.
+    let back = match old {
+        Some(r) if r.port == port => Some((r.host.clone(), r.shared.projects.lock().unwrap().keys().cloned().collect::<Vec<_>>())),
+        _ => None,
+    };
+    if back.is_some() { *old = None; }
+    match start_server_waiting(projects, host, port) {
+        Ok((r, rx)) => { *old = Some(r); Ok(rx) }
+        Err(e) => {
+            let again = back.and_then(|(h, p)| start_server_waiting(&p, &h, port).ok());
+            Err((e, again.map(|(r, rx)| { *old = Some(r); rx })))
+        }
+    }
+}
+
 /// Start the app's receiver for `projects` (replaces a running one).
 pub(crate) fn start(app: &tauri::AppHandle, projects: &[PathBuf], host: &str, port: u16) -> Result<(), String> {
     let state = app.state::<DropState>();
-    *state.0.lock().map_err(|e| e.to_string())? = None;   // the old one stops (frees the port)
-    let (tx, rx) = mpsc::channel();
-    let running = start_server(projects, host, port, Some(tx))?;
-    spawn_importer(app.clone(), rx, Arc::downgrade(&running.shared));
-    *state.0.lock().map_err(|e| e.to_string())? = Some(running);
-    Ok(())
+    let mut run = state.0.lock().map_err(|e| e.to_string())?;
+    let (rx, res) = match replace_server(&mut run, projects, host, port) {
+        Ok(rx) => (Some(rx), Ok(())),
+        Err((e, rx)) => (rx, Err(e)),
+    };
+    if let (Some(rx), Some(r)) = (rx, run.as_ref()) {
+        spawn_importer(app.clone(), rx, Arc::downgrade(&r.shared));
+        for p in r.shared.projects.lock().unwrap().keys().cloned().collect::<Vec<_>>() { r.recover(&p); }
+    }
+    res
+}
+
+/// Stop if nothing was uploaded for `quiet` (and nothing is being uploaded); true = stopped.
+pub(crate) fn stop_if_quiet(app: &tauri::AppHandle, quiet: Duration) -> bool {
+    let state = app.state::<DropState>();
+    let Ok(mut run) = state.0.lock() else { return false };
+    let idle = run.as_ref().is_some_and(|r| r.shared.uploading.load(Ordering::SeqCst) == 0 && r.last_upload_age() >= quiet);
+    if idle { *run = None; }
+    idle
 }
 
 pub(crate) fn stop(app: &tauri::AppHandle) {
@@ -543,7 +617,7 @@ fn status(app: &tauri::AppHandle, project_root: &Path) -> Result<DropStatus, Str
             id: t.id.clone(), label: t.label.clone(), created_at: t.created_at.clone(), revoked: t.revoked,
             uploads: t.uploads, last_upload: t.last_upload.clone(),
         }).collect(),
-        stats: mine.map(|r| r.shared.stats.lock().unwrap().clone()).unwrap_or_default(),
+        stats: mine.and_then(|r| r.shared.stats.lock().unwrap().get(project_root).cloned()).unwrap_or_default(),
         uploads_dir: uploads_root(project_root).to_string_lossy().into_owned(),
         projects: run.as_ref().map_or(0, |r| r.shared.projects.lock().unwrap().len()),
         settings,
@@ -616,12 +690,14 @@ pub fn drop_server_invite(
     };
     let cfg = projects.get_mut(&root).unwrap();
     let hash = hash_secret(&cfg.salt, &secret);
+    let name = if label.is_empty() { project_name(&root) } else { format!("{} – {label}", project_name(&root)) };
+    let link = join_link(&name, &r.url, &id, &secret, audio, wifi);
+    // Saved only once there is a code to show (a very long label does not fit in one).
+    let qr_svg = qr_svg(&link)?;
     cfg.tokens.push(Token { id: id.clone(), label: label.clone(), hash, created_at: now_iso(),
         revoked: false, uploads: 0, last_upload: None });
     cfg.save(&root)?;
-    let name = if label.is_empty() { project_name(&root) } else { format!("{} – {label}", project_name(&root)) };
-    let link = join_link(&name, &r.url, &id, &secret, audio, wifi);
-    Ok(NewInvite { qr_svg: qr_svg(&link)?, id, label, link })
+    Ok(NewInvite { qr_svg, id, label, link })
 }
 
 #[tauri::command]
@@ -777,6 +853,49 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_move_keeps_the_receiver() {
+        let root = tmp_project("move");
+        add_token(&root, "t1", "s");
+        let busy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut run = None;
+        replace_server(&mut run, &[root.clone()], "127.0.0.1", 0).unwrap();
+        let port = run.as_ref().unwrap().port;
+        assert!(replace_server(&mut run, &[root.clone()], "127.0.0.1", busy.local_addr().unwrap().port()).is_err());
+        let up = |p: u16| tauri::async_runtime::block_on(async { reqwest::Client::new()
+            .head(format!("http://127.0.0.1:{p}/{SLUG}/")).basic_auth("t1", Some("s")).send().await.map(|r| r.status().as_u16()) });
+        assert!(up(port).is_ok(), "still there");
+        // no address of this computer (TEST-NET), same port: the old one had to stop and is started again
+        assert!(replace_server(&mut run, &[root.clone()], "192.0.2.1", port).is_err_and(|(_, rx)| rx.is_some()));
+        assert!(up(port).is_ok(), "back again");
+        // stop and start on the same port at once
+        run = None;
+        replace_server(&mut run, &[root.clone()], "127.0.0.1", port).unwrap();
+        assert!(up(port).is_ok());
+        drop(run);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn limits_and_counters_are_per_project() {
+        let (a, b) = (tmp_project("lim-a"), tmp_project("lim-b"));
+        for (p, t) in [(&a, "ta"), (&b, "tb")] { add_token(p, t, "s"); }
+        let mut c = DropConfig::load(&a).unwrap(); c.rate_per_minute = 2; c.save(&a).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let r = start_server(&[a.clone(), b.clone()], "127.0.0.1", 0, Some(tx)).unwrap();
+        let put = |u: &str| tauri::async_runtime::block_on(async { reqwest::Client::new().put(format!("{}BirdNET_Live_x.zip", r.url))
+            .basic_auth(u, Some("s")).body(vec![1u8; 10]).send().await.unwrap().status().as_u16() });
+        assert_eq!([put("ta"), put("ta"), put("ta")], [201, 204, 429]);
+        assert_eq!([put("tb"), put("tb"), put("tb")], [201, 204, 204]);
+        let st = r.shared.stats.lock().unwrap().clone();
+        assert_eq!((st[&a].files, st[&b].files), (2, 3));
+        while rx.try_recv().is_ok() {}
+        r.recover(&a);   // as at the next start: what arrived is imported
+        assert_eq!(rx.try_recv().ok(), Some(a.clone()));
+        drop(r);
+        for p in [&a, &b] { std::fs::remove_dir_all(p).unwrap(); }
+    }
+
+    #[test]
     fn size_limit() {
         let root = tmp_project("size");
         add_token(&root, "t1", "s");
@@ -784,7 +903,7 @@ mod tests {
         let r = start_server(&[root.clone()], "127.0.0.1", 0, None).unwrap();
         let code = tauri::async_runtime::block_on(async {
             reqwest::Client::new().put(format!("{}big.zip", r.url)).basic_auth("t1", Some("s"))
-                .body(vec![0u8; 2 * 1024 * 1024]).send().await.map(|r| r.status().as_u16()).unwrap_or(413)
+                .body(vec![0u8; 2 * 1024 * 1024]).send().await.expect("an answer, not a broken connection").status().as_u16()
         });
         assert_eq!(code, 413);
         assert!(!root.join(UPLOADS_DIR).join("t1/big.zip").exists());
