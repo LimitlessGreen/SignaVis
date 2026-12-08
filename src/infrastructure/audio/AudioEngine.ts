@@ -110,7 +110,9 @@ async function decodeArrayBuffer(arrayBuffer: ArrayBuffer): Promise<AudioBuffer>
   const Ctor: any = (window as any).AudioContext || (window as any).webkitAudioContext;
   if (!Ctor) throw new Error('AudioContext is not supported by this browser.');
   const nativeSr = parseNativeSampleRate(arrayBuffer);
-  const ctx = new Ctor(nativeSr > 0 ? { sampleRate: nativeSr } : undefined);
+  // AudioContext only accepts 3 kHz–768 kHz; a misparsed header must not abort the load.
+  const srOk = nativeSr >= 3000 && nativeSr <= 768000;
+  const ctx = new Ctor(srOk ? { sampleRate: nativeSr } : undefined);
   try {
     // Long recordings exceed what one decodeAudioData call can allocate: WAV is read directly,
     // MP3 and FLAC are decoded block by block, all to mono.
@@ -254,6 +256,7 @@ export class AudioEngine extends AudioEngineBase {
     const audioBuffer = await decodeArrayBuffer(arrayBuffer);
     // Waveform/peak-level pyramid in slices: built synchronously later it blocks for seconds.
     await channelPeaksAsync(channelData(audioBuffer));
+    this._assertAlive();
     this.audioBuffer = audioBuffer;
     this.recordingStart = recordingStart;
     this.sourceBlob = null; // no file bytes behind an ArrayBuffer load
@@ -278,6 +281,7 @@ export class AudioEngine extends AudioEngineBase {
     const name = decodeURIComponent(
       new URL(url, location.href).pathname.split('/').pop() || 'audio',
     );
+    this._assertAlive();
     onProgress?.('decode');
     const audioBuffer = await this._decodeBlob(blob, name);
     // Play the downloaded bytes: a cross-origin URL on the media element would make the
@@ -295,6 +299,13 @@ export class AudioEngine extends AudioEngineBase {
     const audioBuffer = await this._decodeBlob(file, file.name);
     await this._setupWaveSurfer(file, file.name);
     return { duration: audioBuffer.duration, sampleRate: audioBuffer.sampleRate };
+  }
+
+  _destroyed = false;
+
+  /** A load still running when the engine is destroyed must not bring the recording back. */
+  _assertAlive() {
+    if (this._destroyed) throw new Error('The player was destroyed while loading.');
   }
 
   /**
@@ -344,6 +355,7 @@ export class AudioEngine extends AudioEngineBase {
     }
     // Waveform/peak-level pyramid in slices: built synchronously later it blocks for seconds.
     await channelPeaksAsync(channelData(audioBuffer));
+    this._assertAlive();
     this.audioBuffer = audioBuffer;
     this.recordingStart = recordingStart;
     this.sourceBlob = blob;
@@ -995,6 +1007,7 @@ export class AudioEngine extends AudioEngineBase {
    * Destroys the engine and releases all resources.
    */
   destroy() {
+    this._destroyed = true;
     this._closeMediaGraph();
     if (this._customSegmentPlayback) {
       this._stopCustomSegmentPlayback('stopped', 0);

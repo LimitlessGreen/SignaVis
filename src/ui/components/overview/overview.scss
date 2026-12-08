@@ -336,6 +336,24 @@
     will-change: transform;
 }
 
+/* Option labelTracksMaxHeight: the rows keep their height and scroll. They stay as wide as
+   the section, under the scrollbar, so they line up with the overview above. */
+.overview-label-section.tracks-limited {
+    container-type: inline-size;
+}
+
+.tracks-limited .overview-label-tracks {
+    max-height: var(--label-tracks-max-height);
+    overflow: hidden auto;
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-text-secondary) transparent;
+}
+
+.tracks-limited .overview-label-tracks > * {
+    flex-shrink: 0;
+    width: 100cqw;
+}
+
 .overview-label-tracks:empty {
     display: none;
 }
@@ -411,13 +429,26 @@
 }
 
 .overview-label-segment.selected {
-    background: rgba(56, 189, 248, 0.55);
-    outline: 2px solid rgba(56, 189, 248, 0.9);
+    background: rgba(var(--color-accent-rgb),  0.55);
+    outline: 2px solid rgba(var(--color-accent-rgb),  0.9);
     outline-offset: 1px;
 }
 
 .overview-label-segment.multi-selected {
-    background: rgba(56, 189, 248, 0.65);
-    outline: 1px solid rgba(56, 189, 248, 0.9);
+    background: rgba(var(--color-accent-rgb),  0.65);
+    outline: 1px solid rgba(var(--color-accent-rgb),  0.9);
     outline-offset: 1px;
+}
+
+/* Light theme: white-on-tint segments and names vanish, so the species colour fills the segment. */
+html[data-theme='light'] {
+    .overview-label-group-header { color: var(--color-text-secondary); background: none; border-top-color: var(--color-border); }
+    .overview-label-row { border-top-color: var(--color-border); background: transparent; }
+    .overview-label-row-name {
+        color: var(--color-text-primary);
+        text-shadow: 0 0 2px #fff, 0 0 3px #fff, 0 0 5px #fff;
+    }
+    .overview-label-segment { background: var(--label-seg, rgba(71, 85, 105, 0.6)); }
+    .overview-label-segment:hover, .overview-label-segment.focused { background: var(--label-seg, rgba(71, 85, 105, 0.6)); outline: 1px solid var(--color-text-primary); }
+    .overview-label-segment.selected, .overview-label-segment.multi-selected { background: rgba(var(--color-accent-rgb), 0.65); }
 }

@@ -2,6 +2,82 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+## [1.4.8] - 2026-12-08
+
+### Changed
+- **Playback speed**: the slower speeds in the toolbar read 1/2×, 1/4×, … instead
+  of ×2, ×4, …, which looked like faster playback.
+
+## [1.4.7] - 2026-12-08
+
+### Added
+- **Group strips for crowded detections**: in a read-only player with
+  `labelDisplay: 'lanes'`, detections whose names would not fit share one strip
+  that names as many species as there is room for. Hovering it lists all of them
+  by confidence; clicking a species plays it.
+- **Listening controls for ultrasonic recordings** (toolbar item
+  `'ultrasound'`): the listening mode with its tuned frequency or divisor, shown
+  only for ultrasonic recordings. With `ultrasoundPrompt: false` no dialog asks
+  how to listen.
+- **`autoFreqToggle` player option**: the Auto button of the frequency zoom
+  becomes a switch, and the choice is remembered.
+- **Call measurements**: Raven-style values per label in the table and the
+  properties, with a call analysis (spectrum, envelope, spectrum slice).
+- **`labelTracksMaxHeight` player option**: above this height (px) the label
+  tracks below the overview scroll instead of making the player taller; the
+  row of the selected label scrolls into view.
+
+### Fixed
+- **Memory of a removed player**: a destroyed player kept its recording in
+  memory, and a Gradio player taken out of the page was never destroyed.
+- **Label tracks** are readable in the light theme, and overlapping detections
+  of one species share a lane in read-only players.
+- **Numbers in the spectrogram are readable**: the times stand at the bottom,
+  clear of the detection lanes, in white with a dark outline and tick marks on
+  every colour scheme; the frequency numbers are larger and in full text contrast.
+- **Decoded copy of long FLAC/MP3 recordings** stayed in the browser storage
+  for up to a day, outside the 1 GiB cache cap. It is now removed as soon as
+  the spectrogram is complete.
+
+## [1.4.6] - 2026-12-02
+
+### Added
+- **`showLabelOverview` player option**: `false` hides the label section
+  below the overview (label tracks and the built-in table) while the overview
+  navigator stays visible. Host apps such as the BirdNET-Analyzer can switch
+  the label tracks off in code.
+
+## [1.4.5] - 2026-12-02
+
+### Added
+- **Work-in-progress notice in SignaVis Lite**: on start, the desktop app says
+  that it is still under development and not production-ready, asks to keep
+  backups of labels and links to GitHub issues and the Telegram group.
+  Dismissing it hides it until the next update.
+- **"Highlight calls" colour scheme**: calls stand out in a chosen colour
+  above an adjustable threshold, with a configurable background; also on the
+  phone.
+
+## [1.4.4] - 2026-11-28
+
+### Added
+- **New brand mark**: app icons, favicons, the topbar logo and the About
+  dialog use the new SignaVis mark; the website derives its Material 3
+  colours from the brand palette. Optional amber accent theme
+  (Display → Accent colour, dark mode).
+- **Community on Telegram** (<https://t.me/SignaVis>): linked from the help
+  menu, the About dialog, the website and the README. The labeling app shows
+  a one-time hint from the second start on; closing it hides it for good.
+
+### Fixed
+- **WAV files with a `bext`/`JUNK`/`LIST` chunk before `fmt `** (common on
+  field recorders, e.g. Xeno-canto XC1197283) failed to load with
+  "The hardware sample rate provided … is outside the range". The sample
+  rate is now read from the `fmt ` chunk, and an implausible value falls
+  back to the default AudioContext rate instead of aborting the load.
+
 ## [1.4.3] - 2026-11-24
 
 ### Fixed
