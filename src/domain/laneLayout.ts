@@ -8,7 +8,7 @@
 export const LANE_H = 18;
 export const LANE_GAP = 2;
 /** Below this pitch a strip has no room for its name. */
-const MIN_NAMED_PITCH = 14;
+export const MIN_NAMED_PITCH = 14;
 const THIN_PITCH = 8;
 const MIN_PITCH = 3;
 const EPS = 1e-6;
@@ -27,6 +27,8 @@ export interface LanePlace {
     follows: boolean;
     /** Stacking order inside a run: earlier labels on top, so each keeps its tail visible. */
     z: number;
+    /** Part of a group strip (laneGroups.ts): drawn below it only while hovered or selected. */
+    grouped?: boolean;
 }
 
 export interface LaneLayout { places: Map<string, LanePlace>; maxLanes: number; }

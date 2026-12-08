@@ -663,6 +663,77 @@
     .spectrogram-label-text { display: none; }
 }
 
+/* Group strips (laneGroups.ts): the labels of a stretch of time whose names do not fit. */
+.lane-groups { position: absolute; inset: 0; z-index: 70; pointer-events: none; }
+.lane-group, .lane-group-row {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    margin: 0;
+    border: 0;
+    font: inherit;
+    font-size: 11px;
+    line-height: 1;
+    color: #fff;
+    text-align: left;
+    cursor: pointer;
+    pointer-events: auto;
+}
+.lane-group {
+    position: absolute;
+    top: 2px;
+    height: 16px;
+    padding: 0 5px 0 7px;
+    overflow: hidden;
+    border: 1px solid rgba(255, 255, 255, 0.35);
+    border-radius: 3px;
+    background: rgba(13, 18, 27, 0.85);
+    box-shadow: inset 3px 0 0 var(--label-c);
+    &:hover, &[aria-expanded="true"] { border-color: #fff; background: rgb(13, 18, 27); }
+}
+.lane-group--count { justify-content: center; padding: 0 2px 0 4px; }
+.lane-group-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lane-group-conf { flex: none; opacity: 0.85; }
+.lane-group-more { flex: none; margin-left: auto; font-weight: 700; }
+.lane-group--count .lane-group-more { margin: 0; }
+// The transparent top edge keeps the pointer inside on its way down from the strip, and the
+// hovered label shows through it.
+.lane-group-list {
+    position: absolute;
+    top: 18px;
+    padding-top: 22px;
+    pointer-events: auto;
+    &[hidden] { display: none; }
+}
+.lane-group-rows {
+    max-height: var(--list-h, 200px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 3px;
+    border: 1px solid rgba(255, 255, 255, 0.3);
+    border-radius: 5px;
+    background: rgba(13, 18, 27, 0.95);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.5);
+}
+.lane-group-row {
+    width: 100%;
+    height: 22px;
+    padding: 0 6px 0 9px;
+    border-radius: 3px;
+    background: none;
+    box-shadow: inset 3px 0 0 var(--label-c);
+    .lane-group-conf { margin-left: auto; }
+    &:hover, &:focus-visible { background: rgba(255, 255, 255, 0.16); outline: none; }
+}
+.spectrogram-label-region.spectrogram-label-region--lane.spectrogram-label-region--lane.lane-grouped {
+    pointer-events: none;
+    z-index: 61;
+    &:not(.focused):not(.selected) { display: none; }
+    // Often too narrow for its name
+    .spectrogram-label-text { width: max-content; min-width: 100%; border-radius: 3px; background: rgba(0, 0, 0, 0.8); }
+    .spectrogram-label-name { flex: none; }
+}
+
 /* Snap preview: where the box comes from (BirdBox call box / signal) */
 .snap-src { font-weight: 700; letter-spacing: 0.02em; }
 .snap-box--detector .snap-src { color: var(--snap); }

@@ -1,12 +1,12 @@
 {
   "_comment": "gzip bytes per published entry (ESM: entry + statically imported chunks); checked in CI after the build (scripts/check-bundle-size.mjs)",
   "gzip": {
-    "birdnet-player.esm.js": 191908,
-    "core.esm.js": 157721,
+    "birdnet-player.esm.js": 194561,
+    "core.esm.js": 160370,
     "label-table.esm.js": 17074,
-    "birdnet-player.iife.js": 196584,
-    "birdnet-player.css": 19842,
-    "core.css": 18601,
+    "birdnet-player.iife.js": 199198,
+    "birdnet-player.css": 20250,
+    "core.css": 18971,
     "label-table.css": 2189
   }
 }
