@@ -34,8 +34,8 @@ function firwinKaiser(n: number, cutoff: number, beta: number): Float64Array {
     return h;
 }
 
-export function resamplePoly(x: Float32Array, target: number, sr: number): Float32Array {
-    if (sr === target) return x;
+/** Output length and a function that computes out[from…to). */
+function plan(x: Float32Array, target: number, sr: number) {
     const g = gcd(target, sr);
     const up = target / g, down = sr / g;
     const maxRate = Math.max(up, down);
@@ -46,8 +46,7 @@ export function resamplePoly(x: Float32Array, target: number, sr: number): Float
     const nPrePad = down - (halfLen % down);
     const nPreRemove = Math.floor((halfLen + nPrePad) / down);
     const hl = h.length, nx = x.length;
-    const out = new Float32Array(nOut);
-    for (let n = 0; n < nOut; n++) {
+    const fill = (out: Float32Array, from: number, to: number) => { for (let n = from; n < to; n++) {
         const j0 = (n + nPreRemove) * down - nPrePad;
         let k = ((j0 % up) + up) % up;
         let acc = 0;
@@ -57,6 +56,26 @@ export function resamplePoly(x: Float32Array, target: number, sr: number): Float
             if (xi < nx) acc += h[k] * x[xi];
         }
         out[n] = acc;
+    } };
+    return { nOut, fill };
+}
+
+export function resamplePoly(x: Float32Array, target: number, sr: number): Float32Array {
+    if (sr === target) return x;
+    const { nOut, fill } = plan(x, target, sr);
+    const out = new Float32Array(nOut);
+    fill(out, 0, nOut);
+    return out;
+}
+
+/** The same in blocks, letting the page breathe in between (long recordings on the UI thread). */
+export async function resamplePolyAsync(x: Float32Array, target: number, sr: number, block = 1 << 18): Promise<Float32Array> {
+    if (sr === target) return x;
+    const { nOut, fill } = plan(x, target, sr);
+    const out = new Float32Array(nOut);
+    for (let from = 0; from < nOut; from += block) {
+        if (from) await new Promise((r) => setTimeout(r, 0));
+        fill(out, from, Math.min(nOut, from + block));
     }
     return out;
 }

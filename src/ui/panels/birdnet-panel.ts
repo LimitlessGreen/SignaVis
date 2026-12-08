@@ -27,7 +27,7 @@
 import ModalManager from '../components/modal/modal-manager.ts';
 import { openMapModal, GEO_ICONS } from '../components/geo-map-modal/geo-map-modal.ts';
 import { onDemandUrl } from '../../infrastructure/tauri/runtime.ts';
-import { filterBySpeciesList } from '../../domain/species-lists.ts';
+import { filterBySpeciesList, speciesKey } from '../../domain/species-lists.ts';
 import { selectedSamples, getChannelSelection, labelChannel } from '../../shared/channels.ts';
 import { prefs } from '../../infrastructure/storage/prefs.ts';
 
@@ -561,7 +561,8 @@ export class BirdNETPanel {
         paramsJson: JSON.stringify({
           minConfidence: r4(confidence), overlap: r4(overlap),
           geo: coords && geoEnabled && this.birdnet.hasAreaModel ? r4(geoThreshold) : null,
-          ...(speciesList ? { speciesList: speciesList.name } : {}),
+          ...(speciesList ? { speciesList: speciesList.name, species: speciesKey(speciesList.set) } : {}),
+          ...(this._loadedModelUrl ? { modelDir: String(this._loadedModelUrl).split('/').filter(Boolean).pop() } : {}),
           ...(mergeOverlapping ? { merge: true } : {}),
           ...(channel !== undefined ? { channel } : {}),
         }),

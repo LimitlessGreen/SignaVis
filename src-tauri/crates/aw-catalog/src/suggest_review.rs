@@ -30,9 +30,17 @@ pub struct Tile { pub id: i64, pub recording_id: i64, pub t0: f64, pub t1: f64, 
 pub struct Band { pub min: Option<f64>, pub max: Option<f64> }
 
 /// "Recordings of the view" as SQL (with parameters) for `recording_id IN (…)`.
-fn view(cat: &Catalog, f: &Filter) -> Result<(String, Vec<Box<dyn ToSql>>)> {
+/// `first`: how many parameters the query has before the filter's (their numbers move past them).
+fn view(cat: &Catalog, f: &Filter, first: usize) -> Result<(String, Vec<Box<dyn ToSql>>)> {
     let (w, p) = where_clause(cat, f, Skip::None)?;
-    Ok((format!("SELECT r.id {FROM} WHERE {w}"), p))
+    let mut parts = w.split('?');
+    let mut out = parts.next().unwrap_or("").to_string();
+    for part in parts {
+        let digits = part.chars().take_while(|c| c.is_ascii_digit()).count();
+        let n: usize = part[..digits].parse().expect("numbered filter placeholder");
+        out += &format!("?{}{}", n + first, &part[digits..]);
+    }
+    Ok((format!("SELECT r.id {FROM} WHERE {out}"), p))
 }
 
 const STATE: &str = "CASE WHEN EXISTS (SELECT 1 FROM label l WHERE l.detection_id = d.id AND l.polarity = 'present') THEN 'accepted'
@@ -40,16 +48,15 @@ const STATE: &str = "CASE WHEN EXISTS (SELECT 1 FROM label l WHERE l.detection_i
 
 /// Runs with detections in the view, newest first.
 pub fn view_runs(cat: &Catalog, f: &Filter) -> Result<Vec<ViewRun>> {
-    let (v, p) = view(cat, f)?;
+    let (v, p) = view(cat, f, 0)?;
     let mut st = cat.conn.prepare(&format!(
         "SELECT u.id, u.uid, u.kind, u.model, u.params_json,
            (SELECT COUNT(*) FROM run_coverage c WHERE c.run_id = u.id AND c.recording_id IN ({v})),
            COUNT(d.id), COALESCE(SUM(CASE WHEN d.review IS NULL AND NOT {ACCEPTED} THEN 1 ELSE 0 END), 0)
          FROM run u JOIN detection d ON d.run_id = u.id AND d.recording_id IN ({v})
          GROUP BY u.id ORDER BY COALESCE(u.finished_at, u.created_at) DESC, u.id DESC"))?;
-    let mut all: Vec<&dyn ToSql> = p.iter().map(|b| b.as_ref()).collect();
-    all.extend(p.iter().map(|b| b.as_ref()));
-    let rows = st.query_map(params_from_iter(all), |r| Ok(ViewRun {
+    // both copies of the view share the same numbered parameters
+    let rows = st.query_map(params_from_iter(p.iter()), |r| Ok(ViewRun {
         id: r.get(0)?, uid: r.get(1)?, kind: r.get(2)?, model: r.get(3)?, params_json: r.get(4)?,
         recordings: r.get(5)?, detections: r.get(6)?, open: r.get(7)?,
     }))?.collect::<std::result::Result<Vec<_>, _>>()?;
@@ -58,7 +65,7 @@ pub fn view_runs(cat: &Catalog, f: &Filter) -> Result<Vec<ViewRun>> {
 
 /// Species of a run in the view with their counts (most detections first).
 pub fn species(cat: &Catalog, f: &Filter, run_id: i64, min_score: f64) -> Result<Vec<SpeciesRow>> {
-    let (v, mut p) = view(cat, f)?;
+    let (v, mut p) = view(cat, f, 2)?;
     p.insert(0, Box::new(min_score));
     p.insert(0, Box::new(run_id));
     let mut st = cat.conn.prepare(&format!(
@@ -76,7 +83,7 @@ pub fn species(cat: &Catalog, f: &Filter, run_id: i64, min_score: f64) -> Result
 
 /// Detections of one species in the view, highest score first (paged).
 pub fn tiles(cat: &Catalog, f: &Filter, run_id: i64, class: &str, band: Band, offset: usize, limit: usize, machine: &str) -> Result<Vec<Tile>> {
-    let (v, vp) = view(cat, f)?;
+    let (v, vp) = view(cat, f, 5)?;
     let mut p: Vec<Box<dyn ToSql>> = vec![Box::new(run_id), Box::new(class.to_string()),
         Box::new(band.min.unwrap_or(f64::NEG_INFINITY)), Box::new(band.max.unwrap_or(f64::INFINITY)), Box::new(machine.to_string())];
     p.extend(vp);
@@ -98,7 +105,7 @@ pub fn tiles(cat: &Catalog, f: &Filter, run_id: i64, class: &str, band: Band, of
 /// Score histogram of one species (`bins` equal bins over 0..1): per bin [open, accepted, rejected, unsure].
 pub fn histogram(cat: &Catalog, f: &Filter, run_id: i64, class: &str, bins: usize) -> Result<Vec<[i64; 4]>> {
     let bins = bins.clamp(1, 200);
-    let (v, vp) = view(cat, f)?;
+    let (v, vp) = view(cat, f, 2)?;
     let mut p: Vec<Box<dyn ToSql>> = vec![Box::new(run_id), Box::new(class.to_string())];
     p.extend(vp);
     let mut st = cat.conn.prepare(&format!(
@@ -116,7 +123,7 @@ pub fn histogram(cat: &Catalog, f: &Filter, run_id: i64, class: &str, bins: usiz
 
 /// A random sample of open detections in a band (stable for a seed, so "check 20 more" continues it).
 pub fn sample(cat: &Catalog, f: &Filter, run_id: i64, class: &str, band: Band, n: usize, seed: i64, machine: &str) -> Result<Vec<Tile>> {
-    let (v, vp) = view(cat, f)?;
+    let (v, vp) = view(cat, f, 6)?;
     let mut p: Vec<Box<dyn ToSql>> = vec![Box::new(run_id), Box::new(class.to_string()),
         Box::new(band.min.unwrap_or(f64::NEG_INFINITY)), Box::new(band.max.unwrap_or(f64::INFINITY)), Box::new(seed), Box::new(machine.to_string())];
     p.extend(vp);
@@ -138,7 +145,7 @@ pub fn sample(cat: &Catalog, f: &Filter, run_id: i64, class: &str, band: Band, n
 
 /// Ids of the open detections of a species in a band (for "Accept 812").
 pub fn open_ids(cat: &Catalog, f: &Filter, run_id: i64, class: &str, band: Band) -> Result<Vec<i64>> {
-    let (v, vp) = view(cat, f)?;
+    let (v, vp) = view(cat, f, 4)?;
     let mut p: Vec<Box<dyn ToSql>> = vec![Box::new(run_id), Box::new(class.to_string()),
         Box::new(band.min.unwrap_or(f64::NEG_INFINITY)), Box::new(band.max.unwrap_or(f64::INFINITY))];
     p.extend(vp);
@@ -149,20 +156,24 @@ pub fn open_ids(cat: &Catalog, f: &Filter, run_id: i64, class: &str, band: Band)
     Ok(ids)
 }
 
-/// Detections by id (for building labels of accepted ones).
-pub fn by_ids(cat: &Catalog, ids: &[i64], machine: &str) -> Result<Vec<(Tile, String, String)>> {
-    let mut st = cat.conn.prepare(
+/// A detection with what a decision needs: class, run uid and the stored review
+/// (also when a present label makes it "accepted").
+pub struct DetRow { pub tile: Tile, pub class: String, pub run_uid: String, pub review: Option<String> }
+
+/// Detections by id (for building labels of accepted ones); unknown ids are left out.
+pub fn by_ids(cat: &Catalog, ids: &[i64], machine: &str) -> Result<Vec<DetRow>> {
+    let mut st = cat.conn.prepare(&format!(
         "SELECT d.id, d.recording_id, d.t0, d.t1, d.f0, d.f1, d.score, d.class, u.uid, r.start_ms, r.local_offset_min,
            (SELECT name FROM site s WHERE s.id = r.site_id),
            (SELECT loc.path || '/' || a.rel_path FROM asset a JOIN root_location loc ON loc.root_id = a.root_id AND loc.machine = ?2
-             WHERE a.id = r.asset_id)
-         FROM detection d JOIN run u ON u.id = d.run_id JOIN recording r ON r.id = d.recording_id WHERE d.id = ?1")?;
+             WHERE a.id = r.asset_id), d.review, {STATE}
+         FROM detection d JOIN run u ON u.id = d.run_id JOIN recording r ON r.id = d.recording_id WHERE d.id = ?1"))?;
     let mut out = Vec::with_capacity(ids.len());
     for id in ids {
-        let row = st.query_row(rusqlite::params![id, machine], |r| Ok((Tile {
+        let row = st.query_row(rusqlite::params![id, machine], |r| Ok(DetRow { tile: Tile {
             id: r.get(0)?, recording_id: r.get(1)?, t0: r.get(2)?, t1: r.get(3)?, f0: r.get(4)?, f1: r.get(5)?, score: r.get(6)?,
-            state: String::new(), start_ms: r.get(9)?, local_offset_min: r.get(10)?, site: r.get(11)?, path: r.get(12)?,
-        }, r.get::<_, String>(7)?, r.get::<_, String>(8)?)));
+            state: r.get(14)?, start_ms: r.get(9)?, local_offset_min: r.get(10)?, site: r.get(11)?, path: r.get(12)?,
+        }, class: r.get(7)?, run_uid: r.get(8)?, review: r.get(13)? }));
         match row {
             Ok(x) => out.push(x),
             Err(rusqlite::Error::QueryReturnedNoRows) => {}
@@ -230,5 +241,22 @@ mod tests {
         assert_eq!(a.len(), 2);
         assert!(sample(&cat, &f, run, "Turdus merula", Band { min: Some(0.5), max: None }, 5, 7, "m").unwrap().is_empty());
         assert_eq!(by_ids(&cat, &[a[0].id, 999], "m").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_filtered_view_works_in_every_query() {
+        let (mut cat, ids, run) = setup();
+        cat.conn.execute("INSERT INTO site(id, uid, name) VALUES (7, 's', 'Site 7')", []).unwrap();
+        cat.conn.execute("UPDATE recording SET site_id = 7 WHERE xc_id = 'XC2'", []).unwrap();
+        let f = Filter { site_ids: vec![7], ..Default::default() };
+        let band = Band::default();
+        assert_eq!((view_runs(&cat, &f).unwrap()[0].recordings, view_runs(&cat, &f).unwrap()[0].detections), (1, 2));
+        assert_eq!(species(&cat, &f, run, 0.0).unwrap().len(), 2);
+        assert_eq!(tiles(&cat, &f, run, "Strix aluco", band, 0, 10, "m").unwrap()[0].id, ids[2]);
+        assert_eq!(sample(&cat, &f, run, "Strix aluco", band, 5, 1, "m").unwrap().len(), 1);
+        assert_eq!(histogram(&cat, &f, run, "Strix aluco", 10).unwrap().iter().map(|b| b[0]).sum::<i64>(), 1);
+        assert_eq!(open_ids(&cat, &f, run, "Strix aluco", band).unwrap(), vec![ids[2]]);
+        set_reviews(&mut cat, &[(ids[2], Some("rejected".into()))]).unwrap();
+        assert_eq!(by_ids(&cat, &[ids[2]], "m").unwrap()[0].review.as_deref(), Some("rejected"));
     }
 }

@@ -117,7 +117,10 @@ export class NativeProjectStore implements IProjectStore {
         const merged = mergeRuns(withOwn, runs);
         this.#reviews = runReviews(merged);
         // own labels still in the file (first open with a catalog, older app version): move them now
-        if (fromFile.length) await this.saveProject(merged);
+        // (a failing catalog must not keep the project from opening: they stay in the file for the next save)
+        if (fromFile.length) {
+            try { await this.saveProject(merged); } catch (e) { console.warn('[project] labels not moved to the catalog yet', e); }
+        }
         return merged;
     }
 
@@ -219,6 +222,7 @@ export class NativeProjectStore implements IProjectStore {
             this.runsFor(recs),
         ]);
         return recs.map((r, i) => {
+            if (this.#notInCatalog.has(r.id)) return { own: null, run: runs[i] };   // its labels are in the file
             const own = (rows[i] || []).map(fromRow);
             if (own.length) this.#known.set(r.id, ownKey(own)); else this.#known.delete(r.id);
             return { own, run: runs[i] };
@@ -277,11 +281,12 @@ export class NativeProjectStore implements IProjectStore {
 
     /** Copy of the project file before own labels first move into the catalog (once per day). */
     async #backup() {
-        this.#backedUp = true;
         const name = `${PROJECT_FILE_NAME}.bak-${new Date().toISOString().slice(0, 10)}`;
-        if (await this.#stat(name)) return;
-        const bytes = await this.#read(PROJECT_FILE_NAME);
-        if (bytes) await this.#write(name, bytes);
+        if (!(await this.#stat(name))) {
+            const bytes = await this.#read(PROJECT_FILE_NAME);
+            if (bytes) await this.#write(name, bytes);
+        }
+        this.#backedUp = true;
     }
 
     /** Accept the file on disk as known (user chose "overwrite"). */

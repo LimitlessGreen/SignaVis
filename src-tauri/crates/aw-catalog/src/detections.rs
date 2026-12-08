@@ -5,7 +5,7 @@
 //! (rejected / unsure) are stored on the detection; "accepted" is a label pointing at it.
 
 use crate::labels::{ensure_in, find_recording, RecRef};
-use crate::runs::{ensure_run, RunSpec};
+use crate::runs::{drop_detections, ensure_run, last_detection_id, mark_covered, RunSpec};
 use crate::{now_ms, Catalog, Result};
 use rusqlite::{params, OptionalExtension};
 
@@ -39,10 +39,7 @@ pub fn store_run(cat: &mut Catalog, spec: &RunSpec, rec: &RecRef, dets: &[DetIn]
     let run_id = ensure_run(cat, spec)?;
     let tx = cat.conn.transaction()?;
     let Some(rec_id) = ensure_in(&tx, rec, machine)? else { return Ok(None) };
-    // labels that accepted the old detections keep pointing at nothing rather than at reused ids
-    tx.execute("UPDATE label SET detection_id = NULL WHERE detection_id IN
-                (SELECT id FROM detection WHERE run_id = ?1 AND recording_id = ?2)", params![run_id, rec_id])?;
-    tx.execute("DELETE FROM detection WHERE run_id = ?1 AND recording_id = ?2", params![run_id, rec_id])?;
+    let last = last_detection_id(&tx)?;
     let mut ids = Vec::with_capacity(dets.len());
     {
         let mut ins = tx.prepare_cached(
@@ -52,7 +49,8 @@ pub fn store_run(cat: &mut Catalog, spec: &RunSpec, rec: &RecRef, dets: &[DetIn]
             ids.push(tx.last_insert_rowid());
         }
     }
-    tx.execute("INSERT OR IGNORE INTO run_coverage(run_id, recording_id) VALUES (?1, ?2)", params![run_id, rec_id])?;
+    drop_detections(&tx, run_id, rec_id, last)?;
+    mark_covered(&tx, run_id, rec_id)?;
     tx.execute("UPDATE run SET finished_at = ?1 WHERE id = ?2", params![now_ms(), run_id])?;
     tx.commit()?;
     let uid: String = cat.conn.query_row("SELECT uid FROM run WHERE id = ?1", [run_id], |x| x.get(0))?;
@@ -64,7 +62,7 @@ pub fn recording_runs(cat: &Catalog, recs: &[RecRef], machine: &str) -> Result<V
     let mut run_st = cat.conn.prepare(
         "SELECT r.id, r.uid, r.kind, r.model, r.params_json, r.created_at FROM run r
          JOIN run_coverage c ON c.run_id = r.id WHERE c.recording_id = ?1
-         ORDER BY COALESCE(r.finished_at, r.created_at) DESC, r.id DESC LIMIT 1")?;
+         ORDER BY COALESCE(c.done_at, r.finished_at, r.created_at) DESC, r.id DESC LIMIT 1")?;
     let mut det_st = cat.conn.prepare(
         "SELECT id, t0, t1, f0, f1, class, score, review FROM detection WHERE run_id = ?1 AND recording_id = ?2 ORDER BY t0, score DESC")?;
     let mut out = Vec::with_capacity(recs.len());
@@ -84,12 +82,15 @@ pub fn recording_runs(cat: &Catalog, recs: &[RecRef], machine: &str) -> Result<V
 /// Set review states (None / "open" clears). Unknown ids are skipped.
 pub fn set_reviews(cat: &mut Catalog, changes: &[(i64, Option<String>)]) -> Result<usize> {
     let tx = cat.conn.transaction()?;
-    let mut n = 0;
-    {
-        let mut st = tx.prepare_cached("UPDATE detection SET review = ?2 WHERE id = ?1")?;
-        for (id, r) in changes { n += st.execute(params![id, review_ok(r.as_deref())])?; }
-    }
+    let n = set_reviews_in(&tx, changes)?;
     tx.commit()?;
+    Ok(n)
+}
+
+pub(crate) fn set_reviews_in(tx: &rusqlite::Connection, changes: &[(i64, Option<String>)]) -> Result<usize> {
+    let mut n = 0;
+    let mut st = tx.prepare_cached("UPDATE detection SET review = ?2 WHERE id = ?1")?;
+    for (id, r) in changes { n += st.execute(params![id, review_ok(r.as_deref())])?; }
     Ok(n)
 }
 
@@ -122,6 +123,11 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(3));
         let (uid2, _) = store_run(&mut cat, &spec("{\"c\":0.5}"), &xc("XC1"), &[det(0.0, "Strix aluco", 0.9)], "m").unwrap().unwrap();
         assert_ne!(uid, uid2);
+        assert_eq!(recording_runs(&cat, &[xc("XC1")], "m").unwrap()[0].as_ref().unwrap().run_uid, uid2);
+
+        // the first run going on with another recording does not bring its old results back here
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        store_run(&mut cat, &spec("{\"c\":0.25}"), &xc("XC2"), &[det(0.0, "Strix aluco", 0.9)], "m").unwrap();
         assert_eq!(recording_runs(&cat, &[xc("XC1")], "m").unwrap()[0].as_ref().unwrap().run_uid, uid2);
     }
 

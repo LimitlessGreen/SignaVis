@@ -187,17 +187,21 @@ export class SimilarPanel {
         this.#render();
     }
 
-    async #run(what: string, fn: () => Promise<void>) {
+    /** Run a step with its status; false when it failed (the error is shown). */
+    async #run(what: string, fn: () => Promise<void>): Promise<boolean> {
+        let ok = true;
         this.#busy = what;
         this.#status = '';
         this.#render();
         try {
             await fn();
         } catch (e) {
+            ok = false;
             this.#status = errText(e);
         }
         this.#busy = '';
         this.#render();
+        return ok;
     }
 
     // ── Model + embeddings ────────────────────────────────────────────
@@ -265,9 +269,10 @@ export class SimilarPanel {
             return;
         }
         const items = clips.map((q) => ({ path: q.path, start: this.#windowStart(q) }));
-        await this.#run('Adding examples…', async () => {
+        const saved = await this.#run('Adding examples…', async () => {
             this.#labels = await this.#call<LabelsFile>('agile_label_set_many', { root, class: name, items, label: 'pos' });
         });
+        if (!saved) return;
         if (this.#cls !== name) this.#selectClass(name);
         await this.#trainNow();
     }

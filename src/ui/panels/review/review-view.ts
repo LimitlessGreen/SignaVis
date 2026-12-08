@@ -83,7 +83,9 @@ export class ReviewView {
     #images = new Map<number, ImageData | null>();
     #lut = heatLut();
     #samples: Record<'accept' | 'byHand', SampleState | null> = { accept: null, byHand: null };
-    #gen = 0;
+    #gen = 0;               // refresh in progress
+    #ctx = 0;               // species / run shown: answers for an earlier one are dropped
+    #tileGen = 0;           // tile list shown
     #shown = false;
 
     constructor(api: ReviewApi) {
@@ -99,7 +101,9 @@ export class ReviewView {
         this.#runs = await this.#api.runs().catch(() => []);
         if (gen !== this.#gen) return;
         if (!this.#runs.length) { this.#renderEmpty('No BirdNET run covers recordings of this view yet. Start one with “Run BirdNET” in the view bar.'); return; }
-        this.#run = this.#runs.find((r) => r.id === this.#run?.id) || this.#runs[0];
+        const run = this.#runs.find((r) => r.id === this.#run?.id) || this.#runs[0];
+        if (run.id !== this.#run?.id) this.#dropTiles();
+        this.#run = run;
         this.#api.badge?.(this.#run.open);
         await this.#loadSpecies(keepSpecies);
     }
@@ -119,6 +123,7 @@ export class ReviewView {
 
     /** Show this species (entry from Suggestions / Ctrl K). */
     async showSpecies(cls: string) {
+        this.#dropTiles();
         this.#cls = cls;
         await this.refresh();
         this.gridEl.focus();
@@ -127,19 +132,41 @@ export class ReviewView {
     async #loadSpecies(keep: boolean) {
         const run = this.#run!;
         const gen = this.#gen;
-        this.#species = await this.#api.species(run.id, 0).catch(() => []);
-        if (gen !== this.#gen) return;
+        const species = await this.#api.species(run.id, 0).catch(() => []);
+        if (gen !== this.#gen || run.id !== this.#run?.id) return;
+        this.#species = species;
         if (!keep || !this.#species.some((s) => s.class === this.#cls)) this.#cls = this.#species[0]?.class ?? null;
         this.#renderSpecies();
         await this.#loadSpeciesData();
     }
 
-    async #loadSpeciesData() {
-        this.#sel.clear(); this.#anchor = null; this.#focus = null;
+    #clearSel() { this.#sel.clear(); this.#anchor = null; this.#focus = null; }
+
+    /** Samples and their estimates belong to one species, run, view and threshold. */
+    #clearSamples() {
         this.#samples = { accept: null, byHand: null };
+        this.#lastRates = { accept: null, byHand: null };
+    }
+
+    /** Another species or run: its tiles must not be decided as the new one's. */
+    #dropTiles() {
+        this.#ctx++;
+        this.#tileGen++;
+        this.#loading = false;
+        this.#tiles = []; this.#done = true;
+        this.#clearSel();
+    }
+
+    async #loadSpeciesData() {
+        this.#dropTiles();
+        const ctx = this.#ctx;
+        this.#clearSamples();
         this.#mode = { kind: 'all' };
         if (!this.#cls || !this.#run) { this.#renderGrid(); this.#renderCheck(); return; }
-        this.#hist = await this.#api.histogram(this.#run.id, this.#cls, BINS).catch(() => []);
+        this.#renderGrid();
+        const hist = await this.#api.histogram(this.#run.id, this.#cls, BINS).catch(() => []);
+        if (ctx !== this.#ctx) return;
+        this.#hist = hist;
         await this.#loadTiles(true);
         this.#renderCheck();
     }
@@ -151,8 +178,8 @@ export class ReviewView {
 
     async #loadTiles(reset: boolean) {
         if (!this.#run || !this.#cls) return;
-        if (reset) { this.#tiles = []; this.#done = false; }
-        const gen = this.#gen;
+        if (reset) { this.#tileGen++; this.#loading = false; this.#tiles = []; this.#done = false; }
+        const gen = this.#tileGen;
         const m = this.#mode;
         if (m.kind === 'sample') {
             const s = this.#samples[m.which];
@@ -161,7 +188,7 @@ export class ReviewView {
             const seed = s?.seed ?? Math.floor(Math.random() * 1e6);
             // same seed = same order: "check 20 more" extends the sample, decided tiles stay in it
             const got = await this.#api.sample(this.#run.id, this.#cls, band, n, seed).catch(() => []);
-            if (gen !== this.#gen) return;
+            if (gen !== this.#tileGen) return;
             this.#tiles = got;
             this.#samples[m.which] = { seed, ids: this.#tiles.map((t) => t.id) };
             this.#done = true;
@@ -169,8 +196,8 @@ export class ReviewView {
             if (this.#loading || this.#done) return;
             this.#loading = true;
             const got = await this.#api.tiles(this.#run.id, this.#cls, this.#band(), this.#tiles.length, PAGE).catch(() => []);
+            if (gen !== this.#tileGen) return;
             this.#loading = false;
-            if (gen !== this.#gen) return;
             this.#tiles.push(...got);
             this.#done = got.length < PAGE;
         }
@@ -226,6 +253,8 @@ export class ReviewView {
         sel.addEventListener('change', () => {
             this.#run = this.#runs.find((r) => r.id === Number(sel.value)) || this.#run;
             if (this.#run) this.#api.badge?.(this.#run.open);
+            this.#dropTiles();
+            this.#renderGrid();
             void this.#loadSpecies(true);
         });
         tool.appendChild(sel);
@@ -275,7 +304,7 @@ export class ReviewView {
         if (m.kind !== 'all') {
             const chip = h('button', 'rv5-chip', m.kind === 'band' ? `${m.label} ✕` : `Sample ${m.which === 'accept' ? `≥ ${this.#hi.toFixed(2)}` : `${this.#lo.toFixed(2)}–${this.#hi.toFixed(2)}`} ✕`);
             chip.title = 'Show all suggestions of the species again';
-            chip.addEventListener('click', () => { this.#mode = { kind: 'all' }; this.#sel.clear(); void this.#loadTiles(true); });
+            chip.addEventListener('click', () => { this.#mode = { kind: 'all' }; this.#clearSel(); void this.#loadTiles(true); });
             head.appendChild(chip);
         }
         head.appendChild(h('span', 'rv5-sort', 'Sort confidence ↓'));
@@ -310,7 +339,7 @@ export class ReviewView {
             bars.setPointerCapture(e.pointerId);
             drag(e);
             const move = (ev: PointerEvent) => drag(ev);
-            const up = () => { bars.removeEventListener('pointermove', move); this.#samples = { accept: null, byHand: null }; this.#renderCheck(); };
+            const up = () => { bars.removeEventListener('pointermove', move); this.#clearSamples(); this.#renderCheck(); };
             bars.addEventListener('pointermove', move);
             bars.addEventListener('pointerup', up, { once: true });
         });
@@ -434,7 +463,7 @@ export class ReviewView {
         queue.title = 'Show the open suggestions of this band in the grid, to decide one by one';
         queue.addEventListener('click', () => {
             this.#mode = { kind: 'band', band: { ...b.byHand }, label: `${this.#lo.toFixed(2)}–${this.#hi.toFixed(2)}` };
-            this.#sel.clear();
+            this.#clearSel();
             void this.#loadTiles(true);
         });
         exact(b.byHand, (n) => { queue.textContent = `→ Review queue ${fmt(n)}`; });
@@ -442,7 +471,7 @@ export class ReviewView {
         const lo = h('input', 'rv5-lo') as HTMLInputElement;
         lo.type = 'number'; lo.min = '0'; lo.max = '0.99'; lo.step = '0.05'; lo.value = this.#lo.toFixed(2);
         lo.title = 'Lower bound of the “by hand” band';
-        lo.addEventListener('change', () => { this.#lo = Math.min(this.#hi - 0.01, Math.max(0, Number(lo.value) || 0)); this.#renderCheck(); });
+        lo.addEventListener('change', () => { this.#lo = Math.min(this.#hi - 0.01, Math.max(0, Number(lo.value) || 0)); this.#clearSamples(); this.#renderCheck(); });
         const leave = h('span', 'rv5-muted', `leave open ${fmt(counts(b.leave))}`);
         exact(b.leave, (n) => { leave.textContent = `leave open ${fmt(n)}`; });
         const lw = h('span', 'rv5-lw'); lw.append('< ', lo);
@@ -450,8 +479,9 @@ export class ReviewView {
         sec2.appendChild(r3);
         el.appendChild(sec2);
         const note = h('div', 'rv5-note');
-        note.innerHTML = `Accepted become labels <b></b>, origin <i>${runLabel(this.#run)}</i>${accRate ? `, note <i>“accepted by sample, ${pct(accRate.p)}”</i>` : ''}. Undo as one step. Rejected stay as <b>absent</b> labels (useful for training).`;
+        note.innerHTML = `Accepted become labels <b></b>, origin <i></i>${accRate ? `, note <i>“accepted by sample, ${pct(accRate.p)}”</i>` : ''}. Undo as one step. Rejected stay as <b>absent</b> labels (useful for training).`;
         note.querySelector('b')!.textContent = name;
+        note.querySelector('i')!.textContent = runLabel(this.#run);   // may come from an imported file
         el.appendChild(note);
     }
 
@@ -463,7 +493,7 @@ export class ReviewView {
         this.#mode = { kind: 'sample', which };
         this.#samples[which] = null;
         this.#lastRates[which] = null;
-        this.#sel.clear();
+        this.#clearSel();
         void this.#loadTiles(true).then(() => { this.#renderCheck(); this.gridEl.focus(); });
     }
 
@@ -471,7 +501,7 @@ export class ReviewView {
         const t = this.#tiles[i];
         if (!t) return;
         if (e.shiftKey && this.#anchor != null) {
-            const [a, b] = [Math.min(this.#anchor, i), Math.max(this.#anchor, i)];
+            const [a, b] = [Math.min(this.#anchor, i), Math.min(this.#tiles.length - 1, Math.max(this.#anchor, i))];
             if (!e.ctrlKey && !e.metaKey) this.#sel.clear();
             for (let k = a; k <= b; k++) this.#sel.add(this.#tiles[k].id);
         } else if (e.ctrlKey || e.metaKey) {
@@ -527,9 +557,9 @@ export class ReviewView {
         }
     }
 
-    #dets(tiles: Tile[]): ReviewDet[] {
-        const runUid = this.#run!.uid;
-        return tiles.map((t) => ({ id: t.id, t0: t.t0, t1: t.t1, f0: t.f0, f1: t.f1, score: t.score, cls: this.#cls!, runUid }));
+    #dets(tiles: Tile[], run = this.#run!, cls = this.#cls!): ReviewDet[] {
+        const runUid = run.uid;
+        return tiles.map((t) => ({ id: t.id, t0: t.t0, t1: t.t1, f0: t.f0, f1: t.f1, score: t.score, cls, runUid }));
     }
 
     async #decideSel(d: Decision) {
@@ -537,9 +567,10 @@ export class ReviewView {
         if (!tiles.length || !this.#run) return;
         const m = this.#mode;
         const note = m.kind === 'sample' ? 'checked in sample' : 'checked in Review';
-        await this.#api.decide(this.#dets(tiles), d, note);
+        if (!await this.#api.decide(this.#dets(tiles), d, note)) return;   // not stored
         for (const t of tiles) t.state = d;
         // next tile after the last decided one, as in the editor's review strip
+        if (!tiles.every((t) => this.#tiles.includes(t))) { await this.#afterDecision(); return; }   // another list by now
         const last = Math.max(...tiles.map((t) => this.#tiles.indexOf(t)));
         const next = this.#tiles[last + 1];
         this.#sel.clear();
@@ -548,28 +579,31 @@ export class ReviewView {
     }
 
     async #acceptBand(band: Band, note: string) {
-        if (!this.#run || !this.#cls) return;
-        const ids = await this.#api.openIds(this.#run.id, this.#cls, band);
+        const run = this.#run, cls = this.#cls;   // what the button said, also if another species is chosen meanwhile
+        if (!run || !cls) return;
+        const ids = await this.#api.openIds(run.id, cls, band);
         if (!ids.length) return;
         // detections in pages (the band may hold thousands)
         const tiles: Tile[] = [];
         for (let off = 0; ; off += 1000) {
-            const page = await this.#api.tiles(this.#run.id, this.#cls, band, off, 1000);
+            const page = await this.#api.tiles(run.id, cls, band, off, 1000);
             tiles.push(...page.filter((t) => t.state === 'open'));
             if (page.length < 1000) break;
         }
-        await this.#api.decide(this.#dets(tiles), 'accepted', note);
+        await this.#api.decide(this.#dets(tiles, run, cls), 'accepted', note);
         await this.#afterDecision();
     }
 
     /** Refresh counts, histogram and tiles after a decision or an undo. */
     async #afterDecision() {
         if (!this.#run || !this.#cls) return;
+        const ctx = this.#ctx;
         const [species, hist, runs] = await Promise.all([
             this.#api.species(this.#run.id, 0).catch(() => this.#species),
             this.#api.histogram(this.#run.id, this.#cls, BINS).catch(() => this.#hist),
             this.#api.runs().catch(() => this.#runs),
         ]);
+        if (ctx !== this.#ctx) return;   // another species or run loads its own
         this.#species = species; this.#hist = hist; this.#runs = runs;
         this.#run = runs.find((r) => r.id === this.#run!.id) || this.#run;
         this.#api.badge?.(this.#run!.open);
@@ -579,9 +613,19 @@ export class ReviewView {
         } else {
             const focus = this.#focus, sel = new Set(this.#sel);
             const n = Math.max(PAGE, this.#tiles.length);
-            this.#tiles = []; this.#done = false;
-            const got = await this.#api.tiles(this.#run!.id, this.#cls, this.#band(), 0, n).catch(() => []);
-            this.#tiles = got; this.#done = got.length < n;
+            const gen = ++this.#tileGen;
+            this.#loading = false;
+            const run = this.#run!, cls = this.#cls, band = this.#band();
+            const got: Tile[] = [];
+            let end = false;
+            while (got.length < n && !end) {   // in pages: one answer is limited to 2000 tiles
+                const want = Math.min(1000, n - got.length);
+                const page = await this.#api.tiles(run.id, cls, band, got.length, want).catch(() => []);
+                if (gen !== this.#tileGen) return;
+                got.push(...page);
+                end = page.length < want;
+            }
+            this.#tiles = got; this.#done = end;
             this.#sel = new Set([...sel].filter((id) => got.some((t) => t.id === id)));
             this.#focus = focus;
             this.#renderGrid();

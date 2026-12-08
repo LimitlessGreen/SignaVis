@@ -35,7 +35,8 @@ export class JobsChip {
 
     /** A runner event arrived. */
     update(e: JobEvent) {
-        this.#live = e;
+        // another job ending (a queued one cancelled) leaves the running one shown
+        if (e.status === 'running' || this.#live?.status !== 'running' || this.#live.jobId === e.jobId) this.#live = e;
         this.#hasJobs = true;
         this.render();
         if (this.#pop) void this.fill();
@@ -173,7 +174,7 @@ export function openRunDialog(o: RunDialogOptions): Promise<BirdnetParams | null
             }
             finish(params);
         };
-        backdrop.addEventListener('keydown', (e) => { if (e.key !== 'Escape') e.stopPropagation(); });
+        backdrop.addEventListener('keydown', (e) => { if (e.key !== 'Escape' && e.key !== 'Tab') e.stopPropagation(); });
         document.body.append(backdrop);
         manager.open();
         setTimeout(() => ok.focus(), 0);

@@ -54,6 +54,7 @@ const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
     ("recording", "review_ms", "INTEGER"),
     ("label", "layer", "TEXT"),
     ("detection", "review", "TEXT"),
+    ("run_coverage", "done_at", "INTEGER"),
 ];
 
 /// Recorder wall time of a recording (ms, as if UTC): stored since `wall_ms` exists; for older rows

@@ -1649,8 +1649,8 @@ async function openProject() {
     projectAutosaver.schedule();  // first save = migration of the legacy session state
     return false;
   }
+  for (const r of project.recordings) _runsChecked.add(r.id);   // loadProject brought their runs (before applying: that opens one)
   applyWorkspaceProject(project);
-  for (const r of project.recordings) _runsChecked.add(r.id);   // loadProject brought their runs
   void countLegacyBirdnet(project);
   return true;
 }
@@ -1701,13 +1701,13 @@ async function loadFromCatalogOnOpen(entry) {
   _runsChecked.add(entry.id);
   if (!projectStore?.reloadFromCatalog) return;
   const [got] = await projectStore.reloadFromCatalog([toProjectRecording(entry)]).catch(() => [null]);
-  if (!got || (!got.own.length && !got.run)) return;
+  if (!got || (!got.own?.length && !got.run)) return;
   if (got.run && !state.labelSets.has(got.run.set.id)) state.labelSets.set(got.run.set.id, got.run.set);
   const isRun = (l) => String(l?.setId || '').startsWith('run:');
   const active = entry.id === recordingManager.activeId;
   const list = active ? state.labels : (entry.annotations || []);
   const hasOwn = list.some(isOwnLabel);
-  const next = [...list.filter((l) => !isRun(l) && (hasOwn || !isOwnLabel(l))), ...(hasOwn ? [] : got.own), ...(got.run ? got.run.labels : list.filter(isRun))];
+  const next = [...list.filter((l) => !isRun(l) && (hasOwn || !isOwnLabel(l))), ...(hasOwn ? [] : got.own ?? []), ...(got.run ? got.run.labels : list.filter(isRun))];
   if (active) labelStore.replaceAll(next);
   else recordingManager.update(entry.id, { annotations: next });
   syncToPlayer();
@@ -3533,7 +3533,7 @@ const birdnetPanel = new BirdNETPanel({
       return;
     }
     // Find or lazily create the shared BirdNET set
-    let birdnetSetId = [...state.labelSets.entries()].find(([, s]) => s.origin === 'BirdNET')?.[0];
+    let birdnetSetId = [...state.labelSets.entries()].find(([id, s]) => s.origin === 'BirdNET' && !String(id).startsWith('run:'))?.[0];   // run sets are not saved in the file
     if (!birdnetSetId) {
       const set = createLabelSet({ name: 'BirdNET', origin: 'BirdNET', locked: true });
       birdnetSetId = set.id;
@@ -4362,9 +4362,14 @@ if (isLite()) {
       watchEditorView(catalogView);
       void makeViewBar(catalogView).then((el) => spaces?.setBar(el));
       mountViewList();
+      ensureJobs();
     }
   };
-  openCatalogRecordingById = async (id) => openCatalogRecording(catalogRowPath(libRoot(), id));
+  openCatalogRecordingById = async (id) => {
+    const entry = await openCatalogRecording(catalogRowPath(libRoot(), id));
+    if (entry) noteOpened({ id }, entry);
+    return entry;
+  };
   /** Opening a catalog recording marks it "open" in the review (never undoes "done"). */
   function noteOpened(row, entry) {
     const root = libRoot();
@@ -6239,22 +6244,23 @@ async function decideInReview(logic, invoke, dets, d, note) {
   const root = catalogView?.projectRoot;
   if (!root || !dets.length) return 0;
   await projectAutosaver?.flush();   // edits in the editor go first; the reload below starts from them
+  if (projectAutosaver?.hasUnsavedChanges) {
+    // the reload would put the catalog's older labels over them
+    await appAlert('Changes in the editor could not be saved, so nothing was decided. Solve that first, then try again.', { title: 'Review' });
+    return 0;
+  }
   const info = await invoke('review_detections', { projectRoot: root, ids: dets.map((x) => x.id) });
   const recOf = new Map(info.map((x) => [x.tile.id, x.tile.recordingId]));
-  const reviewOf = new Map(info.map((x) => [x.tile.id, null]));
+  const reviewOf = new Map(info.map((x) => [x.tile.id, x.review ?? null]));
   const existing = await invoke('catalog_labels_for_detections', { projectRoot: root, ids: dets.map((x) => x.id) });
-  // the current review state is in the tiles' state (open / rejected / unsure / accepted)
-  const full = dets.map((x) => ({ ...x, recordingId: recOf.get(x.id), review: x.review ?? reviewOf.get(x.id) ?? null }))
+  const full = dets.map((x) => ({ ...x, recordingId: recOf.get(x.id), review: reviewOf.get(x.id) ?? null }))
     .filter((x) => x.recordingId != null);
   const plan = logic.planDecision(full, d, existing, {
     name: localizeSpeciesName(dets[0].cls, dets[0].cls) || dets[0].cls,
     layer: activeLayerId(state.labelSets), author: annotatorProfile.name || '', note,
   });
-  const apply = async (p) => {
-    if (p.remove.length) await invoke('catalog_labels_remove', { projectRoot: root, uids: p.remove });
-    if (p.add.length) await invoke('catalog_labels_add', { projectRoot: root, setUid: 'own', setName: 'Mine', items: p.add });
-    if (p.reviews.length) await invoke('catalog_detection_reviews', { projectRoot: root, changes: p.reviews });
-  };
+  const apply = (p) => invoke('catalog_review_apply', { projectRoot: root, setUid: 'own', setName: 'Mine',
+    remove: p.remove, add: p.add, reviews: p.reviews });
   await apply(plan);
   const touched = [...new Set(full.map((x) => x.recordingId))];
   await reloadProjectRecordings();
@@ -6283,7 +6289,8 @@ async function reloadProjectRecordings() {
     const active = entry.id === recordingManager.activeId;
     const list = active ? state.labels : (entry.annotations || []);
     const others = list.filter((l) => !isOwnLabel(l) && !isRun(l));
-    const next = [...others, ...got.own, ...(got.run ? got.run.labels : list.filter(isRun))];
+    // own labels the catalog does not hold (file not known to it) stay as they are
+    const next = [...others, ...(got.own ?? list.filter(isOwnLabel)), ...(got.run ? got.run.labels : list.filter(isRun))];
     if (active) labelStore.replaceAll(next);
     else recordingManager.update(entry.id, { annotations: next });
   });
@@ -6399,7 +6406,8 @@ async function installTopMenus(shell) {
   settingsBtn.addEventListener('click', () => {
     show(below(settingsBtn), settingsMenu(settingsContext()), (id, at) => settingsActions[id]?.(at));
   });
-  if (catalogView) void installJobs(settingsBtn).catch((e) => console.warn('[jobs] not available:', e));
+  jobsAnchor = settingsBtn;
+  ensureJobs();
   void installCommandPalette(shell, settingsBtn, { projectMenu: () => projectMenu(projectContext()), settingsMenu: () => settingsMenu(settingsContext()),
     projectActions, settingsActions, menuAt: () => below(settingsBtn) })
     .then((palette) => installAssistantTools(shell, palette))
@@ -6408,6 +6416,14 @@ async function installTopMenus(shell) {
 
 // ── Lite: task queue ("Run BirdNET on view", phase 4) ──
 let runBirdnetOnView = null;
+let jobsAnchor = null;       // top-bar button the Tasks chip goes before
+let jobsInstalled = false;
+/** Install the task queue once there is a catalog: at start, or after the first import. */
+function ensureJobs() {
+  if (jobsInstalled || !jobsAnchor || !catalogView) return;
+  jobsInstalled = true;
+  void installJobs(jobsAnchor).catch((e) => { jobsInstalled = false; console.warn('[jobs] not available:', e); });
+}
 async function installJobs(beforeEl) {
   const [{ JobsChip, openRunDialog }, { endText }, { invoke }, { listen }] = await Promise.all([
     import('../../ui/components/jobs/jobs-chip.ts'), import('../lite/jobs.ts'),

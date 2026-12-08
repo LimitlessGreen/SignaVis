@@ -358,7 +358,11 @@ pub(crate) fn decode_mono(path: &Path) -> Result<(Vec<f32>, u32), String> {
         }
         let decoded = match decoder.decode(&packet) {
             Ok(d) => d,
-            Err(SErr::DecodeError(_)) => continue,
+            Err(SErr::DecodeError(_)) => {
+                // a broken packet becomes silence, so everything after it keeps its time
+                mono.resize(mono.len() + packet.dur() as usize, 0.0);
+                continue;
+            }
             Err(e) => return Err(e.to_string()),
         };
         let spec = *decoded.spec();
