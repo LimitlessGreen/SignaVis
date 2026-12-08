@@ -37,7 +37,8 @@ export interface MapDialogOptions {
     /** Common name of a detection class ('' if unknown); the scientific name is shown beside it. */
     className?: (cls: string) => string;
     /** Filter the library to recordings with this species (detections of that run, at least that score). */
-    onSpecies?: (cls: string, runId: number, minScore: number) => void;
+    /** `runId` null: the species over all runs (as filtered). */
+    onSpecies?: (cls: string, runId: number | null, minScore: number) => void;
     /** Positions changed (track import/delete). */
     onChanged: () => void;
     /** Placed in a panel (Lite spaces): map only, area and tracks behind small buttons on it. */
@@ -140,6 +141,7 @@ export class MapDialog {
 
     #disposed = false;
     #resize: ResizeObserver | null = null;
+    #profileGen = 0;
     #trackGen = 0;
     #areaActive = false;
 
@@ -349,7 +351,7 @@ export class MapDialog {
                 case 'track-profile': await this.#showProfile(Number(b.closest<HTMLElement>('[data-track]')!.dataset.track)); return;
                 case 'profile-close': this.#closeProfile(); return;
                 case 'species': {
-                    this.#o.onSpecies?.(b.dataset.cls!, Number(b.dataset.run), this.#minScore);
+                    this.#o.onSpecies?.(b.dataset.cls!, b.dataset.run ? Number(b.dataset.run) : null, this.#minScore);
                     return;
                 }
                 case 'track-zoom': this.#zoomTrack(Number(b.closest<HTMLElement>('[data-track]')!.dataset.track)); return;
@@ -486,10 +488,9 @@ export class MapDialog {
               + (d.total > d.detections.length ? ` — the best ${d.detections.length.toLocaleString()} are shown` : '')
               + '. Dashed: position of the recording.';
         host.innerHTML = d.classes.length ? `<ul class="lib-map-species">${d.classes.slice(0, 30).map(([c, n]) => {
-            const run = d.detections.find((x) => x.class === c)?.runId;
             const label = esc(this.#name(c));
             return `<li><span class="lib-map-sp-img" style="border-color:${this.#color(c)}">${this.#img(c, '')}</span>
-              ${run != null && this.#o.onSpecies ? `<button class="lib-link" data-act="species" data-cls="${esc(c)}" data-run="${run}" title="${esc(c)} — show recordings with this species">${label}</button>` : label}
+              ${this.#o.onSpecies ? `<button class="lib-link" data-act="species" data-cls="${esc(c)}" title="${esc(c)} — show recordings with this species">${label}</button>` : label}
               <span class="lib-hint">${n.toLocaleString()}</span></li>`;
         }).join('')}</ul>${d.classes.length > 30 ? `<p class="lib-hint">… and ${d.classes.length - 30} more (grey)</p>` : ''}` : '';
     }
@@ -497,10 +498,11 @@ export class MapDialog {
     // ── Elevation profile ──────────────────────────────────────────
 
     async #showProfile(id: number) {
+        const gen = ++this.#profileGen;
+        const data = await catalogApi.trackProfile(this.#o.projectRoot, id);
+        if (this.#disposed || gen !== this.#profileGen) return;   // closed or another track meanwhile
         const i = this.#tracks.findIndex((t) => t.id === id);
         if (i < 0) return;
-        const data = await catalogApi.trackProfile(this.#o.projectRoot, id);
-        if (this.#disposed) return;
         this.#profile = { track: this.#tracks[i], color: TRACK_COLORS[i % TRACK_COLORS.length], data };
         this.el.classList.add('has-profile');
         this.#drawProfile();
@@ -509,6 +511,7 @@ export class MapDialog {
     }
 
     #closeProfile() {
+        this.#profileGen++;
         this.#profile = null;
         this.el.classList.remove('has-profile');
         const sec = this.el.querySelector<HTMLElement>('.lib-map-profile')!;

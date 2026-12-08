@@ -34,7 +34,7 @@ export const catalogApi = {
     onlineConnect: (projectRoot: string, address: string, user: string | undefined, intervalMin: number) =>
         call<OnlineSource[]>('online_connect', { projectRoot, address, user: user ?? null, intervalMin }),
     onlineSetInterval: (id: string, intervalMin: number) => call<void>('online_set_interval', { id, intervalMin }),
-    onlineSyncNow: (id: string) => call<number>('online_sync_now', { id }),
+    onlineSyncNow: (id: string) => call<{ sessions: number; warning: string | null }>('online_sync_now', { id }),
     onlineDisconnect: (id: string) => call<void>('online_disconnect', { id }),
     birdnetLiveDavForget: (address: string, user?: string) => call<void>('birdnet_live_webdav_forget', { address, user }),
     /** Where the project's recordings came from (folders, online folders, phones). */

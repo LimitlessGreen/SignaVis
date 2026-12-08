@@ -270,12 +270,12 @@ export class LibraryView {
             if (p.error) this.#setStats(`Analysing files stopped: ${p.error} (start it again to continue)`);
             if (p.finished) void this.#loadIntegrity(); else this.#renderIntegrity();
         }).then((u) => { if (this.#disposed) u(); else this.#unlisten = u; }).catch(() => {});
-        // Sessions that phones uploaded to Lite were imported in the background.
+        // Sessions from phones or a connected online folder were imported in the background.
         void catalogApi.onDropImported((p) => {
             if (p.projectRoot !== this.#o.projectRoot) return;
             if (p.error) { this.#setStats(`Import of phone uploads failed: ${p.error}`); return; }
             if (p.report?.sessions) {
-                this.#setStats(`Phone uploads: ${bnlImportSummary(p.report)}`);
+                this.#setStats(`${p.origin ?? 'Phone uploads'}: ${bnlImportSummary(p.report)}`);
                 this.#afterImport();
             }
         }).then((u) => { if (this.#disposed) u(); else this.#unlistenDrop = u; }).catch(() => {});
@@ -1330,7 +1330,8 @@ export class LibraryView {
             onArea: (bbox: [number, number, number, number]) => set({ ...this.#v.filter, bbox }),
             onSite: (id: number) => set({ ...this.#v.filter, siteIds: [id], bbox: null }),
             onWithoutPosition: () => set({ ...this.#v.filter, hasPosition: false, bbox: null }),
-            onSpecies: (cls: string, runId: number, minScore: number) => set({ ...this.#v.filter, detection: { runId, class: cls, minScore } }),
+            onSpecies: (cls: string, runId: number | null, minScore: number) => set({ ...this.#v.filter,
+                detection: { runId: runId ?? this.#v.filter.detection?.runId ?? null, class: cls, minScore } }),
             onChanged: () => void this.reload({ keepPicks: true }),
         };
     }

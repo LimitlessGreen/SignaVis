@@ -70,7 +70,10 @@ export class ReceiveDialog {
         this.el.addEventListener('input', (e) => this.#onInput(e));
         this.el.addEventListener('change', (e) => this.#onInput(e));
         this.el.addEventListener('keydown', (e) => {
-            if (e.key === 'Escape' && this.#inviting) { e.stopPropagation(); this.#inviting = null; this.#render(); }
+            if (e.key === 'Escape' && this.#inviting) {
+                e.stopPropagation();
+                if (!this.#busy) { this.#inviting = null; this.#render(); }   // being created: it would come back
+            }
             if (e.key === 'Enter' && this.#inviting === 'form' && (e.target as HTMLElement).dataset.k === 'label') void this.#createInvite();
         });
         void this.#refresh(true);
@@ -126,10 +129,22 @@ export class ReceiveDialog {
         this.#busy = false; this.#render();
     }
 
+    /** Lite already receives for other projects, at this address: their invites point there, so this one joins. */
+    #joining(): { host: string; port: number; projects: number } | null {
+        const s = this.#st;
+        return s && !s.running && s.projects > 0 && s.host ? { host: s.host, port: s.port, projects: s.projects } : null;
+    }
+
+    async #start(): Promise<DropStatus> {
+        this.#st = await catalogApi.dropStatus(this.#o.projectRoot);   // it may have started elsewhere meanwhile
+        const j = this.#joining();
+        return catalogApi.dropStart(this.#o.projectRoot, j?.host ?? this.#host, j?.port ?? this.#port);
+    }
+
     async #setReceiving(on: boolean) {
         if (on) {
             await this.#run('Starting…', async () => {
-                this.#st = await catalogApi.dropStart(this.#o.projectRoot, this.#host, this.#port);
+                this.#st = await this.#start();
                 this.#status = '';
             });
         } else {
@@ -145,7 +160,7 @@ export class ReceiveDialog {
         if (this.#busy) return;
         await this.#run('Creating invite…', async () => {
             if (!this.#st?.running) {
-                this.#st = await catalogApi.dropStart(this.#o.projectRoot, this.#host, this.#port);
+                this.#st = await this.#start();
                 this.#o.onState?.();
             }
             this.#inviting = await catalogApi.dropInvite(this.#o.projectRoot, this.#label, this.#audio, this.#wifi);
@@ -273,7 +288,9 @@ export class ReceiveDialog {
     }
 
     #render() {
+        const open = [...this.el.querySelectorAll<HTMLDetailsElement>('details')].map((d) => d.open);
         const s = this.#st;
+        const joining = this.#joining();
         const on = !!s?.running;
         const invites = s?.invites ?? [];
         const active = invites.filter((i) => !i.revoked);
@@ -298,8 +315,8 @@ export class ReceiveDialog {
                 : '<p class="lib-hint">No phones yet. Invite one: the BirdNET Live app scans a QR code and uploads its sessions here.</p>'}
             </div>
             <details class="lib-phones-more">
-              <summary>Network: ${on && s?.url ? esc(s.url) : `${esc(this.#host)}:${this.#port}`}</summary>
-              ${on ? '<p class="lib-hint">Turn receiving off to change address or port.</p>' : `
+              <summary>Network: ${on && s?.url ? esc(s.url) : joining ? `${esc(joining.host)}:${joining.port}` : `${esc(this.#host)}:${this.#port}`}</summary>
+              ${on ? '<p class="lib-hint">Turn receiving off to change address or port.</p>' : joining ? `<p class="lib-hint">Lite already receives here for ${joining.projects === 1 ? 'another project' : `${joining.projects} other projects`}; this project joins at the same address.</p>` : `
                 <label class="lib-field"><span>Network address of this computer</span>
                   <select class="field-select" data-k="host">${addrs.map((a) => `<option${a === this.#host ? ' selected' : ''}>${esc(a)}</option>`).join('')}</select></label>
                 <label class="lib-field"><span>Port</span><input class="input" type="number" min="1024" max="65535" data-k="port" value="${this.#port}"></label>`}
@@ -321,5 +338,6 @@ export class ReceiveDialog {
             <div class="lib-phones-recent">${this.#recentHtml()}</div>
           </aside>
           ${this.#inviteHtml()}`;
+        this.el.querySelectorAll<HTMLDetailsElement>('details').forEach((d, i) => { d.open = open[i] ?? false; });
     }
 }

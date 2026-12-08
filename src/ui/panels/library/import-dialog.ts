@@ -61,6 +61,7 @@ export class ImportDialog {
     /** Folder and profile the preview was made for; Import needs a preview of the current ones. */
     #previewFor = '';
     #previewSeq = 0;
+    #scanSeq = 0;
     /** The user changed the form: a saved profile that finishes loading late does not replace it. */
     #touched = false;
     #status = '';
@@ -130,6 +131,7 @@ export class ImportDialog {
         this.#touched = true;
         this.#source = p;
         this.#previewSeq++;   // a preview of the old folder still running is dropped
+        const scan = ++this.#scanSeq;   // so is a scan
         this.#rootName = p.split(/[\\/]/).filter(Boolean).pop() || 'source';
         this.#status = 'Scanning folder…';
         this.#bnl = null;
@@ -137,10 +139,14 @@ export class ImportDialog {
         this.#render();
         try {
             const bnl = await catalogApi.birdnetLiveScan(p).catch(() => null);
+            if (scan !== this.#scanSeq) return;
             this.#bnl = bnl?.bundles.length ? bnl : null;
             if (this.#bnl) { this.#status = ''; this.#render(); return; }
-            this.#suggestions = await catalogApi.suggest(p, true);
+            const sug = await catalogApi.suggest(p, true);
+            if (scan !== this.#scanSeq) return;
+            this.#suggestions = sug;
         } catch (err) {
+            if (scan !== this.#scanSeq) return;
             this.#suggestions = [];
             this.#status = `Error: ${err}`;
         }
@@ -212,15 +218,18 @@ export class ImportDialog {
         } else if (act === 'online-sync' || act === 'online-off') {
             const id = (e.target as HTMLElement).closest<HTMLElement>('[data-id]')!.dataset.id!;
             if (act === 'online-off') {
-                await catalogApi.onlineDisconnect(id).catch((err) => { this.#status = `${err}`; });
-                this.#status = 'Disconnected. Recordings imported from it stay in the project.';
+                try {
+                    await catalogApi.onlineDisconnect(id);
+                    this.#status = 'Disconnected. Recordings imported from it stay in the project.';
+                } catch (err) { this.#status = `Still connected: ${err}`; }
             } else {
                 const c = this.#online.find((x) => x.id === id);
                 if (c) c.fetching = true;
                 this.#renderOnline();
                 try {
-                    const n = await catalogApi.onlineSyncNow(id);
+                    const { sessions: n, warning } = await catalogApi.onlineSyncNow(id);
                     this.#status = n ? `${n} new ${n === 1 ? 'session' : 'sessions'} imported.` : 'No new sessions.';
+                    if (warning) this.#status += ` ${warning}`;
                     if (n) this.#o.onImported({ sessions: n } as BnlImportReport);
                 } catch (err) { this.#status = `${err}`; }
             }
@@ -294,7 +303,8 @@ export class ImportDialog {
         if (t.dataset.k) this.#touched = true;
         const p = this.#profile;
         // Any change of folder or profile makes the shown preview stale: Import waits for a new one.
-        queueMicrotask(() => this.#renderPreviewArea());
+        // (Not in the online-folder form: it has no preview.)
+        if (!this.#dav && !t.dataset.onlineInterval) queueMicrotask(() => this.#renderPreviewArea());
         if (t.dataset.onlineInterval && e.type === 'change') {
             const id = t.dataset.onlineInterval;
             void catalogApi.onlineSetInterval(id, Number(t.value)).then(() => this.#loadOnline())
@@ -529,6 +539,7 @@ export class ImportDialog {
 
     /** Preview, status and the import button; leaves the form (and its focus) alone. */
     #renderPreviewArea() {
+        if (this.#dav) { this.#renderStatus(); return; }   // the list of connected folders is there
         const pv = this.el.querySelector('.lib-import-preview');
         if (pv) pv.innerHTML = this.#renderPreview();
         const btn = this.el.querySelector<HTMLButtonElement>('[data-act="run-import"]');

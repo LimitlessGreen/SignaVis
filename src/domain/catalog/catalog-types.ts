@@ -77,7 +77,9 @@ export interface ReceiverSettings {
 }
 export type ReceiverSettingsPatch = Partial<Pick<ReceiverSettings, 'keepInBackground' | 'startAtLogin' | 'notify' | 'pauseAfterDays'>>;
 export interface DropNewInvite { id: string; label: string; link: string; qrSvg: string }
-export interface DropImported { projectRoot: string; report?: BnlImportReport | null; error?: string | null }
+export interface DropImported { projectRoot: string; report?: BnlImportReport | null; error?: string | null;
+    /** The online folder it came from; none: phones. */
+    origin?: string | null }
 export interface BnlScan { bundles: BnlBundle[]; registrations: BnlRegistration[]; olderCopies: number }
 /** Where recordings came from: one per root (src-tauri/crates/aw-catalog/src/sources.rs). */
 export interface SourceInfo {
