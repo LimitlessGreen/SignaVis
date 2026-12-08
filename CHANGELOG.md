@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
-## [1.4.7] - Unreleased
+## [1.4.7] - 2026-12-08
 
 ### Added
 - **Group strips for crowded detections**: in a read-only player with
