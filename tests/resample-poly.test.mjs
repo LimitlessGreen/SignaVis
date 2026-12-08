@@ -23,3 +23,9 @@ test('resamplePoly: same rate is a no-op', () => {
     const x = new Float32Array([1, 2, 3]);
     assert.equal(resamplePoly(x, 32000, 32000), x);
 });
+
+test('resamplePolyAsync gives the same samples as resamplePoly', async () => {
+    const { resamplePoly, resamplePolyAsync } = await import('../src/shared/resamplePoly.ts');
+    const x = Float32Array.from({ length: 9000 }, (_, i) => Math.sin(i / 7));
+    assert.deepEqual(await resamplePolyAsync(x, 32000, 44100, 1000), resamplePoly(x, 32000, 44100));
+});

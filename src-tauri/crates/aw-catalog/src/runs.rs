@@ -82,17 +82,39 @@ pub fn target(cat: &Catalog, id: i64) -> Result<Option<RecTarget>> {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Det { pub t0: f64, pub t1: f64, pub f0: Option<f64>, pub f1: Option<f64>, pub class: String, pub score: f64 }
 
+/// Highest detection id so far. Results are replaced by inserting the new ones first and then dropping
+/// the old ones up to this id: SQLite would hand deleted ids out again, and labels in the editor
+/// may still name them.
+pub(crate) fn last_detection_id(conn: &rusqlite::Connection) -> Result<i64> {
+    Ok(conn.query_row("SELECT COALESCE(MAX(id), 0) FROM detection", [], |r| r.get(0))?)
+}
+
+/// Drop a run's detections of one recording up to `last`; labels that accepted them lose the link.
+pub(crate) fn drop_detections(conn: &rusqlite::Connection, run_id: i64, recording_id: i64, last: i64) -> Result<()> {
+    conn.execute("UPDATE label SET detection_id = NULL WHERE detection_id IN
+                  (SELECT id FROM detection WHERE run_id = ?1 AND recording_id = ?2 AND id <= ?3)", params![run_id, recording_id, last])?;
+    conn.execute("DELETE FROM detection WHERE run_id = ?1 AND recording_id = ?2 AND id <= ?3", params![run_id, recording_id, last])?;
+    Ok(())
+}
+
+pub(crate) fn mark_covered(conn: &rusqlite::Connection, run_id: i64, recording_id: i64) -> Result<()> {
+    conn.execute("INSERT INTO run_coverage(run_id, recording_id, done_at) VALUES (?1, ?2, ?3)
+                  ON CONFLICT(run_id, recording_id) DO UPDATE SET done_at = excluded.done_at", params![run_id, recording_id, now_ms()])?;
+    Ok(())
+}
+
 /// Replace the run's detections for one recording and mark it covered (one transaction:
 /// an interrupted job never leaves half a recording).
 pub fn store_results(cat: &mut Catalog, run_id: i64, recording_id: i64, dets: &[Det]) -> Result<()> {
     let tx = cat.conn.transaction()?;
-    tx.execute("DELETE FROM detection WHERE run_id = ?1 AND recording_id = ?2", params![run_id, recording_id])?;
+    let last = last_detection_id(&tx)?;
     {
         let mut ins = tx.prepare_cached(
             "INSERT INTO detection(run_id, recording_id, t0, t1, f0, f1, class, score) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)")?;
         for d in dets { ins.execute(params![run_id, recording_id, d.t0, d.t1, d.f0, d.f1, d.class, d.score])?; }
     }
-    tx.execute("INSERT OR IGNORE INTO run_coverage(run_id, recording_id) VALUES (?1, ?2)", params![run_id, recording_id])?;
+    drop_detections(&tx, run_id, recording_id, last)?;
+    mark_covered(&tx, run_id, recording_id)?;
     tx.commit()?;
     Ok(())
 }
@@ -213,8 +235,10 @@ mod tests {
         let d = Det { t0: 0.0, t1: 3.0, f0: None, f1: None, class: "Dryocopus martius".into(), score: 0.9 };
         store_results(&mut cat, a, r1, &[d.clone(), Det { class: "Parus major".into(), ..d.clone() }]).unwrap();
         assert_eq!(uncovered(&cat, a, &[r1, r2]).unwrap(), vec![r2]);
+        let before = last_detection_id(&cat.conn).unwrap();
         // again for the same recording: replaced, not doubled
         store_results(&mut cat, a, r1, &[d]).unwrap();
+        assert!(last_detection_id(&cat.conn).unwrap() > before, "ids of replaced detections are not reused");
         let runs = list_runs(&cat).unwrap();
         let info = runs.iter().find(|r| r.id == a).unwrap();
         assert_eq!((info.recordings, info.detections), (1, 1));

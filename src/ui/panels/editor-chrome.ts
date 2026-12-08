@@ -28,7 +28,8 @@ export function sunHint(startMs: number | null | undefined, lat: number | null |
         const ms = day0 + d * 86_400_000;
         const date = new Date(ms).toISOString().slice(0, 10);
         const c = crossing(lat, lon, dayOfYear(date), SUN_ALT.horizon, 0, daysInYear(Number(date.slice(0, 4))));
-        if (typeof c === 'string') return null;
+        // polar on the day itself: no hint; on a neighbouring day: the other days' events may do
+        if (typeof c === 'string') { if (d === 0) return null; continue; }
         events.push({ ms: ms + c.rise * 60_000, kind: 'sunrise' }, { ms: ms + c.set * 60_000, kind: 'sunset' });
     }
     events.sort((a, b) => a.ms - b.ms);

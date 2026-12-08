@@ -14,7 +14,7 @@
 
 use aw_catalog::{Catalog, machine_name, query::Filter, runs};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -38,10 +38,18 @@ const MODEL_FILES: [&str; 6] = [
 
 #[derive(Default)]
 pub struct JobsState {
-    running: Arc<AtomicBool>,
+    runner: Arc<Mutex<Runner>>,
     cancel: Arc<AtomicBool>,
-    /// Job the runner works on now (for cancel).
-    current: Arc<Mutex<Option<i64>>>,
+}
+
+/// Lock order: `Runner` before a catalog (claiming, cancelling and stopping must not overlap).
+#[derive(Default)]
+struct Runner {
+    running: bool,
+    /// Job worked on now: job ids are counted per project.
+    current: Option<(String, i64)>,
+    /// Projects that may have queued jobs, the one worked on first.
+    projects: VecDeque<(String, Arc<Mutex<Catalog>>)>,
 }
 
 fn err(e: impl std::fmt::Display) -> String { e.to_string() }
@@ -195,11 +203,12 @@ pub async fn runs_list(cat_state: tauri::State<'_, CatalogState>, project_root: 
 #[tauri::command]
 pub async fn jobs_cancel(app: tauri::AppHandle, cat_state: tauri::State<'_, CatalogState>, jobs: tauri::State<'_, JobsState>,
     project_root: String, id: i64) -> Result<(), String> {
-    if *jobs.current.lock().map_err(err)? == Some(id) {
+    let cat = cat_state.get(&project_root)?;
+    let runner = jobs.runner.lock().map_err(err)?;
+    if runner.current.as_ref().is_some_and(|(root, job)| *root == project_root && *job == id) {
         jobs.cancel.store(true, Ordering::SeqCst);
         return Ok(());
     }
-    let cat = cat_state.get(&project_root)?;
     let c = cat.lock().map_err(err)?;
     if runs::job(&c, id).map_err(err)?.is_some_and(|j| j.status == "queued") {
         runs::set_job(&c, id, "cancelled", 0.0).map_err(err)?;
@@ -214,25 +223,27 @@ pub async fn jobs_resume(app: tauri::AppHandle, cat_state: tauri::State<'_, Cata
     project_root: String) -> Result<usize, String> {
     let cat = cat_state.get(&project_root)?;
     let (n, queued) = {
+        let runner = jobs.runner.lock().map_err(err)?;
         let c = cat.lock().map_err(err)?;
-        let n = if jobs.running.load(Ordering::SeqCst) { 0 } else { runs::requeue_interrupted(&c).map_err(err)? };
+        let n = if runner.current.as_ref().is_some_and(|(root, _)| *root == project_root) { 0 } else { runs::requeue_interrupted(&c).map_err(err)? };
         (n, runs::next_queued(&c).map_err(err)?.is_some())
     };
     if queued { kick(app, cat, &jobs, project_root); }
     Ok(n)
 }
 
-/// Start the runner unless it runs; it takes queued jobs until none is left.
+/// Start the runner unless it runs; it takes queued jobs, project by project, until none is left.
 fn kick(app: tauri::AppHandle, cat: Arc<Mutex<Catalog>>, jobs: &JobsState, project_root: String) {
-    if jobs.running.swap(true, Ordering::SeqCst) { return; }
-    let (running, cancel, current) = (jobs.running.clone(), jobs.cancel.clone(), jobs.current.clone());
+    let (runner, cancel) = (jobs.runner.clone(), jobs.cancel.clone());
+    {
+        let Ok(mut r) = runner.lock() else { return };
+        if !r.projects.iter().any(|(root, _)| *root == project_root) { r.projects.push_back((project_root, cat)); }
+        if r.running { return; }
+        r.running = true;
+    }
     tauri::async_runtime::spawn_blocking(move || {
         let mut model: Option<aw_birdnet::BirdNet> = None;
-        loop {
-            let next = cat.lock().ok().and_then(|c| runs::next_queued(&c).ok().flatten());
-            let Some(job) = next else { break };
-            cancel.store(false, Ordering::SeqCst);
-            if let Ok(mut c) = current.lock() { *c = Some(job.id); }
+        while let Some((project_root, cat, job)) = claim(&runner, &cancel) {
             let r = run_birdnet_job(&app, &cat, &project_root, &job, &mut model, &cancel);
             if let Err(e) = r {
                 eprintln!("[jobs] job {} failed: {e}", job.id);
@@ -240,10 +251,29 @@ fn kick(app: tauri::AppHandle, cat: Arc<Mutex<Catalog>>, jobs: &JobsState, proje
                 let _ = app.emit(JOBS_EVENT, JobEvent { project_root: project_root.clone(), job_id: job.id,
                     status: "failed".into(), error: Some(e), ..Default::default() });
             }
-            if let Ok(mut c) = current.lock() { *c = None; }
+            if let Ok(mut r) = runner.lock() { r.current = None; }
         }
-        running.store(false, Ordering::SeqCst);
     });
+}
+
+/// Next job, marked running; None (and the runner marked stopped) when no project has one left.
+fn claim(runner: &Mutex<Runner>, cancel: &AtomicBool) -> Option<(String, Arc<Mutex<Catalog>>, runs::JobInfo)> {
+    let mut r = runner.lock().ok()?;
+    while let Some((root, cat)) = r.projects.front().cloned() {
+        let job = cat.lock().ok().and_then(|c| {
+            let job = runs::next_queued(&c).ok().flatten()?;
+            runs::set_job(&c, job.id, "running", job.progress).ok()?;
+            Some(job)
+        });
+        if let Some(job) = job {
+            cancel.store(false, Ordering::SeqCst);
+            r.current = Some((root.clone(), job.id));
+            return Some((root, cat, job));
+        }
+        r.projects.pop_front();
+    }
+    r.running = false;
+    None
 }
 
 /// Local calendar day of a UTC start → BirdNET geo week (1–48).
@@ -284,7 +314,6 @@ fn run_birdnet_job(app: &tauri::AppHandle, cat: &Arc<Mutex<Catalog>>, project_ro
     let (run_id, todo) = {
         let c = cat.lock().map_err(err)?;
         let run_id = runs::ensure_run(&c, &spec).map_err(err)?;
-        runs::set_job(&c, job.id, "running", job.progress).map_err(err)?;
         (run_id, runs::uncovered(&c, run_id, &target.ids).map_err(err)?)
     };
     ev.skipped = target.ids.len() - todo.len();
@@ -354,7 +383,27 @@ fn run_birdnet_job(app: &tauri::AppHandle, cat: &Arc<Mutex<Catalog>>, project_ro
 
 #[cfg(test)]
 mod tests {
-    use super::geo_week_of;
+    use super::*;
+
+    #[test]
+    fn jobs_of_every_project_are_claimed_and_cancelled_ones_are_not() {
+        let cat = || Arc::new(Mutex::new(Catalog::open_in_memory().unwrap()));
+        let (a, b) = (cat(), cat());
+        let runner = Mutex::new(Runner { running: true, ..Default::default() });
+        for (root, c) in [("a", &a), ("b", &b)] {
+            let g = c.lock().unwrap();
+            runs::create_job(&g, "birdnet", "{}", "{}").unwrap();
+            let gone = runs::create_job(&g, "birdnet", "{}", "{}").unwrap();
+            runs::set_job(&g, gone, "cancelled", 0.0).unwrap();
+            runner.lock().unwrap().projects.push_back((root.into(), c.clone()));
+        }
+        let cancel = AtomicBool::new(true);
+        assert_eq!(claim(&runner, &cancel).unwrap().0, "a");
+        assert!(!cancel.load(Ordering::SeqCst));
+        assert_eq!(claim(&runner, &cancel).unwrap().0, "b");
+        assert!(claim(&runner, &cancel).is_none());
+        assert!(!runner.lock().unwrap().running, "the next kick starts a new runner");
+    }
 
     #[test]
     fn geo_week_uses_the_local_day() {

@@ -226,3 +226,11 @@ test('class: display names resolve to the scientific name, stored ones are corre
     assert.equal(shell.labels.get('/p/a.wav')[0].class, 'Erithacus rubecula');
     assert.equal(store.setClassResolver(resolve), false);
 });
+
+test('toRow: an adopted BirdNET window without fullBand flag has no band; an explicit box keeps it', async () => {
+    const { toRow } = await import('../src/domain/project/catalogLabels.ts');
+    const l = { id: 'a', start: 0, end: 3, freqMin: 0, freqMax: 24000, label: 'x', adoptedFrom: { id: 'bn_1', origin: 'BirdNET' } };
+    assert.deepEqual([toRow(l).f0, toRow(l).f1], [null, null]);
+    assert.equal(toRow({ ...l, fullBand: false }).f1, 24000);
+    assert.equal(toRow({ ...l, adoptedFrom: undefined }).f1, 24000);
+});

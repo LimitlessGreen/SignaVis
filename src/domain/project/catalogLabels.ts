@@ -47,7 +47,8 @@ const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : n
 export type ClassResolver = (name: string) => string | null;
 
 export function toRow(l: any, resolveClass?: ClassResolver | null): LabelRow {
-    const full = !!l.fullBand;
+    // adopted BirdNET windows saved before 'fullBand' existed have no flag (main.js isFullBandOwn)
+    const full = l.fullBand ?? (l.adoptedFrom?.origin === 'BirdNET' && !l.adoptedFrom.box);
     const origin = l.adoptedFrom?.origin;
     const source = l.adoptedFrom?.id ? 'accepted' : origin === 'Similar' ? 'agile' : 'manual';
     return {

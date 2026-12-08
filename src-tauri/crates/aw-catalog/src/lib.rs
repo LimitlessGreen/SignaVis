@@ -61,6 +61,7 @@ const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
     ("detection", "lon", "REAL"),
     ("detection", "alt", "REAL"),
     ("import_batch", "source_id", "INTEGER REFERENCES source(id)"),
+    ("run_coverage", "done_at", "INTEGER"),
 ];
 
 /// Recorder wall time of a recording (ms, as if UTC): stored since `wall_ms` exists; for older rows

@@ -359,9 +359,9 @@ export class LabelModal {
         tb.append(this.playBtn, seq, loop, el('span', 'lm-gap'), fit);
         if (this.h.similarMany) {
             const species = new Set(ls.map((l) => l.label || ''));
-            const one = species.size === 1 && !species.has('');
+            const one = species.size === 1 && !species.has('') && !ls.some((l) => (l as any).polarity === 'absent');
             const sim = btn('', '<span class="lm-ic">≈</span> Similar to these',
-                one ? 'Find calls like these in the project (Perch: they become examples, the class is trained)' : 'Needs labels of one species');
+                one ? 'Find calls like these in the project (Perch: they become examples, the class is trained)' : 'Needs present labels of one species');
             sim.disabled = !one;
             sim.onclick = () => { const ids = ls.map((l) => l.id); this.close(); this.h.similarMany!(ids); };
             tb.append(sim);

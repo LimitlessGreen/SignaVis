@@ -13,6 +13,7 @@
 //! soxr-VHQ reference, the browser's within 0.23 (lab: plans/phase4-runs-review-plan.md, 27.11.).
 
 use serde::Deserialize;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -161,11 +162,10 @@ impl BirdNet {
                 for l in &mut labels {
                     l.geo_ix = by_id.get(&l.birdnet_id).or_else(|| by_sci.get(&l.scientific)).copied();
                 }
-                if let Ok(s) = session(&dir.join(&g.model_file)) {
-                    geo = Some(s);
-                    geo_io = Some((g.input_name.clone(), g.output_name.clone()));
-                    model_id.push_str(&format!(" + geo {}", g.version));
-                }
+                // an unreadable geo model is an error: without it the location filter would silently do nothing
+                geo = Some(session(&dir.join(&g.model_file)).map_err(|e| format!("geo model {}: {e}", g.model_file))?);
+                geo_io = Some((g.input_name.clone(), g.output_name.clone()));
+                model_id.push_str(&format!(" + geo {}", g.version));
             }
         }
         Ok(Self { audio, geo, input: am.onnx.input_name.clone(), output: am.onnx.output_names.predictions.clone(),
@@ -215,23 +215,25 @@ impl BirdNet {
 
     /// Detections for mono PCM at `sr` (any rate; resampled to 32 kHz). `geo`: from `geo_scores`.
     pub fn analyze(&mut self, pcm: &[f32], sr: u32, geo: Option<&[f32]>, o: &Options) -> Result<Vec<Detection>, Error> {
-        let x = if sr == SAMPLE_RATE { pcm.to_vec() } else { resample_poly(pcm, SAMPLE_RATE, sr) };
-        let starts = window_starts(x.len(), o.overlap);
-        let mut buf = vec![0f32; starts.len() * WINDOW];
-        for (i, &s) in starts.iter().enumerate() {
-            let end = (s + WINDOW).min(x.len());
-            if s < end { buf[i * WINDOW..i * WINDOW + (end - s)].copy_from_slice(&x[s..end]); }
-        }
-        let scores = self.predict(&buf, o.batch)?;
+        let x: Cow<[f32]> = if sr == SAMPLE_RATE { pcm.into() } else { resample_poly(pcm, SAMPLE_RATE, sr).into() };
         let dur = x.len() as f64 / SAMPLE_RATE as f64;
         let mut det = Vec::new();
-        for (i, row) in scores.iter().enumerate() {
-            let start = starts[i] as f64 / SAMPLE_RATE as f64;
-            for (k, &c) in row.iter().enumerate() {
-                if c <= FLOOR { continue; }
-                let g = geo.map_or(1.0, |g| g[k]);
-                if c >= o.min_confidence && g >= o.geo_threshold {
-                    det.push(Detection { start, end: (start + WINDOW_S).min(dur), class: k, confidence: c, geoscore: g });
+        // one batch at a time: all windows of a long recording at once would take gigabytes
+        let batch = o.batch.max(1);
+        for starts in window_starts(x.len(), o.overlap).chunks(batch) {
+            let mut buf = vec![0f32; starts.len() * WINDOW];
+            for (i, &s) in starts.iter().enumerate() {
+                let end = (s + WINDOW).min(x.len());
+                if s < end { buf[i * WINDOW..i * WINDOW + (end - s)].copy_from_slice(&x[s..end]); }
+            }
+            for (&s, row) in starts.iter().zip(self.predict(&buf, batch)?) {
+                let start = s as f64 / SAMPLE_RATE as f64;
+                for (k, &c) in row.iter().enumerate() {
+                    if c <= FLOOR { continue; }
+                    let g = geo.map_or(1.0, |g| g[k]);
+                    if c >= o.min_confidence && g >= o.geo_threshold {
+                        det.push(Detection { start, end: (start + WINDOW_S).min(dur), class: k, confidence: c, geoscore: g });
+                    }
                 }
             }
         }

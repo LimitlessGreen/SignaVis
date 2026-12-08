@@ -54,6 +54,13 @@ pub fn find_recording(cat: &Catalog, r: &RecRef, machine: &str) -> Result<Option
 }
 
 fn find_in(conn: &rusqlite::Connection, r: &RecRef, machine: &str) -> Result<Option<i64>> {
+    if let Some(id) = find_path(conn, r, machine)? { return Ok(Some(id)); }
+    // also with a path: an XC recording labelled before its audio was saved into the folder
+    find_remote(conn, r)
+}
+
+/// By the file on disk.
+fn find_path(conn: &rusqlite::Connection, r: &RecRef, machine: &str) -> Result<Option<i64>> {
     if let Some(p) = r.abs_path.as_deref().filter(|p| !p.is_empty()) {
         let p = norm(p);
         let mut st = conn.prepare("SELECT root_id, path FROM root_location WHERE machine = ?1")?;
@@ -68,12 +75,18 @@ fn find_in(conn: &rusqlite::Connection, r: &RecRef, machine: &str) -> Result<Opt
                 params![root, rel], |x| x.get::<_, i64>(0)).optional()?;
             if id.is_some() { return Ok(id); }
         }
-        return Ok(None);
     }
+    Ok(None)
+}
+
+/// By XC number or URL, among recordings without a file.
+fn find_remote(conn: &rusqlite::Connection, r: &RecRef) -> Result<Option<i64>> {
+    let has_path = r.abs_path.as_deref().is_some_and(|p| !p.is_empty());
     if let Some(xc) = r.xc_id.as_deref().filter(|x| !x.is_empty()) {
         return Ok(conn.query_row("SELECT id FROM recording WHERE xc_id = ?1 AND asset_id IS NULL ORDER BY id LIMIT 1",
             [xc], |x| x.get(0)).optional()?);
     }
+    if has_path { return Ok(None); }
     if let Some(u) = r.url.as_deref().filter(|x| !x.is_empty()) {
         return Ok(conn.query_row("SELECT id FROM recording WHERE url = ?1 AND asset_id IS NULL ORDER BY id LIMIT 1",
             [u], |x| x.get(0)).optional()?);
@@ -83,11 +96,12 @@ fn find_in(conn: &rusqlite::Connection, r: &RecRef, machine: &str) -> Result<Opt
 
 /// Recording id of `r`, created when missing. None: nothing to identify it by, or the file is gone.
 pub(crate) fn ensure_in(tx: &Transaction, r: &RecRef, machine: &str) -> Result<Option<i64>> {
-    if let Some(id) = find_in(tx, r, machine)? { return Ok(Some(id)); }
+    if let Some(id) = find_path(tx, r, machine)? { return Ok(Some(id)); }
+    let remote = find_remote(tx, r)?;
     if let Some(p) = r.abs_path.as_deref().filter(|p| !p.is_empty()) {
         let path = Path::new(p);
-        let Ok(meta) = std::fs::metadata(path) else { return Ok(None) };
-        let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else { return Ok(None) };
+        let Ok(meta) = std::fs::metadata(path) else { return Ok(remote) };
+        let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else { return Ok(remote) };
         let dir = norm(&dir.to_string_lossy());
         let root_id = loose_root(tx, &dir, machine)?;
         let mtime = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
@@ -96,9 +110,14 @@ pub(crate) fn ensure_in(tx: &Transaction, r: &RecRef, machine: &str) -> Result<O
             params![new_uid(), root_id, name.to_string_lossy(), meta.len() as i64, mtime])?;
         let asset: i64 = tx.query_row("SELECT id FROM asset WHERE root_id = ?1 AND rel_path = ?2",
             params![root_id, name.to_string_lossy()], |x| x.get(0))?;
+        if let Some(id) = remote {   // its audio is a file now: same recording, labels and runs stay on it
+            tx.execute("UPDATE recording SET asset_id = ?2 WHERE id = ?1", params![id, asset])?;
+            return Ok(Some(id));
+        }
         tx.execute("INSERT INTO recording(uid, asset_id, source) VALUES (?1, ?2, 'file')", params![new_uid(), asset])?;
         return Ok(Some(tx.last_insert_rowid()));
     }
+    if remote.is_some() { return Ok(remote); }
     let src = if r.source == "xc" { "xc" } else if r.source == "sample" { "sample" } else { "url" };
     if r.xc_id.as_deref().is_some_and(|x| !x.is_empty()) || r.url.as_deref().is_some_and(|x| !x.is_empty()) {
         tx.execute("INSERT INTO recording(uid, source, xc_id, url) VALUES (?1, ?2, ?3, ?4)",
@@ -177,7 +196,7 @@ pub fn put_labels(cat: &mut Catalog, set_uid: &str, set_name: &str, items: &[Put
                 (r, _) => r,
             };
             let detection_id = match l.detection_id {
-                Some(d) if tx.query_row("SELECT 1 FROM detection WHERE id = ?1", [d], |_| Ok(())).optional()?.is_some() => Some(d),
+                Some(d) if tx.query_row("SELECT 1 FROM detection WHERE id = ?1 AND recording_id = ?2", params![d, rec], |_| Ok(())).optional()?.is_some() => Some(d),
                 _ => None,
             };
             let polarity = match l.polarity.as_str() { "absent" | "unsure" => l.polarity.as_str(), _ => "present" };
@@ -193,24 +212,36 @@ pub fn put_labels(cat: &mut Catalog, set_uid: &str, set_name: &str, items: &[Put
 
 /// Add labels to recordings given by catalog id (Review space: accepted / absent labels), one transaction.
 pub fn add_labels(cat: &mut Catalog, set_uid: &str, set_name: &str, items: &[(i64, LabelRow)]) -> Result<usize> {
-    let tx = cat.conn.transaction()?;
-    let set_id = ensure_set(&tx, set_uid, set_name)?;
-    let now = now_ms();
-    {
-        let mut ins = tx.prepare(
-            "INSERT INTO label(uid, label_set_id, recording_id, t0, t1, f0, f1, class, polarity, source, run_id, detection_id,
-                               annotator, extra_json, layer, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
-                     COALESCE(?11, (SELECT run_id FROM detection WHERE id = ?12)), (SELECT id FROM detection WHERE id = ?12),
-                     ?13, ?14, ?15, ?16, ?16)")?;
-        for (rec, l) in items {
-            let polarity = match l.polarity.as_str() { "absent" | "unsure" => l.polarity.as_str(), _ => "present" };
-            ins.execute(params![l.uid, set_id, rec, l.t0, l.t1, l.f0, l.f1, l.class, polarity, l.source,
-                l.run_id, l.detection_id, l.annotator, l.extra_json, l.layer, now])?;
-        }
-    }
-    tx.commit()?;
+    apply_review(cat, set_uid, set_name, &[], items, &[])?;
     Ok(items.len())
+}
+
+/// One Review decision (or its undo): labels to delete, labels to add, review states. All or nothing.
+pub fn apply_review(cat: &mut Catalog, set_uid: &str, set_name: &str, remove: &[String], add: &[(i64, LabelRow)],
+    reviews: &[(i64, Option<String>)]) -> Result<()> {
+    let tx = cat.conn.transaction()?;
+    remove_in(&tx, remove)?;
+    if !add.is_empty() { add_in(&tx, set_uid, set_name, add)?; }
+    crate::detections::set_reviews_in(&tx, reviews)?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn add_in(tx: &Transaction, set_uid: &str, set_name: &str, items: &[(i64, LabelRow)]) -> Result<()> {
+    let set_id = ensure_set(tx, set_uid, set_name)?;
+    let now = now_ms();
+    let mut ins = tx.prepare(
+        "INSERT INTO label(uid, label_set_id, recording_id, t0, t1, f0, f1, class, polarity, source, run_id, detection_id,
+                           annotator, extra_json, layer, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
+                 COALESCE(?11, (SELECT run_id FROM detection WHERE id = ?12)), (SELECT id FROM detection WHERE id = ?12),
+                 ?13, ?14, ?15, ?16, ?16)")?;
+    for (rec, l) in items {
+        let polarity = match l.polarity.as_str() { "absent" | "unsure" => l.polarity.as_str(), _ => "present" };
+        ins.execute(params![l.uid, set_id, rec, l.t0, l.t1, l.f0, l.f1, l.class, polarity, l.source,
+            l.run_id, l.detection_id, l.annotator, l.extra_json, l.layer, now])?;
+    }
+    Ok(())
 }
 
 /// Labels (any set) that point at these detections, with their recording id.
@@ -229,15 +260,18 @@ pub fn for_detections(cat: &Catalog, ids: &[i64]) -> Result<Vec<(i64, LabelRow)>
     Ok(out)
 }
 
-/// Delete labels by uid (undo of add_labels).
+/// Delete labels by uid.
 pub fn remove_labels(cat: &mut Catalog, uids: &[String]) -> Result<usize> {
     let tx = cat.conn.transaction()?;
-    let mut n = 0;
-    {
-        let mut st = tx.prepare("DELETE FROM label WHERE uid = ?1")?;
-        for u in uids { n += st.execute([u])?; }
-    }
+    let n = remove_in(&tx, uids)?;
     tx.commit()?;
+    Ok(n)
+}
+
+fn remove_in(tx: &Transaction, uids: &[String]) -> Result<usize> {
+    let mut n = 0;
+    let mut st = tx.prepare("DELETE FROM label WHERE uid = ?1")?;
+    for u in uids { n += st.execute([u])?; }
     Ok(n)
 }
 
@@ -353,5 +387,29 @@ mod tests {
         put_labels(&mut cat, "own", "Mine", &[PutItem { rec, labels: vec![row("a", 0.0, "x"), row("b", 1.0, "x")] }], "m").unwrap();
         assert_eq!(crate::count(&cat, "SELECT COUNT(*) FROM root").unwrap(), 1);
         assert_eq!(crate::count(&cat, "SELECT COUNT(*) FROM label").unwrap(), 2);
+    }
+
+    #[test]
+    fn xc_recording_keeps_its_labels_when_the_audio_becomes_a_file() {
+        let mut cat = Catalog::open_in_memory().unwrap();
+        let remote = RecRef { source: "xc".into(), xc_id: Some("XC5".into()), ..Default::default() };
+        put_labels(&mut cat, "own", "Mine", &[PutItem { rec: remote.clone(), labels: vec![row("a", 0.0, "x")] }], "m").unwrap();
+        let local = RecRef { abs_path: Some(tmp_file("xc")), ..remote };
+        assert_eq!(get_labels(&cat, "own", &[local.clone()], "m").unwrap()[0].len(), 1);
+        // the next save ties the file to the same recording
+        put_labels(&mut cat, "own", "Mine", &[PutItem { rec: local.clone(), labels: vec![row("a", 0.0, "x"), row("b", 1.0, "x")] }], "m").unwrap();
+        assert_eq!(get_labels(&cat, "own", &[local], "m").unwrap()[0].len(), 2);
+        assert_eq!(crate::count(&cat, "SELECT COUNT(*) FROM recording WHERE asset_id IS NOT NULL").unwrap(), 1);
+        assert_eq!(crate::count(&cat, "SELECT COUNT(*) FROM recording").unwrap(), 1);
+    }
+
+    #[test]
+    fn a_review_decision_is_all_or_nothing() {
+        let mut cat = Catalog::open_in_memory().unwrap();
+        let rec = RecRef { source: "xc".into(), xc_id: Some("XC1".into()), ..Default::default() };
+        put_labels(&mut cat, "own", "Mine", &[PutItem { rec: rec.clone(), labels: vec![row("a", 0.0, "x")] }], "m").unwrap();
+        // the new label names a recording that does not exist: the old one must stay
+        assert!(apply_review(&mut cat, "own", "Mine", &["a".into()], &[(999, row("b", 0.0, "x"))], &[]).is_err());
+        assert_eq!(get_labels(&cat, "own", &[rec], "m").unwrap()[0][0].uid, "a");
     }
 }

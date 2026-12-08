@@ -42,3 +42,9 @@ test('sunHint: start relative to sunrise/sunset at the place', () => {
     assert.equal(sunHint(null, ...berlin), null);
     assert.equal(sunHint(Date.parse('2026-12-21T12:00:00Z'), 78.2, 15.6), null);
 });
+
+test('sunHint: a polar neighbouring day does not hide the hint, a polar day itself does', async () => {
+    const { sunHint } = await import('../src/ui/panels/editor-chrome.ts');
+    assert.ok(sunHint(Date.UTC(2025, 4, 27, 12), 68, 0));
+    assert.equal(sunHint(Date.UTC(2025, 5, 21, 12), 68, 0), null);
+});
