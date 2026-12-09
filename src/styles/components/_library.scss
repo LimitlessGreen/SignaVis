@@ -491,8 +491,8 @@ $lib-cols: minmax(240px, 3fr) 150px minmax(90px, 1fr) minmax(90px, 1fr) 70px 54p
 .lib-phones-main { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .lib-phones-card { background: var(--color-bg-secondary); border: 1px solid var(--color-border); border-radius: 10px; padding: 12px 14px;
     h4 { margin: 0 0 8px; small { font-weight: normal; margin-left: 4px; } } }
-.lib-phones-head { display: grid; grid-template-columns: 1fr auto; gap: 6px 14px; align-items: center;
-    .lib-hint { grid-column: 1; margin: 0; } .btn--primary { grid-column: 2; grid-row: 1 / span 2; } }
+.lib-phones-head { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center;
+    .lib-switch { flex: 1 1 100%; } .lib-hint { flex: 1 1 220px; margin: 0; } }
 .lib-phones-side { position: sticky; top: 0; }
 .lib-phones-num { display: flex; align-items: baseline; gap: 6px; b { font-size: 20px; font-variant-numeric: tabular-nums; } span { color: var(--color-text-secondary); } }
 .lib-phones-more { padding: 4px 2px; summary { cursor: pointer; color: var(--color-text-secondary); } > * + * { margin-top: 6px; } }

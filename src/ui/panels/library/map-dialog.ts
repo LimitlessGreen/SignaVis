@@ -65,7 +65,6 @@ export class MapDialog {
     /** Track whose profile is shown, with its data. */
     #profile: { track: TrackInfo; color: string; data: TrackProfile } | null = null;
     #profileW = 0;
-    #detRenderer: any = null;
     #data: MapData | null = null;
     #tracks: TrackInfo[] = [];
     #fitted = false;
@@ -157,9 +156,6 @@ export class MapDialog {
         L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
             maxZoom: 19, attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
         }).addTo(this.#map);
-        // Birds and the hover dot above tracks and recording cells (own pane: canvas layers are hit in draw order).
-        this.#map.createPane('lib-dets').style.zIndex = '450';
-        this.#detRenderer = L.canvas({ pane: 'lib-dets' });
         this.#layers = {
             tracks: L.layerGroup().addTo(this.#map), cells: L.layerGroup().addTo(this.#map), sites: L.layerGroup().addTo(this.#map),
             heat: L.layerGroup().addTo(this.#map), dets: L.layerGroup().addTo(this.#map), hover: L.layerGroup().addTo(this.#map),
@@ -219,6 +215,13 @@ export class MapDialog {
         this.#drawPoints();
     }
 
+    /** Draw (and hit) order, birds on top. One canvas for all: a second one above it would take every click. */
+    #stack() {
+        const lay = this.#layers;
+        if (!lay) return;
+        for (const g of [lay.heat, lay.tracks, lay.cells, lay.sites, lay.dets, lay.hover]) g.eachLayer((x: any) => x.bringToFront());
+    }
+
     #drawPoints() {
         const L = (window as any).L, d = this.#data, lay = this.#layers;
         if (!L || !d || !lay || !this.#map) return;
@@ -242,6 +245,7 @@ export class MapDialog {
             }).addTo(lay.cells).bindTooltip(`${c.recordings.toLocaleString()} recording${c.recordings === 1 ? '' : 's'}`
                 + (c.firstMs != null ? ` · ${day(c.firstMs)}${c.lastMs !== c.firstMs ? ` – ${day(c.lastMs)}` : ''}` : ''));
         }
+        this.#stack();
         this.el.querySelector('[data-k="summary"]')!.innerHTML =
             `<span class="lib-dot" style="background:${accent}"></span> ${atSites.toLocaleString()} at ${d.sites.length} site${d.sites.length === 1 ? '' : 's'} ·
              <span class="lib-dot" style="background:#e4572e"></span> ${d.withOwnPosition.toLocaleString()} with own position ·
@@ -282,6 +286,7 @@ export class MapDialog {
             pl.on('click', () => void this.#showProfile(t.id));
             pl.on('mousemove', (e: any) => { if (this.#profile?.track.id === t.id) this.#hoverAt(this.#nearestLatLng(e.latlng)); });
         }));
+        this.#stack();
         // The profile follows a refreshed list (gone after a delete).
         if (this.#profile && !this.#tracks.some((t) => t.id === this.#profile!.track.id)) this.#closeProfile();
     }
@@ -422,7 +427,6 @@ export class MapDialog {
             L.circleMarker([x.lat, x.lon], {
                 radius: 4 + 4 * x.score, color: accepted ? '#111' : '#fff', weight: accepted ? 2 : 1,
                 fillColor: this.#color(x.class), fillOpacity: 0.45 + 0.5 * x.score, dashArray: x.ownPosition ? undefined : '2 2',
-                pane: 'lib-dets', renderer: this.#detRenderer,
             }).addTo(lay.dets).bindTooltip(`${esc(this.#name(x.class))} · ${Math.round(x.score * 100)} %`).bindPopup(() => this.#detPopup(x));
         }
     }
@@ -446,9 +450,10 @@ export class MapDialog {
         for (const c of g.cells) {
             const v = val(c);
             L.rectangle([[c.lat, c.lon], [c.lat + g.cellDeg, c.lon + g.cellDeg]], {
-                stroke: false, fillColor: heatColor(v, max), fillOpacity: 0.65, pane: 'lib-dets', renderer: this.#detRenderer,
+                stroke: false, fillColor: heatColor(v, max), fillOpacity: 0.65,
             }).addTo(lay.heat).bindTooltip(`${c.detections.toLocaleString()} detection${c.detections === 1 ? '' : 's'}${what ? ` of ${esc(what)}` : ` · ${c.species} species`}`);
         }
+        this.#stack();
         this.#heatScale(max, species ? 'species' : 'detections');
     }
 
@@ -589,7 +594,7 @@ export class MapDialog {
         const label = this.el.querySelector<HTMLElement>('[data-k="pf-cursor"]');
         const q = pr.data.points[i];
         if (!q) { line?.setAttribute('hidden', ''); if (label) label.textContent = ''; return; }
-        L.circleMarker([q.lat, q.lon], { radius: 7, color: '#111', weight: 3, fillColor: '#fff', fillOpacity: 1, interactive: false, pane: 'lib-dets', renderer: this.#detRenderer }).addTo(lay.hover);
+        L.circleMarker([q.lat, q.lon], { radius: 7, color: '#111', weight: 3, fillColor: '#fff', fillOpacity: 1, interactive: false }).addTo(lay.hover);
         const w = this.#profileW - 44 - 10, x = (q.distM / Math.max(1, pr.data.lengthM)) * w;
         if (line) { line.removeAttribute('hidden'); line.setAttribute('x1', String(x)); line.setAttribute('x2', String(x)); }
         if (label) label.textContent = `${fmtDist(q.distM)} · ${new Date(q.tMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}${q.alt != null ? ` · ${Math.round(q.alt)} m` : ''}`;
