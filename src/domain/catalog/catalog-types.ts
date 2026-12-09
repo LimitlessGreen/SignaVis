@@ -46,6 +46,65 @@ export interface Preview {
     samples: SampleRow[];
 }
 export interface MovedFile { from: string; to: string; by: 'hash' | 'sha256' | 'size+mtime' }
+/** BirdNET Live upload folder (src-tauri/crates/aw-catalog/src/birdnet_live.rs). */
+export interface BnlRegistration { deviceCode: string; participant: string | null; platform: string | null; appVersion: string | null; joinedAt: string | null }
+export interface BnlBundle { relPath: string; deviceCode: string | null; stem: string; size: number; mtimeMs: number }
+/** WebDAV folder a BirdNET Live project uploads to, read with the lead's access. Password: OS keychain. */
+export interface BnlDavInput { address: string; user?: string; password?: string; remember: boolean }
+export interface BnlDavSource { url: string; user?: string; name: string; kind: 'share' | 'webdav' }
+export interface BnlDavProbe { source: BnlDavSource; sessions: number; registrations: number; bytes: number; hasStoredPassword: boolean }
+/** Online folder that stays connected (src-tauri-lite/src/online_sources.rs). */
+export interface OnlineSource {
+    id: string; projectRoot: string; address: string; user?: string | null; name: string;
+    /** Minutes between fetches; 0 = only by hand. */
+    intervalMin: number; lastRunMs?: number | null; lastError?: string | null; lastNew: number; totalNew: number; fetching: boolean;
+}
+export interface BnlDavSync { source: BnlDavSource; mirror: string; downloaded: number; unchanged: number; bytes: number; failed: [string, string][] }
+/** Lite receives uploads itself (write-only WebDAV for the BirdNET Live app). */
+export interface DropInvite { id: string; label: string; createdAt: string; revoked: boolean; uploads: number; lastUpload?: string | null }
+export interface DropStats { files: number; sessions: number; bytes: number; lastUpload?: string | null; lastImport?: string | null; lastError?: string | null }
+export interface DropStatus {
+    running: boolean; runningProject?: string | null; url?: string | null; host?: string | null; port: number;
+    addresses: string[]; invites: DropInvite[]; stats: DropStats; uploadsDir: string;
+    /** Projects the app-wide receiver serves. */
+    projects: number;
+    settings: ReceiverSettings;
+}
+/** App-wide receiver settings (src-tauri-lite/src/receiver.rs). */
+export interface ReceiverSettings {
+    enabled: boolean; host?: string | null; port: number; projects: string[];
+    keepInBackground: boolean; startAtLogin: boolean; notify: boolean; pauseAfterDays: number;
+}
+export type ReceiverSettingsPatch = Partial<Pick<ReceiverSettings, 'keepInBackground' | 'startAtLogin' | 'notify' | 'pauseAfterDays'>>;
+export interface DropNewInvite { id: string; label: string; link: string; qrSvg: string }
+export interface DropImported { projectRoot: string; report?: BnlImportReport | null; error?: string | null;
+    /** The online folder it came from; none: phones. */
+    origin?: string | null }
+export interface BnlScan { bundles: BnlBundle[]; registrations: BnlRegistration[]; olderCopies: number }
+/** Where recordings came from: one per root (src-tauri/crates/aw-catalog/src/sources.rs). */
+export interface SourceInfo {
+    id: number;
+    uid: string;
+    /** Transport: a folder you chose, an online folder (WebDAV mirror), phones uploading to Lite. */
+    kind: 'folder' | 'webdav' | 'phones';
+    /** How files are read: 'profile' (path patterns) or 'birdnet-live'. */
+    format: string;
+    name: string;
+    rootId: number;
+    config: Record<string, unknown> | null;
+    recordings: number;
+    lastRunMs: number | null;
+    lastError: string | null;
+    lastImportMs: number | null;
+    lastImportRecordings: number;
+}
+
+export interface BnlImportReport {
+    sessions: number; alreadyKnown: number; withoutAudio: string[]; failed: [string, string][];
+    recordings: number; detections: number; unplaced: number; confirmed: number; rejected: number;
+    tracks: number; devices: number; olderCopies: number; runIds: number[];
+}
+
 export interface ImportResult {
     rootId: number; moved: number; movedExamples: MovedFile[]; missing: number; changed: number; inserted: number; alreadyKnown: number; unmatched: number; noStart: number;
     tables: number; detections: number;
@@ -81,6 +140,10 @@ export interface CatalogFilter {
     sun?: SunWindow | null;
     /** Review state in Annotate: new (never opened), open, done, todo (not done). */
     review?: ReviewFilter | null;
+    /** Recordings these sources delivered (origin). */
+    sourceIds?: number[];
+    /** Recordings of these import batches ("Last import": one run can be several batches). */
+    importIds?: number[];
 }
 export type ReviewFilter = 'new' | 'open' | 'done' | 'todo';
 export type CatalogSort = 'start' | 'path';
@@ -101,7 +164,13 @@ export interface Facets {
     days?: DayCount[]; hours?: number[];
     /** Mean position [lat, lon] of the recordings with one (for sun times). */
     center?: [number, number] | null;
+    /** Origins under the filter without its own origin selection. */
+    sources?: SourceFacet[];
+    /** Newest import batch in the catalog. */
+    lastImport?: LastImport | null;
 }
+export interface SourceFacet { id: number; name: string; kind: SourceInfo['kind']; count: number }
+export interface LastImport { ids: number[]; createdMs: number; recordings: number; sourceId: number | null }
 export interface DayCount { day: string; count: number; offsetMin?: number | null }
 export interface HeatCell { day: string; hour: number; count: number }
 export interface DuplicateGroup { hash: string; size: number; paths: string[]; verified: boolean }
@@ -362,6 +431,18 @@ export interface MapSite { id: number; name: string; lat: number; lon: number; r
 export interface MapCell { lat: number; lon: number; recordings: number; firstMs: number | null; lastMs: number | null }
 export interface MapData { sites: MapSite[]; cells: MapCell[]; cellDeg: number; withoutPosition: number; withOwnPosition: number }
 export interface TrackInfo { id: number; name: string; device: string | null; startMs: number; endMs: number; nPoints: number; recordings: number }
+export interface MapDetection {
+    id: number; recordingId: number; runId: number; class: string; score: number; lat: number; lon: number; alt: number | null;
+    tMs: number | null; t0: number; review: 'open' | 'accepted' | 'rejected' | 'unsure' | string; ownPosition: boolean;
+}
+export interface MapDetections { detections: MapDetection[]; total: number; classes: [string, number][] }
+export interface DetectionCell { lat: number; lon: number; detections: number; species: number }
+export interface DetectionGrid { cells: DetectionCell[]; cellDeg: number }
+export interface ProfilePoint { tMs: number; lat: number; lon: number; alt: number | null; distM: number }
+export interface TrackProfile {
+    points: ProfilePoint[]; lengthM: number; durationMs: number;
+    ascentM: number | null; descentM: number | null; minAlt: number | null; maxAlt: number | null;
+}
 export interface MatchReport { candidates: number; positioned: number; kept: number; tooFar: number }
 export interface TrackImport { trackId: number; points: number; untimed: number; invalid?: number; match: MatchReport }
 

@@ -496,6 +496,26 @@ pub async fn catalog_track_line(state: tauri::State<'_, CatalogState>, project_r
 }
 
 #[tauri::command]
+pub async fn catalog_track_profile(state: tauri::State<'_, CatalogState>, project_root: String, track_id: i64) -> Result<aw_catalog::geo::TrackProfile, String> {
+    let cat = state.get(&project_root)?;
+    blocking(move || aw_catalog::geo::track_profile(&*cat.lock().map_err(err)?, track_id, 2000).map_err(err)).await
+}
+
+#[tauri::command]
+pub async fn catalog_map_detections(state: tauri::State<'_, CatalogState>, project_root: String, filter: Filter, min_score: f64, limit: i64)
+    -> Result<aw_catalog::geo::MapDetections, String> {
+    let cat = state.get(&project_root)?;
+    blocking(move || aw_catalog::geo::map_detections(&*cat.lock().map_err(err)?, &filter, min_score, limit).map_err(err)).await
+}
+
+#[tauri::command]
+pub async fn catalog_detection_grid(state: tauri::State<'_, CatalogState>, project_root: String, filter: Filter, min_score: f64,
+                                    class: Option<String>, cell_deg: f64) -> Result<aw_catalog::geo::DetectionGrid, String> {
+    let cat = state.get(&project_root)?;
+    blocking(move || aw_catalog::geo::detection_grid(&*cat.lock().map_err(err)?, &filter, min_score, class.as_deref(), cell_deg).map_err(err)).await
+}
+
+#[tauri::command]
 pub async fn catalog_delete_track(state: tauri::State<'_, CatalogState>, project_root: String, track_id: i64) -> Result<(), String> {
     let cat = state.get(&project_root)?;
     blocking(move || aw_catalog::geo::delete_track(&mut *cat.lock().map_err(err)?, track_id).map_err(err)).await
@@ -737,4 +757,49 @@ pub async fn catalog_labels_for_detections(
 ) -> Result<Vec<(i64, aw_catalog::labels::LabelRow)>, String> {
     let cat = state.get(&project_root)?;
     blocking(move || aw_catalog::labels::for_detections(&*cat.lock().map_err(err)?, &ids).map_err(err)).await
+}
+
+// ── BirdNET Live upload folders ──────────────────────────────────────────
+
+/// Session ZIPs and device registrations of a BirdNET Live upload folder (nothing written).
+#[tauri::command]
+pub async fn catalog_birdnet_live_scan(source: String) -> Result<aw_catalog::birdnet_live::SourceScan, String> {
+    blocking(move || aw_catalog::birdnet_live::scan_source(Path::new(&source)).map_err(err)).await
+}
+
+/// Import the sessions of a BirdNET Live upload folder. The audio is unpacked into
+/// `<project>/BirdNET Live/<folder>/` (managed source); the folder itself is only read.
+#[tauri::command]
+pub async fn catalog_birdnet_live_import(
+    state: tauri::State<'_, CatalogState>, project_root: String, source: String,
+) -> Result<aw_catalog::birdnet_live::ImportReport, String> {
+    let cat = state.get(&project_root)?;
+    blocking(move || {
+        let mut cat = cat.lock().map_err(err)?;
+        import_birdnet_live_folder(&mut cat, Path::new(&project_root), Path::new(&source))
+    }).await
+}
+
+/// BirdNET Live folder → catalog; also used without a window (online folders in the background).
+pub(crate) fn import_birdnet_live_folder(cat: &mut aw_catalog::Catalog, project_root: &Path, src: &Path) -> Result<aw_catalog::birdnet_live::ImportReport, String> {
+    if !src.is_dir() { return Err(format!("not a folder: {}", src.display())); }
+    // Mirrors have a name of their own per online folder; folders you choose may share one.
+    let is_mirror = src.starts_with(project_root.join(crate::webdav_source::MIRROR_DIR));
+    let managed = aw_catalog::birdnet_live::default_managed_dir(project_root, src);
+    let managed = if is_mirror { managed } else { managed.with_file_name(aw_catalog::birdnet_live::source_name(cat, src).map_err(err)?) };
+    let name = format!("BirdNET Live: {}", managed.file_name().map_or_else(String::new, |n| n.to_string_lossy().to_string()));
+    // The mirror of an online folder is an online source, not a folder you chose.
+    let kind = if is_mirror {
+        aw_catalog::sources::Kind::Webdav
+    } else {
+        aw_catalog::sources::Kind::Folder
+    };
+    aw_catalog::birdnet_live::import_source(cat, src, &managed, &name, &machine_name(), kind).map_err(err)
+}
+
+/// Where the project's recordings came from (folders, online folders, phones).
+#[tauri::command]
+pub async fn catalog_sources(state: tauri::State<'_, CatalogState>, project_root: String) -> Result<Vec<aw_catalog::sources::SourceInfo>, String> {
+    let cat = state.get(&project_root)?;
+    blocking(move || { let cat = cat.lock().map_err(err)?; aw_catalog::sources::list(&cat).map_err(err) }).await
 }

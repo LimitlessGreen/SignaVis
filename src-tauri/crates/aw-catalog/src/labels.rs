@@ -227,7 +227,7 @@ pub fn apply_review(cat: &mut Catalog, set_uid: &str, set_name: &str, remove: &[
     Ok(())
 }
 
-fn add_in(tx: &Transaction, set_uid: &str, set_name: &str, items: &[(i64, LabelRow)]) -> Result<()> {
+pub(crate) fn add_in(tx: &Transaction, set_uid: &str, set_name: &str, items: &[(i64, LabelRow)]) -> Result<()> {
     let set_id = ensure_set(tx, set_uid, set_name)?;
     let now = now_ms();
     let mut ins = tx.prepare(

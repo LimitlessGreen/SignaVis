@@ -86,8 +86,15 @@ pub fn parse_gpx(text: &str) -> Result<(Vec<TrackPoint>, usize, usize)> {
 }
 
 pub fn save_track(cat: &mut Catalog, name: &str, source: Option<&str>, device_id: Option<i64>, pts: &[TrackPoint]) -> Result<i64> {
-    if pts.is_empty() { return Err("the track has no points with a time".into()); }
     let tx = cat.conn.transaction()?;
+    let id = save_track_in(&tx, name, source, device_id, pts)?;
+    tx.commit()?;
+    Ok(id)
+}
+
+/// `save_track` as part of a larger transaction.
+pub(crate) fn save_track_in(tx: &rusqlite::Transaction, name: &str, source: Option<&str>, device_id: Option<i64>, pts: &[TrackPoint]) -> Result<i64> {
+    if pts.is_empty() { return Err("the track has no points with a time".into()); }
     tx.execute("INSERT INTO track(uid, name, source, device_id, start_ms, end_ms, n_points, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         params![new_uid(), name, source, device_id, pts[0].t_ms, pts[pts.len() - 1].t_ms, pts.len() as i64, now_ms()])?;
     let id = tx.last_insert_rowid();
@@ -95,7 +102,6 @@ pub fn save_track(cat: &mut Catalog, name: &str, source: Option<&str>, device_id
         let mut ins = tx.prepare("INSERT INTO track_point(track_id, t_ms, lat, lon, alt) VALUES (?1, ?2, ?3, ?4, ?5)")?;
         for p in pts { ins.execute(params![id, p.t_ms, p.lat, p.lon, p.alt])?; }
     }
-    tx.commit()?;
     Ok(id)
 }
 
@@ -285,6 +291,166 @@ pub fn track_line(cat: &Catalog, track_id: i64, max_points: usize) -> Result<Vec
     Ok(thin(&pts, max_points).map(|p| [p.lat, p.lon]).collect())
 }
 
+/// One detection on the map: where it was heard (its own fix, else the recording's or site's position).
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MapDetection {
+    pub id: i64, pub recording_id: i64, pub run_id: i64, pub class: String, pub score: f64,
+    pub lat: f64, pub lon: f64, pub alt: Option<f64>,
+    /// UTC time of the detection (recording start + t0), if the recording has a start.
+    pub t_ms: Option<i64>, pub t0: f64,
+    /// open / accepted (a label points here) / rejected / unsure.
+    pub review: String,
+    /// Position from the detection itself (phone GPS or the survey track), not the recording's.
+    pub own_position: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MapDetections {
+    /// Best detections first, at most the limit.
+    pub detections: Vec<MapDetection>,
+    /// All matching detections with a position (more than `detections.len()` when cut).
+    pub total: i64,
+    /// Detections per class among `total`, most first.
+    pub classes: Vec<(String, i64)>,
+}
+
+// Both coordinates from the same place: an incomplete pair is no position.
+const DET_LAT: &str = "CASE WHEN dt.lat IS NOT NULL AND dt.lon IS NOT NULL THEN dt.lat WHEN r.lat IS NOT NULL AND r.lon IS NOT NULL THEN r.lat
+    ELSE (SELECT lat FROM site WHERE id = r.site_id AND lon IS NOT NULL) END";
+const DET_LON: &str = "CASE WHEN dt.lat IS NOT NULL AND dt.lon IS NOT NULL THEN dt.lon WHEN r.lat IS NOT NULL AND r.lon IS NOT NULL THEN r.lon
+    ELSE (SELECT lon FROM site WHERE id = r.site_id AND lat IS NOT NULL) END";
+
+/// FROM … WHERE for detections with a position: of the filtered recordings, at least `min_score`, not rejected;
+/// the library's species filter and `class` narrow them.
+fn detection_base(cat: &Catalog, f: &query::Filter, min_score: f64, class: Option<&str>) -> Result<(String, Vec<Box<dyn rusqlite::ToSql>>)> {
+    let (w, mut p) = query::where_clause(cat, f, query::Skip::None)?;
+    let from = query::FROM;
+    let mut cond = String::from("dt.score >= ? AND COALESCE(dt.review, '') <> 'rejected'");
+    p.push(Box::new(min_score));
+    if let Some(df) = &f.detection {
+        cond.push_str(" AND dt.class = ? AND dt.score >= ?");
+        p.push(Box::new(df.class.clone()));
+        p.push(Box::new(df.min_score));
+        if let Some(run) = df.run_id { cond.push_str(" AND dt.run_id = ?"); p.push(Box::new(run)); }
+    }
+    if let Some(c) = class { cond.push_str(" AND dt.class = ?"); p.push(Box::new(c.to_string())); }
+    Ok((format!("{from} JOIN detection dt ON dt.recording_id = r.id WHERE {w} AND {cond} AND ({DET_LAT}) IS NOT NULL"), p))
+}
+
+/// One heatmap cell: south-west corner, detections and distinct species in it.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DetectionCell { pub lat: f64, pub lon: f64, pub detections: i64, pub species: i64 }
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DetectionGrid { pub cells: Vec<DetectionCell>, pub cell_deg: f64 }
+
+/// Detections binned on a grid (all of them, not only the best shown as points), for one species or all.
+/// Coarser than asked when there would be more than `MAX_CELLS` cells.
+pub fn detection_grid(cat: &Catalog, f: &query::Filter, min_score: f64, class: Option<&str>, cell_deg: f64) -> Result<DetectionGrid> {
+    let (base, p) = detection_base(cat, f, min_score, class)?;
+    let mut cell = if cell_deg > 0.0 { cell_deg } else { 0.001 };
+    let key = |c: f64| format!("CAST(({DET_LAT}) / {c} + 1e7 AS INTEGER), CAST(({DET_LON}) / {c} + 1e7 AS INTEGER)");
+    for _ in 0..40 {
+        let n: i64 = cat.conn.query_row(&format!("SELECT COUNT(*) FROM (SELECT 1 {base} GROUP BY {})", key(cell)), params_from_iter(p.iter()), |r| r.get(0))?;
+        if n <= MAX_CELLS { break; }
+        cell *= 2.0;
+    }
+    let mut st = cat.conn.prepare(&format!("SELECT {k}, COUNT(*), COUNT(DISTINCT dt.class) {base} GROUP BY {k}", k = key(cell)))?;
+    let cells = st.query_map(params_from_iter(p.iter()), |r| {
+        let (y, x): (i64, i64) = (r.get(0)?, r.get(1)?);
+        // +1e7 keeps the cast a floor for negative coordinates too
+        Ok(DetectionCell { lat: (y - 10_000_000) as f64 * cell, lon: (x - 10_000_000) as f64 * cell, detections: r.get(2)?, species: r.get(3)? })
+    })?.collect::<std::result::Result<_, _>>()?;
+    Ok(DetectionGrid { cells, cell_deg: cell })
+}
+
+/// Detections of the filtered recordings for the map. The library's species filter (if any) narrows
+/// them to that class and run; rejected ones are left out.
+pub fn map_detections(cat: &Catalog, f: &query::Filter, min_score: f64, limit: i64) -> Result<MapDetections> {
+    let (base, p) = detection_base(cat, f, min_score, None)?;
+    let (lat, lon) = (DET_LAT, DET_LON);
+    let total: i64 = cat.conn.query_row(&format!("SELECT COUNT(*) {base}"), params_from_iter(p.iter()), |r| r.get(0))?;
+    let classes: Vec<(String, i64)> = cat.conn.prepare(&format!("SELECT dt.class, COUNT(*) AS n {base} GROUP BY dt.class ORDER BY n DESC, dt.class"))?
+        .query_map(params_from_iter(p.iter()), |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<std::result::Result<_, _>>()?;
+    let mut st = cat.conn.prepare(&format!(
+        "SELECT dt.id, dt.recording_id, dt.run_id, dt.class, dt.score, {lat}, {lon}, COALESCE(dt.alt, r.alt),
+                COALESCE(dt.t_ms, r.start_ms + CAST(dt.t0 * 1000 AS INTEGER)), dt.t0,
+                CASE WHEN EXISTS (SELECT 1 FROM label l WHERE l.detection_id = dt.id) THEN 'accepted' ELSE COALESCE(dt.review, 'open') END,
+                dt.lat IS NOT NULL AND dt.lon IS NOT NULL
+         {base} ORDER BY dt.score DESC, dt.id LIMIT {}", limit.max(0)))?;
+    let detections = st.query_map(params_from_iter(p.iter()), |r| Ok(MapDetection {
+        id: r.get(0)?, recording_id: r.get(1)?, run_id: r.get(2)?, class: r.get(3)?, score: r.get(4)?, lat: r.get(5)?, lon: r.get(6)?,
+        alt: r.get(7)?, t_ms: r.get(8)?, t0: r.get(9)?, review: r.get(10)?, own_position: r.get(11)?,
+    }))?.collect::<std::result::Result<_, _>>()?;
+    Ok(MapDetections { detections, total, classes })
+}
+
+/// A point of the elevation profile: distance along the track from its start.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfilePoint { pub t_ms: i64, pub lat: f64, pub lon: f64, pub alt: Option<f64>, pub dist_m: f64 }
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackProfile {
+    pub points: Vec<ProfilePoint>,
+    pub length_m: f64,
+    pub duration_ms: i64,
+    /// Climb and descent, summed over steps of at least `HYST_M` (GPS height noise left out); None without heights.
+    pub ascent_m: Option<f64>,
+    pub descent_m: Option<f64>,
+    pub min_alt: Option<f64>,
+    pub max_alt: Option<f64>,
+}
+
+/// Height changes smaller than this count as GPS noise for ascent/descent.
+const HYST_M: f64 = 3.0;
+
+pub fn haversine_m(a_lat: f64, a_lon: f64, b_lat: f64, b_lon: f64) -> f64 {
+    let (p1, p2) = (a_lat.to_radians(), b_lat.to_radians());
+    let dp = p2 - p1;
+    let dl = (b_lon - a_lon).to_radians();
+    let h = (dp / 2.0).sin().powi(2) + p1.cos() * p2.cos() * (dl / 2.0).sin().powi(2);
+    2.0 * 6_371_008.8 * h.sqrt().min(1.0).asin()
+}
+
+/// Track with distance and height, thinned to at most `max_points`; the totals use all points.
+pub fn track_profile(cat: &Catalog, track_id: i64, max_points: usize) -> Result<TrackProfile> {
+    Ok(profile_of(&track_points(cat, track_id)?, max_points))
+}
+
+pub(crate) fn profile_of(pts: &[TrackPoint], max_points: usize) -> TrackProfile {
+    let mut dist = Vec::with_capacity(pts.len());
+    let mut d = 0.0;
+    for (i, p) in pts.iter().enumerate() {
+        if i > 0 { d += haversine_m(pts[i - 1].lat, pts[i - 1].lon, p.lat, p.lon); }
+        dist.push(d);
+    }
+    let alts: Vec<f64> = pts.iter().filter_map(|p| p.alt).collect();
+    let (mut up, mut down) = (0.0, 0.0);
+    if let Some(&first) = alts.first() {
+        let mut base = first;
+        for &a in &alts[1..] {
+            if a - base >= HYST_M { up += a - base; base = a; } else if base - a >= HYST_M { down += base - a; base = a; }
+        }
+    }
+    let has_alt = !alts.is_empty();
+    let n = pts.len();
+    let m = max_points.min(n);
+    let idx = (0..m).map(|i| if m == n { i } else if m == 1 { 0 } else { i * (n - 1) / (m - 1) });
+    TrackProfile {
+        points: idx.map(|i| ProfilePoint { t_ms: pts[i].t_ms, lat: pts[i].lat, lon: pts[i].lon, alt: pts[i].alt, dist_m: dist[i] }).collect(),
+        length_m: d,
+        duration_ms: match (pts.first(), pts.last()) { (Some(a), Some(b)) => b.t_ms - a.t_ms, _ => 0 },
+        ascent_m: has_alt.then_some(up), descent_m: has_alt.then_some(down),
+        min_alt: alts.iter().copied().reduce(f64::min), max_alt: alts.iter().copied().reduce(f64::max),
+    }
+}
+
 fn thin(pts: &[TrackPoint], max: usize) -> impl Iterator<Item = &TrackPoint> {
     let n = pts.len();
     let m = max.min(n);
@@ -294,6 +460,20 @@ fn thin(pts: &[TrackPoint], max: usize) -> impl Iterator<Item = &TrackPoint> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profile_sums_length_and_climb_without_gps_noise() {
+        let p = |t: i64, lat: f64, alt: Option<f64>| TrackPoint { t_ms: t, lat, lon: 10.0, alt };
+        // 0.01° latitude ≈ 1112 m per step; heights 100 → 101 (noise) → 110 → 104 → 104
+        let pts = [p(0, 50.0, Some(100.0)), p(1000, 50.01, Some(101.0)), p(2000, 50.02, Some(110.0)), p(3000, 50.03, Some(104.0)), p(4000, 50.04, None)];
+        let pr = profile_of(&pts, 3);
+        assert_eq!(pr.points.len(), 3);
+        assert!((pr.length_m - 4447.8).abs() < 2.0, "{}", pr.length_m);
+        assert_eq!(pr.points[2].dist_m, pr.length_m);
+        assert_eq!((pr.ascent_m, pr.descent_m, pr.min_alt, pr.max_alt), (Some(10.0), Some(6.0), Some(100.0), Some(110.0)));
+        assert_eq!(pr.duration_ms, 4000);
+        assert_eq!(profile_of(&[p(0, 50.0, None)], 10).ascent_m, None);
+    }
     use crate::entities::tests::fixture;
     use crate::query::{Filter, facets};
 

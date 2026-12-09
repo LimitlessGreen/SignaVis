@@ -4345,6 +4345,7 @@ if (isLite()) {
       return;
     }
     libView = new LibraryView({
+      className: detectionClassName,
       projectRoot: root,
       embedded: true,
       split: true,
@@ -4460,6 +4461,7 @@ if (isLite()) {
     libView?.dispose();
     libView?.el.remove();
     libView = new LibraryView({
+      className: detectionClassName,
       projectRoot: root,
       onClose: closeLibrary,
       openRecording: (path) => openCatalogRecording(path, closeLibrary),
@@ -4482,9 +4484,16 @@ if (isLite()) {
     } catch (e) { stats = `Catalog error: ${e}`; }
     libPanel.innerHTML = `<div class="lib-panel-stats"></div><div class="lib-panel-actions">
       <button class="btn btn--primary" data-lib="open">Open library</button>
-      <button class="btn" data-lib="import">Import folder…</button></div>`;
+      <button class="btn" data-lib="import">Add recordings…</button></div>`;
     libPanel.querySelector('.lib-panel-stats').textContent = stats;
   }
+  // Top bar pill "Receiving": open the library on "Phones".
+  document.addEventListener('signavis:show-phones', () => {
+    if (!libRoot()) return;
+    openLibrary();
+    const show = () => libView?.showPhones();
+    if (spaces) void spaces.reveal('lib-recordings').then(show); else show();
+  });
   libPanel.addEventListener('click', (e) => {
     const act = e.target.closest('[data-lib]')?.dataset.lib;
     if (act) openLibrary(act === 'import');
@@ -6309,6 +6318,34 @@ async function openFromReview(t) {
 }
 
 // ── Lite: "Project ▾" and "⚙" in the top bar (Annotate v2, mockup B3) ──
+/**
+ * Top bar pill while Lite receives phone uploads ("Receiving · 2 phones"); app-wide, so it shows
+ * even when the receiver runs for other projects. Click opens "Phones" in the library.
+ */
+function installReceiverPill(before) {
+  const pill = document.createElement('button');
+  pill.type = 'button';
+  pill.className = 'lib-recv-pill';
+  pill.hidden = true;
+  pill.title = 'Lite receives BirdNET Live uploads from phones in this network. Click: phones and invites.';
+  before.before(pill);
+  pill.addEventListener('click', () => document.dispatchEvent(new CustomEvent('signavis:show-phones')));
+  const update = async () => {
+    const root = projectKind === 'folder' ? projectStore?.rootPath : null;
+    if (!root) { pill.hidden = true; return; }
+    try {
+      const s = await catalogApi.dropStatus(root);
+      const phones = s.invites.filter((i) => !i.revoked).length;
+      const on = s.projects > 0;
+      pill.hidden = !on;
+      if (on) pill.innerHTML = `<span class="lib-dot is-on"></span> Receiving${s.running ? ` · ${phones} ${phones === 1 ? 'phone' : 'phones'}` : ` · ${s.projects} other ${s.projects === 1 ? 'project' : 'projects'}`}`;
+    } catch { pill.hidden = true; }
+  };
+  void update();
+  setInterval(() => void update(), 10000);
+  document.addEventListener('signavis:receiver-changed', () => void update());
+}
+
 async function installTopMenus(shell) {
   const { projectMenu, settingsMenu } = await import('../lite/top-menus.ts');
   const tabs = document.querySelector('.spaces-tabs');
@@ -6332,6 +6369,7 @@ async function installTopMenus(shell) {
   settingsBtn.setAttribute('aria-label', 'Settings');
   settingsBtn.innerHTML = document.querySelector('.topbar-settings-btn svg')?.outerHTML || '⚙';
   document.getElementById('helpMenuBtn')?.before(settingsBtn);
+  installReceiverPill(settingsBtn);
   document.body.classList.add('lite-top-menus');   // hides language, key and theme inline in the top bar
 
   const below = (btn) => { const r = btn.getBoundingClientRect(); return { x: r.left, y: r.bottom + 2 }; };
@@ -7417,6 +7455,12 @@ function dockHost() {
     setBadge: (id, text) => { if (spaces) spaces.setBadge(panelId(id), text); else pendingBadges.set(panelId(id), text); },
   };
 }
+/** Detection classes may be eBird codes or "Scientific_Common": the label-language name ('' if unknown). */
+function detectionClassName(cls) {
+  if (!taxonomy.data) return '';
+  const rec = taxonomy.byEbird(cls) || taxonomy.resolve(String(cls).split('_')[0]);
+  return rec ? taxonomy.resolveCommonName(rec, taxonomyLangSafe()) : '';
+}
 /** The bar showing the current view above the spaces. */
 async function makeViewBar(view) {
   const { ViewBar } = await import('../../ui/panels/library/view-bar.ts');
@@ -7424,12 +7468,7 @@ async function makeViewBar(view) {
     onAddFilter: () => void spaces?.reveal('lib-fields'),
     onSaveDataset: () => void spaces?.reveal('lib-recordings').then(() => librarySaveAsDataset()),
     onRun: () => void runBirdnetOnView?.(),
-    // Detection classes may be eBird codes or "Scientific_Common": show the label-language name.
-    className: (cls) => {
-      if (!taxonomy.data) return '';
-      const rec = taxonomy.byEbird(cls) || taxonomy.resolve(String(cls).split('_')[0]);
-      return rec ? taxonomy.resolveCommonName(rec, taxonomyLangSafe()) : '';
-    },
+    className: detectionClassName,
   }).el;
 }
 /** Keys (arrows, Enter) go to the library once Browse is shown. */

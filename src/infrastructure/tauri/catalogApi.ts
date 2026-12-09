@@ -3,7 +3,7 @@
 import type {
     CatalogCursor, CatalogFilter, CatalogPage, CatalogSort, Facets, HashProgress, HeatCell, ImportResult, Integrity, Preview, ProfileSpec, RootInfo, Suggestion, SiteInfo, ClockReport, ClockPeriod, ClockShift, DeviceInfo,
     SiteFields, DeviceFields, DeploymentInfo, DeriveReport, TagInfo, Selection, BulkEdit, BulkReport, RecordingDetail, CatalogStats,
-    MapData, TrackInfo, MatchReport, TrackImport, DatasetInfo, DatasetEdit, Membership,
+    MapData, MapDetections, DetectionGrid, TrackProfile, TrackInfo, MatchReport, TrackImport, DatasetInfo, DatasetEdit, Membership, BnlScan, BnlImportReport, BnlDavInput, BnlDavProbe, BnlDavSync, OnlineSource, DropStatus, DropNewInvite, DropImported, SourceInfo, ReceiverSettings, ReceiverSettingsPatch,
 } from '../../domain/catalog/catalog-types.ts';
 import type { ThumbResult, ThumbSpec } from '../../domain/catalog/thumb-grid.ts';
 
@@ -20,6 +20,25 @@ export const catalogApi = {
     suggest: (source: string, refresh = false) => call<Suggestion[]>('catalog_suggest', { source, refresh }),
     import: (projectRoot: string, source: string, rootName: string, profile: ProfileSpec, importTables: boolean) =>
         call<ImportResult>('catalog_import', { projectRoot, source, rootName, profile, importTables }),
+    /** BirdNET Live upload folder: session ZIPs and phones (nothing written). */
+    birdnetLiveScan: (source: string) => call<BnlScan>('catalog_birdnet_live_scan', { source }),
+    /** Import its sessions; audio is unpacked into the project, the folder is only read. */
+    birdnetLiveImport: (projectRoot: string, source: string) =>
+        call<BnlImportReport>('catalog_birdnet_live_import', { projectRoot, source }),
+    /** List a WebDAV upload folder (nothing downloaded). */
+    birdnetLiveDavProbe: (input: BnlDavInput) => call<BnlDavProbe>('birdnet_live_webdav_probe', { input }),
+    /** Download new session ZIPs into the project mirror; import the mirror with birdnetLiveImport. */
+    birdnetLiveDavSync: (projectRoot: string, input: BnlDavInput) =>
+        call<BnlDavSync>('birdnet_live_webdav_sync', { projectRoot, input }),
+    onlineSources: (projectRoot: string) => call<OnlineSource[]>('online_sources', { projectRoot }),
+    onlineConnect: (projectRoot: string, address: string, user: string | undefined, intervalMin: number) =>
+        call<OnlineSource[]>('online_connect', { projectRoot, address, user: user ?? null, intervalMin }),
+    onlineSetInterval: (id: string, intervalMin: number) => call<void>('online_set_interval', { id, intervalMin }),
+    onlineSyncNow: (id: string) => call<{ sessions: number; warning: string | null }>('online_sync_now', { id }),
+    onlineDisconnect: (id: string) => call<void>('online_disconnect', { id }),
+    birdnetLiveDavForget: (address: string, user?: string) => call<void>('birdnet_live_webdav_forget', { address, user }),
+    /** Where the project's recordings came from (folders, online folders, phones). */
+    sources: (projectRoot: string) => call<SourceInfo[]>('catalog_sources', { projectRoot }),
     profiles: (projectRoot: string) => call<ProfileSpec[]>('catalog_profiles', { projectRoot }),
     roots: (projectRoot: string) => call<RootInfo[]>('catalog_roots', { projectRoot }),
     /** The project has a catalog (asking does not create one, unlike the other calls). */
@@ -32,6 +51,20 @@ export const catalogApi = {
     hashCancel: () => call<void>('catalog_hash_cancel'),
     integrity: (projectRoot: string) => call<Integrity>('catalog_integrity', { projectRoot }),
     /** Subscribe to hashing progress; returns an unsubscribe function. */
+    dropStatus: (projectRoot: string) => call<DropStatus>('drop_server_status', { projectRoot }),
+    dropStart: (projectRoot: string, host: string, port: number) => call<DropStatus>('drop_server_start', { projectRoot, host, port }),
+    dropStop: (projectRoot: string) => call<DropStatus>('drop_server_stop', { projectRoot }),
+    receiverSetSettings: (patch: ReceiverSettingsPatch) => call<ReceiverSettings>('receiver_set_settings', { patch }),
+    /** New invite; the link (with its secret) exists only in this answer. */
+    dropInvite: (projectRoot: string, label: string, audio: boolean, wifi: boolean) =>
+        call<DropNewInvite>('drop_server_invite', { projectRoot, label, audio, wifi }),
+    dropRevoke: (projectRoot: string, id: string) => call<DropStatus>('drop_server_revoke', { projectRoot, id }),
+    dropImport: (projectRoot: string) => call<BnlImportReport>('drop_server_import', { projectRoot }),
+    /** Uploads were imported automatically (a few seconds after the last one). */
+    onDropImported: async (cb: (p: DropImported) => void): Promise<() => void> => {
+        const { listen } = await import('@tauri-apps/api/event');
+        return listen<DropImported>('birdnet-live-received', (e) => cb(e.payload));
+    },
     onHashProgress: async (cb: (p: HashProgress) => void): Promise<() => void> => {
         const { listen } = await import('@tauri-apps/api/event');
         return listen<HashProgress>('lite-catalog-hash', (e) => cb(e.payload));
@@ -66,6 +99,11 @@ export const catalogApi = {
         call<MatchReport>('catalog_match_track', { projectRoot, trackId, selection, maxGapS }),
     tracks: (projectRoot: string) => call<TrackInfo[]>('catalog_tracks', { projectRoot }),
     trackLine: (projectRoot: string, trackId: number) => call<[number, number][]>('catalog_track_line', { projectRoot, trackId }),
+    trackProfile: (projectRoot: string, trackId: number) => call<TrackProfile>('catalog_track_profile', { projectRoot, trackId }),
+    mapDetections: (projectRoot: string, filter: CatalogFilter, minScore: number, limit = 5000) =>
+        call<MapDetections>('catalog_map_detections', { projectRoot, filter, minScore, limit }),
+    detectionGrid: (projectRoot: string, filter: CatalogFilter, minScore: number, cls: string | null, cellDeg: number) =>
+        call<DetectionGrid>('catalog_detection_grid', { projectRoot, filter, minScore, class: cls, cellDeg }),
     deleteTrack: (projectRoot: string, trackId: number) => call<void>('catalog_delete_track', { projectRoot, trackId }),
     map: (projectRoot: string, filter: CatalogFilter, cellDeg: number) => call<MapData>('catalog_map', { projectRoot, filter, cellDeg }),
     thumbs: (projectRoot: string, ids: number[], spec: ThumbSpec) => call<ThumbResult[]>('catalog_thumbs', { projectRoot, ids, spec }),
