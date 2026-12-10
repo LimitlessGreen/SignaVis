@@ -49,3 +49,30 @@ test('a generation waiting for its first frame stops when the player is destroye
     await run;
     globalThis.requestAnimationFrame = before;
 });
+
+test('loading another recording drops the old one from the waveform canvases', async () => {
+    // The detail strip below the overview stays hidden for short recordings, so it is not
+    // redrawn and kept the long recording loaded before (hundreds of MB) in _aw_lastRender.
+    const old = { audioBuffer: { big: true } };
+    const canvases = { amplitudeCanvas: { _aw_lastRender: old }, overviewCanvas: { _aw_lastRender: old }, overviewDetailCanvas: { _aw_lastRender: old } };
+    const s = Object.assign(Object.create(PlayerState.prototype), { _disposed: false, d: canvases });
+    s._forgetPreviousRecording();
+    assert.deepEqual(Object.values(canvases).map((c) => c._aw_lastRender), [null, null, null]);
+});
+
+test('the load path drops the old render state after the channel analysis, before drawing the new one', async () => {
+    const old = { audioBuffer: { big: true } };
+    const d = { amplitudeCanvas: { _aw_lastRender: old }, overviewCanvas: { _aw_lastRender: old }, overviewDetailCanvas: { _aw_lastRender: old } };
+    const kept = () => Object.values(d).map((c) => c._aw_lastRender === old);
+    const seen = {};
+    const stop = new Error('stop');
+    const s = Object.assign(Object.create(PlayerState.prototype), {
+        _disposed: false, d, detectorSettings: {}, _engine: { audioBuffer: {} },
+        _setTimeExpansion() {}, _freqZoom: { resetSilent() {} },
+        // During the analysis a theme change must still find the old state to redraw
+        async _updateChannelAnalysis() { seen.during = kept(); },
+        _updateChannelSelect() { seen.after = kept(); throw stop; },
+    });
+    await assert.rejects(s._onAudioLoaded({ duration: 60, sampleRate: 48000 }, 'b.wav'), stop);
+    assert.deepEqual(seen, { during: [true, true, true], after: [false, false, false] });
+});

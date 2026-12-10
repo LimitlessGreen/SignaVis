@@ -1002,6 +1002,17 @@ export class PlayerState {
         }
     }
 
+    /**
+     * The waveform canvases remember what they last drew, audio included, to redraw on a theme
+     * change. A canvas that is not drawn for the new recording (the detail strip stays hidden
+     * for short ones) would otherwise keep the previous recording in memory.
+     */
+    _forgetPreviousRecording() {
+        for (const c of [this.d.amplitudeCanvas, this.d.overviewCanvas, this.d.overviewDetailCanvas]) {
+            if (c) (c as any)._aw_lastRender = null;
+        }
+    }
+
     async _onAudioLoaded({ duration, sampleRate }: { duration: number; sampleRate: number }, displayName: string, readyReason?: string, sourceFile: File | null = null, sourcePath: string | null = null) {
         if (this._disposed) return;
         this.sampleRateHz = sampleRate;
@@ -1012,6 +1023,8 @@ export class PlayerState {
         const buffer = this._engine.audioBuffer;
         await this._updateChannelAnalysis();
         if (this._engine.audioBuffer !== buffer) return; // another file was loaded meanwhile
+        // Here, not earlier: until now a theme change still redraws the old waveforms
+        this._forgetPreviousRecording();
         this._updateChannelSelect();
         if (this._engine.audioBuffer) {
             this._spectro.setAudio(this._engine.audioBuffer, sampleRate, sourceFile, sourcePath);
