@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.4.9] - Unreleased
+
+### Fixed
+- **Selected detection strips** (`labelDisplay: 'lanes'`): a selected or focused
+  strip keeps its confidence fill instead of turning dark, which looked as if
+  another strip covered it.
+
 ## [1.4.8] - 2026-12-08
 
 ### Changed
