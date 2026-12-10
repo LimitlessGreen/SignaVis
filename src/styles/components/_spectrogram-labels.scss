@@ -621,11 +621,32 @@
     --lane-bg: rgb(13, 18, 27);
     z-index: var(--lane-z, auto);
     &:not(.has-conf) { background: var(--lane-bg); }
-    &:not(.lane-run-name):not(.selected):not(.lane-thin) .spectrogram-label-text { visibility: hidden; }
+    // Each window of a run has the strip from its start to the next window's start, with its own
+    // confidence; the part it still shares with the window before is hatched. Selected, it shows
+    // its whole span above the others.
+    &:not(.lane-thin):not(.selected):not(.focused) {
+        clip-path: inset(-3px calc(100% - var(--run-vis, 100%)) -3px 0);
+        .spectrogram-label-text { width: var(--run-vis, 100%); }
+    }
+    &:not(.lane-thin) {
+        background-image: repeating-linear-gradient(135deg, rgba(255, 255, 255, 0.22) 0 2px, transparent 2px 5px);
+        background-size: var(--run-ov, 0px) 100%;
+        background-repeat: no-repeat;
+    }
+    &.has-conf:not(.lane-thin) {
+        background-color: color-mix(in srgb, var(--label-c) calc(8% + var(--label-conf, 0) * 40%), var(--lane-bg));
+        &::before { width: var(--run-vis, 100%); opacity: calc(0.25 + var(--label-conf, 0) * 0.75); }
+    }
+    // Later windows show their confidence only; the name stands on the first in view
+    &:not(.lane-run-name):not(.selected):not(.lane-thin) .spectrogram-label-name { display: none; }
     &.lane-run-name { z-index: 9000; }
     &.lane-run-name:not(.lane-thin) .spectrogram-label-text {
-        width: calc(100% - var(--label-text-dx, 0px));
+        width: calc(var(--run-vis, 100%) - var(--label-text-dx, 0px));
         transform: translateX(var(--label-text-dx, 0));
+    }
+    // Selected, a window shows its whole span: so does its text (after the rule above, same specificity)
+    &.lane-run-name.selected, &.lane-run-name.focused {
+        &:not(.lane-thin) .spectrogram-label-text { width: calc(100% - var(--label-text-dx, 0px)); }
     }
     // Above every run, however long
     &.selected { z-index: 10000; }

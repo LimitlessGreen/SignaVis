@@ -14,7 +14,7 @@ import { prefs } from '../infrastructure/storage/prefs.ts';
 import { labelChannel } from '../shared/channels.ts';
 import { labelColorForName } from './labelColors.ts';
 import { labelProps } from './labelFields.ts';
-import { layoutLanes, LANE_H, LANE_GAP, type LanePlace } from './laneLayout.ts';
+import { layoutLanes, runStats, LANE_H, LANE_GAP, type LanePlace, type RunStats, type RunWindow } from './laneLayout.ts';
 import { groupLanes, MAX_GROUP_ROWS, type LaneGroup } from './laneGroups.ts';
 import { LaneGroupLayer } from './laneGroupLayer.ts';
 
@@ -1429,7 +1429,7 @@ export class SpectrogramLabelLayer extends AnnotationLayerBase {
                 const g = geoById.get(label.id)!;
                 this._setGeometry(el, g);
                 if (label.id === this._liveLinkedId) this._placeLinkedLive(el, label, g, width, height);
-                if (this._lanes.has(label.id)) this._styleLane(el, label.id, height - g.top - g.height);
+                if (this._lanes.has(label.id)) this._styleLane(el, label, height - g.top - g.height, g.width);
             },
         });
         this._renderLaneGroups(width, height);
@@ -1496,12 +1496,27 @@ export class SpectrogramLabelLayer extends AnnotationLayerBase {
         for (const el of runs) {
             const key = this._lanes.get(el.dataset.id!)!.runId!;
             const left = parseFloat(el.style.left) || 0;
-            const inView = left + (parseFloat(el.style.width) || 0) > viewL + 60;
+            // Unselected, a window of a run only shows its slice up to the next window
+            const inView = left + this._runSliceWidth(el) > viewL + 60;
             const known = named.get(key);
             if (inView && (!known || left < known.left)) named.set(key, { el, left });
         }
         const first = new Set([...named.values()].map((n) => n.el));
         for (const el of els) el.classList.toggle('lane-run-name', first.has(el));
+        // Hovering any part of a run lists all its windows; a window that left its run gets its own back
+        for (const el of els) {
+            if (!el.classList.contains('spectrogram-label-region--lane')) continue;
+            const runId = this._lanes.get(el.dataset.id || '')?.run ? this._lanes.get(el.dataset.id!)!.runId : undefined;
+            const want = (runId && this._runStats.get(runId)?.title) || el.dataset.ownTitle;
+            if (want && el.title !== want) { el.title = want; el.setAttribute('aria-label', want); }
+        }
+    }
+    /** Width a strip shows: the slice up to the next window for an unselected window of a run. */
+    _runSliceWidth(el: HTMLElement): number {
+        const full = parseFloat(el.style.width) || el.offsetWidth || 0;
+        if (el.classList.contains('selected') || el.classList.contains('focused')) return full;
+        const vis = parseFloat(el.style.getPropertyValue('--run-vis'));
+        return Number.isFinite(vis) ? Math.min(full, vis) : full;
     }
     _pinView(): { viewL: number; viewR: number; viewH: number } | null {
         const wrap = this._getRoot() as HTMLElement | null;
@@ -1511,7 +1526,8 @@ export class SpectrogramLabelLayer extends AnnotationLayerBase {
     }
     /** Layout reads only (no writes), so measuring many labels in a row costs a single reflow. */
     _measurePin(el: HTMLElement, { viewL, viewR, viewH }: { viewL: number; viewR: number; viewH: number }) {
-        const left = el.offsetLeft, top = el.offsetTop, w = el.offsetWidth, h = el.offsetHeight;
+        const left = el.offsetLeft, top = el.offsetTop, h = el.offsetHeight;
+        const w = el.classList.contains('lane-run') ? Math.min(el.offsetWidth, this._runSliceWidth(el)) : el.offsetWidth;
         const textEl = el.querySelector('.spectrogram-label-text') as HTMLElement | null;
         // The rendered tag height (taller on the phone); 16 px when not laid out
         const TEXT_W = 60, TEXT_H = textEl?.offsetHeight || 16;
@@ -1623,7 +1639,7 @@ export class SpectrogramLabelLayer extends AnnotationLayerBase {
         const inLane = this._lanes.has(label.id);
         if (inLane) {
             el.classList.add('spectrogram-label-region--lane');
-            this._styleLane(el, label.id, canvasHeight - geo.top - geo.height);
+            this._styleLane(el, label, canvasHeight - geo.top - geo.height, geo.width);
         }
         this._applyGeometryToElement(el, geo);
         const colorStyle = getOverlayColorStyle(label.color);
@@ -1643,6 +1659,7 @@ export class SpectrogramLabelLayer extends AnnotationLayerBase {
         const band = label.fullBand ? '' : ` / ${Math.round(label.freqMin ?? 0)}-${Math.round(label.freqMax ?? 0)} Hz`;
         el.title = `${label.label || 'Label'}${confText ? ` (${confText})` : ''} ${label.start.toFixed(2)}s–${label.end.toFixed(2)}s${band}${readonlyNote}`;
         el.setAttribute('aria-label', el.title);
+        el.dataset.ownTitle = el.title;
         if (showConf) {
             // Confidence as a meter: the strip's bottom edge (lanes) and a mini bar in the name pill,
             // tinted from red (low) over amber to green (high).
@@ -1651,7 +1668,7 @@ export class SpectrogramLabelLayer extends AnnotationLayerBase {
             el.style.setProperty('--label-conf-color', `hsl(${Math.round(Math.max(0, Math.min(1, conf)) * 125)} 75% 52%)`);
         }
         const confHtml = showConf
-            ? `<span class="spectrogram-label-conf"><span class="spectrogram-label-conf-meter" aria-hidden="true"></span>${Math.round(conf * 100)}<small>%</small></span>`
+            ? `<span class="spectrogram-label-conf" data-own="${Math.round(conf * 100)}"><span class="spectrogram-label-conf-meter" aria-hidden="true"></span><span class="spectrogram-label-conf-num">${Math.round(conf * 100)}</span><small>%</small></span>`
             : '';
         const aiTagHtml = label.aiSuggested ? `<span class="spectrogram-label-ai-badge" title="AI: ${escapeHtml(label.aiSuggested.model || '')} ${escapeHtml(label.aiSuggested.version || '')}">AI</span>` : '';
         // A read-only player has nothing to edit: a lock on every label would only be noise.
@@ -1947,6 +1964,10 @@ export class SpectrogramLabelLayer extends AnnotationLayerBase {
 
     /** Lane of each full-band label in 'lanes' display (empty in other modes). */
     _lanes = new Map<string, LanePlace>();
+    /** Per run of overlapping windows of one species: best confidence and the list for the tooltip. */
+    _runStats = new Map<string, RunStats>();
+    /** Per window of a run: where it meets its neighbours (see runStats). */
+    _runWindows = new Map<string, RunWindow>();
     _laneGroups: LaneGroup<any>[] = [];
     _groupLayer: LaneGroupLayer | null = null;
 
@@ -1970,6 +1991,7 @@ export class SpectrogramLabelLayer extends AnnotationLayerBase {
         this._laneGroups = groups;
         const { places, maxLanes } = layoutLanes(items.filter((l) => !grouped.has(l.id)), budget, groupOf);
         this._lanes = places;
+        ({ runs: this._runStats, windows: this._runWindows } = runStats(items, places));
         const rows = this._groupRows(canvasHeight);
         for (const id of grouped) {
             places.set(id, {
@@ -2012,13 +2034,24 @@ export class SpectrogramLabelLayer extends AnnotationLayerBase {
 
     _laneKey(id: string): string {
         const p = this._lanes.get(id);
-        return p ? `${p.thin ? 't' : ''}${p.run ? 'r' : ''}${p.follows ? 'f' : ''}${p.grouped ? 'g' : ''}${p.z}` : '';
+        const w = this._runWindows.get(id);
+        const run = w ? `:${w.prevEnd ?? ''}:${w.nextStart ?? ''}` : '';
+        return p ? `${p.thin ? 't' : ''}${p.run ? 'r' : ''}${p.follows ? 'f' : ''}${p.grouped ? 'g' : ''}${p.z}${run}` : '';
     }
 
     /** @param below px from the strip to the bottom edge: the selected strip marks its time span there */
-    _styleLane(el: HTMLElement, id: string, below: number) {
+    _styleLane(el: HTMLElement, label: { id: string; start: number; end: number }, below: number, width: number) {
+        const id = label.id;
         const p = this._lanes.get(id);
         if (!p) return;
+        // A window of a run has the strip up to the next window's start (--run-vis) and marks
+        // the part it shares with the window before (--run-ov); both in px of this element.
+        const w = this._runWindows.get(id);
+        const pps = width / Math.max(1e-6, label.end - label.start);
+        const vis = w?.nextStart != null ? `${Math.max(1, (w.nextStart - label.start) * pps)}px` : '';
+        const ov = w?.prevEnd != null ? `${Math.max(0, (w.prevEnd - label.start) * pps)}px` : '';
+        if (vis) el.style.setProperty('--run-vis', vis); else el.style.removeProperty('--run-vis');
+        if (ov) el.style.setProperty('--run-ov', ov); else el.style.removeProperty('--run-ov');
         el.style.setProperty('--lane-column', `${Math.max(0, below)}px`);
         el.style.setProperty('--lane-z', String(p.z));
         el.classList.toggle('lane-thin', p.thin);
