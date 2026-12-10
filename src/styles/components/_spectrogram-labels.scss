@@ -594,9 +594,13 @@
     // Playing strips only get ▶ (several overlap at once); hover / selection expand
     &.selected, &.focused {
         border: 1.5px solid var(--label-c);
-        background: rgba(0, 0, 0, 0.8);
         box-shadow: inset 3px 0 0 var(--label-c), 0 0 0 1px rgba(0, 0, 0, 0.6), 0 0 10px color-mix(in srgb, var(--label-c) 50%, transparent);
         .spectrogram-label-text { color: #fff; }
+    }
+    // Only strips without a confidence go flat dark; a confidence strip keeps its fill
+    // (has-conf darkens just the unfilled part via --lane-bg)
+    &:not(.has-conf) {
+        &.selected, &.focused { background: rgba(0, 0, 0, 0.8); }
     }
     .label-handle { display: none; }
     // Buttons in a row right of the strip: a column would cover the lanes below
