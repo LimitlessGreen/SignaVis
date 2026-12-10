@@ -36,6 +36,7 @@ from typing import Any, Iterable, Mapping, Optional
 from urllib.parse import quote
 
 import gradio as gr
+from . import __version__
 
 __all__ = ["SignaVisPlayer", "player_value", "file_url", "ASSETS_DIR", "GRADIO_THEME_CSS", "VIEWER_TOOLBAR", "DETECTION_COLUMNS"]
 
@@ -370,10 +371,13 @@ class SignaVisPlayer(gr.HTML):
         }
         gr.set_static_paths([ASSETS_DIR])
         assets = file_url(ASSETS_DIR).rstrip("/")
+        # Every version is served from the same path: the version in the URL makes a
+        # webview with a persistent cache (an app window) load the new files after an update.
+        v = f"?v={quote(__version__)}"
         head = (
-            f'<link rel="stylesheet" href="{assets}/birdnet-player.embed.css">'
-            f'<script src="{assets}/wavesurfer.min.js"></script>'
-            f'<script src="{assets}/birdnet-player.iife.js"></script>'
+            f'<link rel="stylesheet" href="{assets}/birdnet-player.embed.css{v}">'
+            f'<script src="{assets}/wavesurfer.min.js{v}"></script>'
+            f'<script src="{assets}/birdnet-player.iife.js{v}"></script>'
             # Gradio pads the container of a gr.HTML; the player spans the full width
             # like the other components.
             "<style>.html-container:has(.signavis-root) { padding: 0; }</style>"

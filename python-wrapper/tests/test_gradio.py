@@ -91,6 +91,15 @@ class TestSignaVisPlayer(unittest.TestCase):
         for name in ("birdnet-player.embed.css", "wavesurfer.min.js", "birdnet-player.iife.js"):
             self.assertIn(name, head)
 
+    def test_assets_carry_the_version(self):
+        # The same path serves every version: without it, a webview with a persistent cache
+        # (the BirdNET-Analyzer window) keeps the old player after an update.
+        from signavis import __version__
+
+        head = SignaVisPlayer().head
+        for name in ("birdnet-player.embed.css", "wavesurfer.min.js", "birdnet-player.iife.js"):
+            self.assertIn(f"{name}?v={__version__}", head)
+
     def test_a_source_path_becomes_a_url(self):
         out = SignaVisPlayer().postprocess({"src": "https://x/a.wav", "detections": []})
         self.assertEqual(out, {"src": "https://x/a.wav", "detections": []})
