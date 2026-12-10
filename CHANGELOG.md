@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
-## [1.4.10] - Unreleased
+## [1.4.10] - 2026-12-10
 
 ### Fixed
 - **Overlapping detection windows** (`labelDisplay: 'lanes'`, e.g. BirdNET with
