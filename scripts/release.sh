@@ -37,6 +37,9 @@ TAG="v${VERSION}"
 BASE="${VERSION%%-*}"
 
 git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null && fail "tag ${TAG} already exists"
+# Entries under "## [Unreleased]" become the ${BASE} section (no separate changelog commit needed)
+node ./scripts/promote-unreleased.mjs "${BASE}" CHANGELOG.md \
+  || fail "CHANGELOG.md has no '## [${BASE}]' section and nothing under '## [Unreleased]'"
 grep -qE "^## \[${BASE//./\\.}\] - " CHANGELOG.md || fail "CHANGELOG.md has no '## [${BASE}]' section"
 
 # ── Prepare ─────────────────────────────────────────────────────────
