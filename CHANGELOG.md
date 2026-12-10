@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- **Gradio component after an update**: the player's CSS and scripts are loaded
+  with the version in the URL, so an app window with a persistent cache (e.g.
+  the BirdNET-Analyzer GUI) no longer keeps the previous version's files.
+
 ## [1.4.10] - 2026-12-10
 
 ### Fixed
