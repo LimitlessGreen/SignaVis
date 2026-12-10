@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.4.10] - Unreleased
+
+### Fixed
+- **Overlapping detection windows** (`labelDisplay: 'lanes'`, e.g. BirdNET with
+  segment overlap): each window of a species run gets the strip up to the next
+  window's start with its own confidence, the part it shares with the window
+  before is hatched, and a selected window shows its whole span. Hovering lists
+  all windows of the run. Before, later windows showed dark blocks and only the
+  first confidence was readable.
+- **Memory after switching recordings**: loading a short recording after a long
+  one no longer keeps the long one in memory (the hidden detail strip below the
+  overview held it).
+
 ## [1.4.9] - 2026-12-10
 
 ### Fixed
