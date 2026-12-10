@@ -640,10 +640,13 @@
     // Later windows show their confidence only; the name stands on the first in view
     &:not(.lane-run-name):not(.selected):not(.lane-thin) .spectrogram-label-name { display: none; }
     &.lane-run-name { z-index: 9000; }
-    &.lane-run-name.selected .spectrogram-label-text, &.lane-run-name.focused .spectrogram-label-text { width: calc(100% - var(--label-text-dx, 0px)); }
     &.lane-run-name:not(.lane-thin) .spectrogram-label-text {
         width: calc(var(--run-vis, 100%) - var(--label-text-dx, 0px));
         transform: translateX(var(--label-text-dx, 0));
+    }
+    // Selected, a window shows its whole span: so does its text (after the rule above, same specificity)
+    &.lane-run-name.selected, &.lane-run-name.focused {
+        &:not(.lane-thin) .spectrogram-label-text { width: calc(100% - var(--label-text-dx, 0px)); }
     }
     // Above every run, however long
     &.selected { z-index: 10000; }

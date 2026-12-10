@@ -54,3 +54,45 @@ test('later windows of a run keep their confidence visible, only the name is hid
     assert.match(run, /:not\(\.lane-run-name\)[^{]*\.spectrogram-label-name \{ display: none; \}/);
     assert.match(run, /background-size: var\(--run-ov, 0px\) 100%/);
 });
+
+// Review follow-ups (PR #234)
+import { SpectrogramLabelLayer as Annotations } from '../src/domain/annotations.ts';
+
+const fakeEl = (id, cls, { left = 0, width = 300, vis = null, title = '' } = {}) => {
+    const classes = new Set(cls);
+    const props = new Map(vis != null ? [['--run-vis', `${vis}px`]] : []);
+    return {
+        dataset: { id, ownTitle: `${id} own` }, title, offsetWidth: width,
+        style: { left: `${left}px`, width: `${width}px`, getPropertyValue: (k) => props.get(k) ?? '' },
+        classList: { contains: (c) => classes.has(c), toggle: (c, on) => (on ? classes.add(c) : classes.delete(c)) },
+        setAttribute(k, v) { this[k] = v; }, has: (c) => classes.has(c),
+    };
+};
+
+test('the name goes to the first window whose slice is in view, not its full span', () => {
+    const a = Object.create(Annotations.prototype);
+    a._lanes = new Map(['p0', 'p1', 'p2'].map((id) => [id, { run: true, runId: 'p0' }]));
+    a._runStats = new Map([['p0', { best: 94, title: 'run' }]]);
+    // 100 px/s, windows at 2.3, 4.6, 6.9 s: the first one's slice ends at 460 px, its span at 530
+    const els = [fakeEl('p0', ['spectrogram-label-region--lane'], { left: 230, vis: 230 }),
+        fakeEl('p1', ['spectrogram-label-region--lane'], { left: 460, vis: 230 }),
+        fakeEl('p2', ['spectrogram-label-region--lane'], { left: 690 })];
+    a._nameRuns(els, 465 - 60 + 1);
+    assert.deepEqual(els.map((e) => e.has('lane-run-name')), [false, true, false]);
+});
+
+test('a window that left its run gets its own tooltip back', () => {
+    const a = Object.create(Annotations.prototype);
+    a._lanes = new Map([['a', { run: false }]]);
+    a._runStats = new Map();
+    const el = fakeEl('a', ['spectrogram-label-region--lane'], { title: 'Tree Pipit – 2 overlapping windows, best 90 %' });
+    a._nameRuns([el], 0);
+    assert.equal(el.title, 'a own');
+});
+
+test('a selected name holder gets the full text width after the slice rule', () => {
+    const scss = readFileSync(new URL('../src/styles/components/_spectrogram-labels.scss', import.meta.url), 'utf8');
+    const slice = scss.indexOf('width: calc(var(--run-vis, 100%) - var(--label-text-dx, 0px))');
+    const full = scss.indexOf('&.lane-run-name.selected, &.lane-run-name.focused');
+    assert.ok(slice > 0 && full > slice);
+});

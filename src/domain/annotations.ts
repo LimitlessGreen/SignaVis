@@ -1496,17 +1496,27 @@ export class SpectrogramLabelLayer extends AnnotationLayerBase {
         for (const el of runs) {
             const key = this._lanes.get(el.dataset.id!)!.runId!;
             const left = parseFloat(el.style.left) || 0;
-            const inView = left + (parseFloat(el.style.width) || 0) > viewL + 60;
+            // Unselected, a window of a run only shows its slice up to the next window
+            const inView = left + this._runSliceWidth(el) > viewL + 60;
             const known = named.get(key);
             if (inView && (!known || left < known.left)) named.set(key, { el, left });
         }
         const first = new Set([...named.values()].map((n) => n.el));
         for (const el of els) el.classList.toggle('lane-run-name', first.has(el));
-        // Hovering any part of a run lists all its windows
-        for (const el of runs) {
-            const stats = this._runStats.get(this._lanes.get(el.dataset.id!)!.runId!);
-            if (stats && el.title !== stats.title) { el.title = stats.title; el.setAttribute('aria-label', stats.title); }
+        // Hovering any part of a run lists all its windows; a window that left its run gets its own back
+        for (const el of els) {
+            if (!el.classList.contains('spectrogram-label-region--lane')) continue;
+            const runId = this._lanes.get(el.dataset.id || '')?.run ? this._lanes.get(el.dataset.id!)!.runId : undefined;
+            const want = (runId && this._runStats.get(runId)?.title) || el.dataset.ownTitle;
+            if (want && el.title !== want) { el.title = want; el.setAttribute('aria-label', want); }
         }
+    }
+    /** Width a strip shows: the slice up to the next window for an unselected window of a run. */
+    _runSliceWidth(el: HTMLElement): number {
+        const full = parseFloat(el.style.width) || el.offsetWidth || 0;
+        if (el.classList.contains('selected') || el.classList.contains('focused')) return full;
+        const vis = parseFloat(el.style.getPropertyValue('--run-vis'));
+        return Number.isFinite(vis) ? Math.min(full, vis) : full;
     }
     _pinView(): { viewL: number; viewR: number; viewH: number } | null {
         const wrap = this._getRoot() as HTMLElement | null;
@@ -1516,7 +1526,8 @@ export class SpectrogramLabelLayer extends AnnotationLayerBase {
     }
     /** Layout reads only (no writes), so measuring many labels in a row costs a single reflow. */
     _measurePin(el: HTMLElement, { viewL, viewR, viewH }: { viewL: number; viewR: number; viewH: number }) {
-        const left = el.offsetLeft, top = el.offsetTop, w = el.offsetWidth, h = el.offsetHeight;
+        const left = el.offsetLeft, top = el.offsetTop, h = el.offsetHeight;
+        const w = el.classList.contains('lane-run') ? Math.min(el.offsetWidth, this._runSliceWidth(el)) : el.offsetWidth;
         const textEl = el.querySelector('.spectrogram-label-text') as HTMLElement | null;
         // The rendered tag height (taller on the phone); 16 px when not laid out
         const TEXT_W = 60, TEXT_H = textEl?.offsetHeight || 16;
@@ -1648,6 +1659,7 @@ export class SpectrogramLabelLayer extends AnnotationLayerBase {
         const band = label.fullBand ? '' : ` / ${Math.round(label.freqMin ?? 0)}-${Math.round(label.freqMax ?? 0)} Hz`;
         el.title = `${label.label || 'Label'}${confText ? ` (${confText})` : ''} ${label.start.toFixed(2)}s–${label.end.toFixed(2)}s${band}${readonlyNote}`;
         el.setAttribute('aria-label', el.title);
+        el.dataset.ownTitle = el.title;
         if (showConf) {
             // Confidence as a meter: the strip's bottom edge (lanes) and a mini bar in the name pill,
             // tinted from red (low) over amber to green (high).
