@@ -14,7 +14,7 @@ import { prefs } from '../infrastructure/storage/prefs.ts';
 import { labelChannel } from '../shared/channels.ts';
 import { labelColorForName } from './labelColors.ts';
 import { labelProps } from './labelFields.ts';
-import { layoutLanes, runStats, LANE_H, LANE_GAP, type LanePlace, type RunStats } from './laneLayout.ts';
+import { layoutLanes, runStats, LANE_H, LANE_GAP, type LanePlace, type RunStats, type RunWindow } from './laneLayout.ts';
 import { groupLanes, MAX_GROUP_ROWS, type LaneGroup } from './laneGroups.ts';
 import { LaneGroupLayer } from './laneGroupLayer.ts';
 
@@ -1429,7 +1429,7 @@ export class SpectrogramLabelLayer extends AnnotationLayerBase {
                 const g = geoById.get(label.id)!;
                 this._setGeometry(el, g);
                 if (label.id === this._liveLinkedId) this._placeLinkedLive(el, label, g, width, height);
-                if (this._lanes.has(label.id)) this._styleLane(el, label.id, height - g.top - g.height);
+                if (this._lanes.has(label.id)) this._styleLane(el, label, height - g.top - g.height, g.width);
             },
         });
         this._renderLaneGroups(width, height);
@@ -1502,15 +1502,10 @@ export class SpectrogramLabelLayer extends AnnotationLayerBase {
         }
         const first = new Set([...named.values()].map((n) => n.el));
         for (const el of els) el.classList.toggle('lane-run-name', first.has(el));
-        // One strip per run: its name carries the best confidence, hovering any part lists all windows
+        // Hovering any part of a run lists all its windows
         for (const el of runs) {
             const stats = this._runStats.get(this._lanes.get(el.dataset.id!)!.runId!);
-            if (!stats) continue;
-            const num = el.querySelector('.spectrogram-label-conf-num');
-            const own = (el.querySelector('.spectrogram-label-conf') as HTMLElement | null)?.dataset.own;
-            const want = first.has(el) && stats.best != null ? String(stats.best) : own;
-            if (num && want != null && num.textContent !== want) num.textContent = want;
-            if (el.title !== stats.title) { el.title = stats.title; el.setAttribute('aria-label', stats.title); }
+            if (stats && el.title !== stats.title) { el.title = stats.title; el.setAttribute('aria-label', stats.title); }
         }
     }
     _pinView(): { viewL: number; viewR: number; viewH: number } | null {
@@ -1633,7 +1628,7 @@ export class SpectrogramLabelLayer extends AnnotationLayerBase {
         const inLane = this._lanes.has(label.id);
         if (inLane) {
             el.classList.add('spectrogram-label-region--lane');
-            this._styleLane(el, label.id, canvasHeight - geo.top - geo.height);
+            this._styleLane(el, label, canvasHeight - geo.top - geo.height, geo.width);
         }
         this._applyGeometryToElement(el, geo);
         const colorStyle = getOverlayColorStyle(label.color);
@@ -1959,6 +1954,8 @@ export class SpectrogramLabelLayer extends AnnotationLayerBase {
     _lanes = new Map<string, LanePlace>();
     /** Per run of overlapping windows of one species: best confidence and the list for the tooltip. */
     _runStats = new Map<string, RunStats>();
+    /** Per window of a run: where it meets its neighbours (see runStats). */
+    _runWindows = new Map<string, RunWindow>();
     _laneGroups: LaneGroup<any>[] = [];
     _groupLayer: LaneGroupLayer | null = null;
 
@@ -1982,7 +1979,7 @@ export class SpectrogramLabelLayer extends AnnotationLayerBase {
         this._laneGroups = groups;
         const { places, maxLanes } = layoutLanes(items.filter((l) => !grouped.has(l.id)), budget, groupOf);
         this._lanes = places;
-        this._runStats = runStats(items, places);
+        ({ runs: this._runStats, windows: this._runWindows } = runStats(items, places));
         const rows = this._groupRows(canvasHeight);
         for (const id of grouped) {
             places.set(id, {
@@ -2025,13 +2022,24 @@ export class SpectrogramLabelLayer extends AnnotationLayerBase {
 
     _laneKey(id: string): string {
         const p = this._lanes.get(id);
-        return p ? `${p.thin ? 't' : ''}${p.run ? 'r' : ''}${p.follows ? 'f' : ''}${p.grouped ? 'g' : ''}${p.z}` : '';
+        const w = this._runWindows.get(id);
+        const run = w ? `:${w.prevEnd ?? ''}:${w.nextStart ?? ''}` : '';
+        return p ? `${p.thin ? 't' : ''}${p.run ? 'r' : ''}${p.follows ? 'f' : ''}${p.grouped ? 'g' : ''}${p.z}${run}` : '';
     }
 
     /** @param below px from the strip to the bottom edge: the selected strip marks its time span there */
-    _styleLane(el: HTMLElement, id: string, below: number) {
+    _styleLane(el: HTMLElement, label: { id: string; start: number; end: number }, below: number, width: number) {
+        const id = label.id;
         const p = this._lanes.get(id);
         if (!p) return;
+        // A window of a run has the strip up to the next window's start (--run-vis) and marks
+        // the part it shares with the window before (--run-ov); both in px of this element.
+        const w = this._runWindows.get(id);
+        const pps = width / Math.max(1e-6, label.end - label.start);
+        const vis = w?.nextStart != null ? `${Math.max(1, (w.nextStart - label.start) * pps)}px` : '';
+        const ov = w?.prevEnd != null ? `${Math.max(0, (w.prevEnd - label.start) * pps)}px` : '';
+        if (vis) el.style.setProperty('--run-vis', vis); else el.style.removeProperty('--run-vis');
+        if (ov) el.style.setProperty('--run-ov', ov); else el.style.removeProperty('--run-ov');
         el.style.setProperty('--lane-column', `${Math.max(0, below)}px`);
         el.style.setProperty('--lane-z', String(p.z));
         el.classList.toggle('lane-thin', p.thin);

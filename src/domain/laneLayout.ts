@@ -110,24 +110,43 @@ export interface RunStats {
     title: string;
 }
 
+/** Where a window of a run meets its neighbours (seconds). */
+export interface RunWindow {
+    /** End of the windows before it, if it starts inside them: the overlap is [start, prevEnd]. */
+    prevEnd: number | null;
+    /** Start of the next window: this window has the strip up to there. */
+    nextStart: number | null;
+}
+
 /**
- * Overlapping windows of one species form a run that reads as one strip: its name shows the
- * best confidence, and hovering any part lists every window with its time and confidence.
+ * Overlapping windows of one species form a run that shares a lane. Each window gets the strip
+ * from its start to the start of the next, with its own confidence; the part it still shares
+ * with the window before is marked as overlap. Hovering any part lists every window.
  */
 export function runStats<T extends LaneLabel & { label?: string; confidence?: number }>(
     labels: T[], places: Map<string, LanePlace>,
-): Map<string, RunStats> {
-    const runs = new Map<string, T[]>();
+): { runs: Map<string, RunStats>; windows: Map<string, RunWindow> } {
+    const byRun = new Map<string, T[]>();
     for (const l of labels) {
         const p = places.get(l.id);
         if (!p?.run || !p.runId) continue;
-        const run = runs.get(p.runId);
-        if (run) run.push(l); else runs.set(p.runId, [l]);
+        const run = byRun.get(p.runId);
+        if (run) run.push(l); else byRun.set(p.runId, [l]);
     }
     const pct = (c: unknown) => (Number.isFinite(c) ? Math.round(Number(c) * 100) : null);
-    const out = new Map<string, RunStats>();
-    for (const [id, run] of runs) {
-        run.sort((a, b) => a.start - b.start);
+    const runs = new Map<string, RunStats>();
+    const windows = new Map<string, RunWindow>();
+    for (const [id, run] of byRun) {
+        run.sort((a, b) => a.start - b.start || a.end - b.end);
+        let reach = -Infinity;
+        run.forEach((l, i) => {
+            const next = run[i + 1];
+            windows.set(l.id, {
+                prevEnd: reach > l.start ? Math.min(reach, l.end) : null,
+                nextStart: next && next.start < l.end ? next.start : null,
+            });
+            reach = Math.max(reach, l.end);
+        });
         const confs = run.map((l) => pct(l.confidence)).filter((c): c is number => c != null);
         const best = confs.length ? Math.max(...confs) : null;
         const lines = run.map((l) => {
@@ -136,7 +155,7 @@ export function runStats<T extends LaneLabel & { label?: string; confidence?: nu
         });
         const name = run[0].label || 'Label';
         const head = `${name} – ${run.length} overlapping windows${best != null ? `, best ${best} %` : ''}`;
-        out.set(id, { best, title: [head, ...lines].join('\n') });
+        runs.set(id, { best, title: [head, ...lines].join('\n') });
     }
-    return out;
+    return { runs, windows };
 }
