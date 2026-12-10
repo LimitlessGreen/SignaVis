@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.4.11] - 2026-12-10
+
 ### Fixed
 - **Gradio component after an update**: the player's CSS and scripts are loaded
   with the version in the URL, so an app window with a persistent cache (e.g.
