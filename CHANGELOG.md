@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
-## [1.4.9] - Unreleased
+## [1.4.9] - 2026-12-10
 
 ### Fixed
 - **Selected detection strips** (`labelDisplay: 'lanes'`): a selected or focused
