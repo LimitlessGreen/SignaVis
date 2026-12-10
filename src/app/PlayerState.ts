@@ -1015,7 +1015,6 @@ export class PlayerState {
 
     async _onAudioLoaded({ duration, sampleRate }: { duration: number; sampleRate: number }, displayName: string, readyReason?: string, sourceFile: File | null = null, sourcePath: string | null = null) {
         if (this._disposed) return;
-        this._forgetPreviousRecording();
         this.sampleRateHz = sampleRate;
         this._usDialog?.close(null);
         this._setTimeExpansion(1);
@@ -1024,6 +1023,8 @@ export class PlayerState {
         const buffer = this._engine.audioBuffer;
         await this._updateChannelAnalysis();
         if (this._engine.audioBuffer !== buffer) return; // another file was loaded meanwhile
+        // Here, not earlier: until now a theme change still redraws the old waveforms
+        this._forgetPreviousRecording();
         this._updateChannelSelect();
         if (this._engine.audioBuffer) {
             this._spectro.setAudio(this._engine.audioBuffer, sampleRate, sourceFile, sourcePath);
