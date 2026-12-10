@@ -621,6 +621,13 @@
     --lane-bg: rgb(13, 18, 27);
     z-index: var(--lane-z, auto);
     &:not(.has-conf) { background: var(--lane-bg); }
+    // A run reads as one strip: each window tints its whole width, stronger with a higher
+    // confidence, so the visible part of every window shows its own value. A meter up to the
+    // confidence would show a slice of it in each tail and look like strips on top of each other.
+    &.has-conf:not(.lane-thin) {
+        background: color-mix(in srgb, var(--label-c) calc(8% + var(--label-conf, 0) * 40%), var(--lane-bg));
+        &::before { width: 100%; opacity: calc(0.25 + var(--label-conf, 0) * 0.75); }
+    }
     &:not(.lane-run-name):not(.selected):not(.lane-thin) .spectrogram-label-text { visibility: hidden; }
     &.lane-run-name { z-index: 9000; }
     &.lane-run-name:not(.lane-thin) .spectrogram-label-text {

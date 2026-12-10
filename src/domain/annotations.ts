@@ -14,7 +14,7 @@ import { prefs } from '../infrastructure/storage/prefs.ts';
 import { labelChannel } from '../shared/channels.ts';
 import { labelColorForName } from './labelColors.ts';
 import { labelProps } from './labelFields.ts';
-import { layoutLanes, LANE_H, LANE_GAP, type LanePlace } from './laneLayout.ts';
+import { layoutLanes, runStats, LANE_H, LANE_GAP, type LanePlace, type RunStats } from './laneLayout.ts';
 import { groupLanes, MAX_GROUP_ROWS, type LaneGroup } from './laneGroups.ts';
 import { LaneGroupLayer } from './laneGroupLayer.ts';
 
@@ -1502,6 +1502,16 @@ export class SpectrogramLabelLayer extends AnnotationLayerBase {
         }
         const first = new Set([...named.values()].map((n) => n.el));
         for (const el of els) el.classList.toggle('lane-run-name', first.has(el));
+        // One strip per run: its name carries the best confidence, hovering any part lists all windows
+        for (const el of runs) {
+            const stats = this._runStats.get(this._lanes.get(el.dataset.id!)!.runId!);
+            if (!stats) continue;
+            const num = el.querySelector('.spectrogram-label-conf-num');
+            const own = (el.querySelector('.spectrogram-label-conf') as HTMLElement | null)?.dataset.own;
+            const want = first.has(el) && stats.best != null ? String(stats.best) : own;
+            if (num && want != null && num.textContent !== want) num.textContent = want;
+            if (el.title !== stats.title) { el.title = stats.title; el.setAttribute('aria-label', stats.title); }
+        }
     }
     _pinView(): { viewL: number; viewR: number; viewH: number } | null {
         const wrap = this._getRoot() as HTMLElement | null;
@@ -1651,7 +1661,7 @@ export class SpectrogramLabelLayer extends AnnotationLayerBase {
             el.style.setProperty('--label-conf-color', `hsl(${Math.round(Math.max(0, Math.min(1, conf)) * 125)} 75% 52%)`);
         }
         const confHtml = showConf
-            ? `<span class="spectrogram-label-conf"><span class="spectrogram-label-conf-meter" aria-hidden="true"></span>${Math.round(conf * 100)}<small>%</small></span>`
+            ? `<span class="spectrogram-label-conf" data-own="${Math.round(conf * 100)}"><span class="spectrogram-label-conf-meter" aria-hidden="true"></span><span class="spectrogram-label-conf-num">${Math.round(conf * 100)}</span><small>%</small></span>`
             : '';
         const aiTagHtml = label.aiSuggested ? `<span class="spectrogram-label-ai-badge" title="AI: ${escapeHtml(label.aiSuggested.model || '')} ${escapeHtml(label.aiSuggested.version || '')}">AI</span>` : '';
         // A read-only player has nothing to edit: a lock on every label would only be noise.
@@ -1947,6 +1957,8 @@ export class SpectrogramLabelLayer extends AnnotationLayerBase {
 
     /** Lane of each full-band label in 'lanes' display (empty in other modes). */
     _lanes = new Map<string, LanePlace>();
+    /** Per run of overlapping windows of one species: best confidence and the list for the tooltip. */
+    _runStats = new Map<string, RunStats>();
     _laneGroups: LaneGroup<any>[] = [];
     _groupLayer: LaneGroupLayer | null = null;
 
@@ -1970,6 +1982,7 @@ export class SpectrogramLabelLayer extends AnnotationLayerBase {
         this._laneGroups = groups;
         const { places, maxLanes } = layoutLanes(items.filter((l) => !grouped.has(l.id)), budget, groupOf);
         this._lanes = places;
+        this._runStats = runStats(items, places);
         const rows = this._groupRows(canvasHeight);
         for (const id of grouped) {
             places.set(id, {

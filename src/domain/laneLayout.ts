@@ -102,3 +102,41 @@ export function layoutLanes<T extends LaneLabel>(
     if (cluster.length) layCluster(cluster);
     return { places, maxLanes };
 }
+
+export interface RunStats {
+    /** Highest confidence in the run, in %, or null without confidences. */
+    best: number | null;
+    /** Tooltip: the species, then one line per window. */
+    title: string;
+}
+
+/**
+ * Overlapping windows of one species form a run that reads as one strip: its name shows the
+ * best confidence, and hovering any part lists every window with its time and confidence.
+ */
+export function runStats<T extends LaneLabel & { label?: string; confidence?: number }>(
+    labels: T[], places: Map<string, LanePlace>,
+): Map<string, RunStats> {
+    const runs = new Map<string, T[]>();
+    for (const l of labels) {
+        const p = places.get(l.id);
+        if (!p?.run || !p.runId) continue;
+        const run = runs.get(p.runId);
+        if (run) run.push(l); else runs.set(p.runId, [l]);
+    }
+    const pct = (c: unknown) => (Number.isFinite(c) ? Math.round(Number(c) * 100) : null);
+    const out = new Map<string, RunStats>();
+    for (const [id, run] of runs) {
+        run.sort((a, b) => a.start - b.start);
+        const confs = run.map((l) => pct(l.confidence)).filter((c): c is number => c != null);
+        const best = confs.length ? Math.max(...confs) : null;
+        const lines = run.map((l) => {
+            const c = pct(l.confidence);
+            return `${l.start.toFixed(2)}–${l.end.toFixed(2)} s${c != null ? `  ${c} %` : ''}`;
+        });
+        const name = run[0].label || 'Label';
+        const head = `${name} – ${run.length} overlapping windows${best != null ? `, best ${best} %` : ''}`;
+        out.set(id, { best, title: [head, ...lines].join('\n') });
+    }
+    return out;
+}
