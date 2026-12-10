@@ -1002,8 +1002,20 @@ export class PlayerState {
         }
     }
 
+    /**
+     * The waveform canvases remember what they last drew, audio included, to redraw on a theme
+     * change. A canvas that is not drawn for the new recording (the detail strip stays hidden
+     * for short ones) would otherwise keep the previous recording in memory.
+     */
+    _forgetPreviousRecording() {
+        for (const c of [this.d.amplitudeCanvas, this.d.overviewCanvas, this.d.overviewDetailCanvas]) {
+            if (c) (c as any)._aw_lastRender = null;
+        }
+    }
+
     async _onAudioLoaded({ duration, sampleRate }: { duration: number; sampleRate: number }, displayName: string, readyReason?: string, sourceFile: File | null = null, sourcePath: string | null = null) {
         if (this._disposed) return;
+        this._forgetPreviousRecording();
         this.sampleRateHz = sampleRate;
         this._usDialog?.close(null);
         this._setTimeExpansion(1);
