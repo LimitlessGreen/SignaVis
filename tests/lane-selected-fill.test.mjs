@@ -4,8 +4,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as sass from 'sass';
+import { fileURLToPath } from 'node:url';
 
-const css = sass.compile(new URL('../src/styles/components/_spectrogram-labels.scss', import.meta.url).pathname,
+const css = sass.compile(fileURLToPath(new URL('../src/styles/components/_spectrogram-labels.scss', import.meta.url)),
     { style: 'expanded' }).css;
 
 /** Rules as [selector, body]. Nested at-rules are irrelevant here. */
