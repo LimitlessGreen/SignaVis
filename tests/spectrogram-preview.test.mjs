@@ -60,3 +60,17 @@ test('caps preview tile requests when zoomed out before the pyramid exists', asy
     assert.ok(starts.length <= 8, `requested ${starts.length} tiles`);
     manager.dispose();
 });
+
+test('a level that is not stored is preceded by the stored one, to show until it is computed', async () => {
+    const asked = [];
+    const source = { tile: async (level, a, b) => { asked.push(`${level}:${a}`); return new Float32Array((b - a) * 2); }, dispose() {} };
+    const m = meta(-80);
+    const { stats } = m;
+    m.levels = [{ factor: 1, nFrames: 100000, stats }, { factor: 4, nFrames: 25000, stats }, { factor: 16, nFrames: 6250, stats }];
+    m.firstLevel = 2;
+    const manager = new WasmTileManager(source, m, true, 800, options);
+    manager.requestViewport(25, 26, 200);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.deepEqual(asked, ['2:0', '0:3072', '0:2048', '0:4096']);
+    manager.dispose();
+});

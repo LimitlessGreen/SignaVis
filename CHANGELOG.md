@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- **Memory of a hidden player**: a player that is not displayed (e.g. on another
+  Gradio tab) no longer draws the spectrogram of the whole recording at full
+  width, which took hundreds of MB for long recordings (#241).
+- **Memory in private windows**: the spectrogram cache of a long recording is
+  about 16 times smaller (an hour at 48 kHz: 0.2 instead of 3.5 GB). In private
+  windows it is kept in memory, not on disk. The two finest zoom levels are now
+  computed when shown; existing caches are rebuilt once.
+
 ## [1.4.11] - 2026-12-10
 
 ### Fixed
