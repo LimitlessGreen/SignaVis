@@ -17,7 +17,7 @@ import {
     decodeF16, wavInfo, wavChannel0,
 } from './pkg/aw_dsp_wasm.js';
 import { WASM_PYRAMID_BLOCK_FRAMES, wasmComputeBlockFrames } from '../../shared/constants.ts';
-import { firstStoredLevel, levelSizes, maxPoolFrames } from './fineLevels.ts';
+import { firstStoredLevel, framesForStart, levelSizes, maxPoolFrames, tileJobFrames } from './fineLevels.ts';
 import { bandFloorSampled } from './bandFloorSampled.ts';
 import { pruneTileStores, markStoreUsed, TILE_CACHE_DEFAULT_MAX_BYTES } from '../storage/tileStoreLru.ts';
 
@@ -125,9 +125,6 @@ interface FrameSource {
     /** Samples [first, first + n), inside the recording. */
     read(first: number, n: number): Promise<Float32Array>;
 }
-
-/** Level-0 frames per compute job of a tile. */
-const TILE_JOB_FRAMES = 1024;
 
 function startCoordinator(ports: MessagePort[]) {
     const pending = new Map<number, (data: Float32Array) => void>();
@@ -283,11 +280,14 @@ function startCoordinator(ports: MessagePort[]) {
      */
     async function startFrames(src: FrameSource, f0: number, n: number): Promise<{ result: Promise<Float32Array> }> {
         const { paramsJson, total } = src;
+        const wanted = n;
+        n = framesForStart(JSON.parse(paramsJson), f0, n, total);
         const [lo, hi] = src.engine.blockFrameRange(f0, n, total);
         const [start, len] = src.engine.sampleRange(lo, hi - lo);
         const first = Math.max(0, Math.min(start, src.nSamples));
         const samples = await src.read(first, Math.max(0, Math.min(src.nSamples, start + len) - first));
-        return { result: computeBlock(paramsJson, samples, { first, f0, n, total }) };
+        const result = computeBlock(paramsJson, samples, { first, f0, n, total });
+        return { result: n === wanted ? result : result.then((d) => d.slice(0, wanted * (d.length / n))) };
     }
 
     /**
@@ -298,7 +298,7 @@ function startCoordinator(ports: MessagePort[]) {
         const factor = s.meta.levels[level].factor;
         const { bins, source } = s;
         const out = new Float32Array((b - a) * bins);
-        const per = Math.max(1, Math.floor(TILE_JOB_FRAMES / factor));
+        const per = Math.max(1, Math.floor(tileJobFrames(source.engine, source.total) / factor));
         let next = a;
         const lane = async () => {
             while (next < b) {

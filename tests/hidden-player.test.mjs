@@ -43,3 +43,28 @@ test('hiding the player lays nothing out, showing it again does', () => {
         if (before.window === undefined) delete globalThis.window;
     }
 });
+
+test('the waveform counts as a view: alone on screen it is still laid out', async () => {
+    const before = { RO: globalThis.ResizeObserver, window: globalThis.window, document: globalThis.document };
+    const observed = [];
+    let resized;
+    globalThis.ResizeObserver = class { constructor(f) { resized = f; } observe(el) { observed.push(el); } disconnect() {} };
+    globalThis.window ??= {};
+    globalThis.document ??= { addEventListener() {}, removeEventListener() {}, querySelector: () => null, querySelectorAll: () => [] };
+    try {
+        const { bindUiControllers } = await import('../src/app/bindUiControllers.ts');
+        const el = (clientWidth) => ({ clientWidth, querySelectorAll: () => [], querySelector: () => null, addEventListener() {}, style: {}, dataset: {} });
+        const views = { canvasWrapper: el(0), waveformWrapper: el(800), overviewContainer: el(0) };
+        const d = new Proxy(views, { get: (t, k) => (t[k] ??= el(0)) });
+        const calls = [];
+        const state = new Proxy({ audioBuffer: {}, _presets: { bindEvents() {} } }, { get: (t, k) => (k in t ? t[k] : () => { calls.push(k); }) });
+        bindUiControllers(d, state, () => {});
+        assert.ok(observed.includes(d.waveformWrapper));
+        resized();
+        assert.ok(calls.includes('_drawMainWaveform'));
+    } finally {
+        globalThis.ResizeObserver = before.RO;
+        if (before.window === undefined) delete globalThis.window;
+        if (before.document === undefined) delete globalThis.document;
+    }
+});

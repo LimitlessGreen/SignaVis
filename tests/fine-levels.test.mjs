@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { initSync, WasmStft, WasmPyramidBuilderV2, decodeF16 } from '../src/infrastructure/wasm-dsp/pkg/aw_dsp_wasm.js';
-import { firstStoredLevel, levelSizes, maxPoolFrames } from '../src/infrastructure/wasm-dsp/fineLevels.ts';
+import { firstStoredLevel, framesForStart, levelSizes, maxPoolFrames, tileJobFrames } from '../src/infrastructure/wasm-dsp/fineLevels.ts';
 
 initSync({ module: fs.readFileSync(new URL('../src/infrastructure/wasm-dsp/pkg/aw_dsp_wasm_bg.wasm', import.meta.url)) });
 
@@ -38,4 +38,26 @@ test('a computed level equals the one the pyramid builder makes', () => {
         assert.equal(got.length, want.length);
         for (let i = 0; i < got.length; i++) assert.ok(Math.abs(got[i] - want[i]) <= 0.1, `level ${k} [${i}] ${got[i]} vs ${want[i]}`);
     }
+});
+
+test('PCEN: the first tiles equal the stored ones when the time constant is longer than a job', () => {
+    const sr = 48000, hop = 128, total = 6000, n = 1024;
+    const p = { sampleRate: sr, winLen: 256, hop, nFft: 256, window: { kind: 'hann' }, scale: { kind: 'linear' },
+        pcen: { gain: 0.8, bias: 10, power: 0.25, eps: 1e-6, timeConstant: 5 }, reassign: false, output: 'db' };
+    // Quiet, then loud after the first job: the initial state differs if only that job is averaged.
+    const samples = Float32Array.from({ length: total * hop }, (_, i) => (i < 1200 * hop ? 0.001 : 0.5) * Math.sin(i * 0.3));
+    const stft = new WasmStft(JSON.stringify(p));
+    const bins = stft.outBins();
+    const stored = stft.blockValues(samples, 0, 0, total, total).slice(0, n * bins);
+    const worst = (frames) => {
+        const got = stft.blockValues(samples, 0, 0, frames, total);
+        return stored.reduce((m, v, i) => Math.max(m, Math.abs(v - got[i])), 0);
+    };
+    assert.ok(worst(n) > 0.01, 'the short block alone differs');
+    assert.equal(framesForStart(p, 0, n, total), 1875);
+    assert.ok(worst(framesForStart(p, 0, n, total)) < 1e-4);
+    assert.equal(framesForStart(p, 3000, n, total), n);
+    assert.equal(framesForStart({ ...p, pcen: null }, 0, n, total), n);
+    assert.ok(tileJobFrames(stft, 1e6) > 20000, 'jobs grow with the warm-up');
+    assert.equal(tileJobFrames(new WasmStft(JSON.stringify({ ...p, pcen: null })), 1e6), 1024);
 });

@@ -6,6 +6,8 @@
 // the browser process. Tiles of those levels are computed from the samples when they are shown.
 // ═══════════════════════════════════════════════════════════════════════
 
+import { WASM_PYRAMID_BLOCK_FRAMES } from '../../shared/constants.ts';
+
 /** Frames pooled per level step; aw_dsp::pyramid::FACTOR. */
 export const LEVEL_FACTOR = 4;
 /** Finest levels left out of the store of a long recording. */
@@ -36,4 +38,28 @@ export function maxPoolFrames(data: Float32Array, bins: number, factor: number):
         for (let b = 0; b < bins; b++) if (data[from + b] > out[to + b]) out[to + b] = data[from + b];
     }
     return out;
+}
+
+/** Level-0 frames per compute job of a tile, at least. */
+const TILE_JOB_FRAMES = 1024;
+
+/**
+ * Frames to compute from `f0` so that the first `n` equal the stored ones. PCEN starts from the
+ * mean of the first time constant; a shorter block at the start of the recording would average
+ * less than the first block of the build does.
+ */
+export function framesForStart(
+    params: { sampleRate: number; hop: number; pcen?: { timeConstant?: number } | null },
+    f0: number, n: number, total: number,
+): number {
+    const init = Math.ceil((params.pcen?.timeConstant ?? 0) * params.sampleRate / params.hop);
+    return Math.max(n, Math.min(init, WASM_PYRAMID_BLOCK_FRAMES, total) - f0);
+}
+
+/** Frames per job: not fewer than the PCEN warm-up every job computes in addition. */
+export function tileJobFrames(
+    engine: { blockFrameRange(f0: number, n: number, total: number): ArrayLike<number> }, total: number,
+): number {
+    if (total < 1) return TILE_JOB_FRAMES;
+    return Math.max(TILE_JOB_FRAMES, total - 1 - engine.blockFrameRange(total - 1, 1, total)[0]);
 }
