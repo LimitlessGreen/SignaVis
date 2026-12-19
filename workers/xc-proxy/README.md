@@ -9,4 +9,4 @@ npx wrangler login     # once
 npx wrangler deploy    # from this folder
 ```
 
-The deployed URL is set as `XC_PROXY_URL` in `src/ui/panels/xc-panel.ts`.
+The address (https://xc-proxy.beegreenx.de, see `wrangler.toml`) is set as `XC_PROXY_URL` in `src/ui/panels/xc-panel.ts`.

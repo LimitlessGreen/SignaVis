@@ -272,7 +272,7 @@ function buildCollapsible(label: any, contentFn: any, { expanded = false } = {})
  * Our Cloudflare Worker (workers/xc-proxy): passes Xeno-canto downloads on with the
  * CORS headers Xeno-canto itself only sends for its API.
  */
-export const XC_PROXY_URL = 'https://signavis-xc-proxy.WORKERS_SUBDOMAIN.workers.dev';
+export const XC_PROXY_URL = 'https://xc-proxy.beegreenx.de';
 
 export class XenoCantoPanel {
     // TypeScript property declarations (migrated from JS)
