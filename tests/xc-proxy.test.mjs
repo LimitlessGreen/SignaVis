@@ -26,9 +26,16 @@ test('worker: passes one recording on with CORS', () => withFetch(audio, async (
     assert.deepEqual(calls, ['https://xeno-canto.org/123/download']);
 }));
 
+test('worker: answers local dev servers on any port', () => withFetch(audio, async () => {
+    for (const origin of ['http://localhost:5174', 'http://127.0.0.1:5173']) {
+        assert.equal((await ask('/xc/123', { origin })).headers.get('Access-Control-Allow-Origin'), origin);
+    }
+}));
+
 test('worker: is not an open proxy', () => withFetch(audio, async (calls) => {
     assert.equal((await ask('/xc/123', { origin: 'https://evil.example' })).status, 403);
     assert.equal((await ask('/xc/123', { origin: '' })).status, 403);
+    assert.equal((await ask('/xc/123', { origin: 'http://localhost:5174.evil.example' })).status, 403);
     for (const path of ['/', '/xc/', '/xc/12a', '/xc/1/../../x', '/xc/https://example.com', '/xc/1234567890']) {
         assert.equal((await ask(path)).status, 404, path);
     }
@@ -63,7 +70,7 @@ test('download: a missing recording is reported as such, other failures link to 
     };
     await withFetch(viaProxy(() => new Response('', { status: 404 })), () => assert.rejects(download(), { code: 'XC_NOT_FOUND' }));
     await withFetch(viaProxy(() => new Response('', { status: 502 })), () =>
-        assert.rejects(download(), /SignaVis proxy: HTTP 502.*https:\/\/xeno-canto\.org\/123\/download/));
+        assert.rejects(download(), /https:\/\/xeno-canto\.org\/123\/download.*SignaVis proxy: HTTP 502/));
     await withFetch(() => { throw new TypeError('Failed to fetch'); }, async (calls) => {
         await assert.rejects(download(false), /Direct: Failed to fetch/);
         assert.equal(calls.length, 1);

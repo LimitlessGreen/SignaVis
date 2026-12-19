@@ -395,10 +395,12 @@ function showXcError(err) {
   }
 }
 
-/** Header status for a failed load: short prefix + reason (full text in the tooltip). */
+/** Header status for a failed load: short prefix + reason (full text in the tooltip); Xeno-canto download addresses become links. */
 function showLoadError(msg, prefix = 'Could not load audio') {
   const esc = String(msg).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-  fileLabel.innerHTML = `<span style="color:var(--color-error,#ef4444)" title="${esc}">&#9888; ${prefix}: ${esc}</span>`;
+  const linked = esc.replace(/https:\/\/xeno-canto\.org\/\d+\/download/g,
+    (url) => `<a href="${url}" target="_blank" rel="noopener noreferrer" style="color:inherit">${url}</a>`);
+  fileLabel.innerHTML = `<span style="color:var(--color-error,#ef4444)" title="${esc}">&#9888; ${prefix}: ${linked}</span>`;
 }
 
 /**

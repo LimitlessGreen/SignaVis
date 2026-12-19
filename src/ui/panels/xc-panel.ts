@@ -553,7 +553,8 @@ export class XenoCantoPanel {
         errors.push(`${name}: ${(err as any)?.message || err}`);
       }
     }
-    throw new Error(`Could not download XC${clean} (${errors.join('; ')}). You can download it from ${directUrl} and open the file here.`);
+    // The address comes first: the header line is cut off when it is too long.
+    throw new Error(`get the file at ${directUrl} and open it here. (${errors.join('; ')})`);
   }
 
   /**

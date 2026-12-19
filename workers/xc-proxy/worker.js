@@ -10,9 +10,9 @@ const ALLOWED_ORIGINS = new Set([
   'tauri://localhost',
   'http://tauri.localhost',
   'https://tauri.localhost',
-  'http://localhost:5173',
-  'http://localhost:5199',
 ]);
+/** Local dev servers; Vite moves to the next free port. */
+const DEV_ORIGIN = /^http:\/\/(localhost|127\.0\.0\.1):\d+$/;
 
 const USER_AGENT = 'SignaVis-xc-proxy/1 (+https://github.com/LimitlessGreen/SignaVis)';
 
@@ -28,7 +28,7 @@ function cors(origin) {
 export default {
   async fetch(request) {
     const origin = request.headers.get('Origin') || '';
-    if (!ALLOWED_ORIGINS.has(origin)) return new Response('Forbidden', { status: 403 });
+    if (!ALLOWED_ORIGINS.has(origin) && !DEV_ORIGIN.test(origin)) return new Response('Forbidden', { status: 403 });
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: { ...cors(origin), 'Access-Control-Max-Age': '86400' } });
     if (request.method !== 'GET') return new Response('Method not allowed', { status: 405, headers: cors(origin) });
 
