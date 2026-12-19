@@ -1,7 +1,7 @@
 // ═══════════════════════════════════════════════════════════════════════
 // tileStoreLru.ts — size cap for the spectrogram pyramid stores in OPFS
 //
-// Each long recording leaves one store directory (about 60 MB per minute of audio). Without a
+// Each long recording leaves one store directory (about 4 MB per minute of audio). Without a
 // cap they pile up across files and sessions. Every open stamps its store with the time of use;
 // afterwards the least recently used stores are removed until the total fits the cap. Stores
 // that another page still has open (sync access handles) cannot be removed and are skipped.

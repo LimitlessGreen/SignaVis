@@ -338,6 +338,7 @@ export class SpectrogramController extends EventTarget {
                 source:       direct && isWavFile(file) ? undefined : await pcmWavSource(selectedSamples(audioBuffer), audioBuffer.sampleRate, undefined, undefined, this._pcmOwner, seq),
                 sourceTag:    audioBuffer.numberOfChannels > 1
                     ? channelSelectionKey(effectiveSelection(getChannelSelection(), audioBuffer.numberOfChannels)) : undefined,
+                page:         { samples: selectedSamples(audioBuffer), sampleRate: audioBuffer.sampleRate },
                 cacheMaxBytes: this.cacheMaxBytes,
                 wasmParams:   v2Params,
                 duration:     this._audioBuffer!.duration,

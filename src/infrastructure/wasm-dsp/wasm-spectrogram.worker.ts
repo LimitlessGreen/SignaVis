@@ -5,10 +5,11 @@
 //   compute — band energies for independent blocks (runs N×, parallel)
 //   coord   — reads the WAV File in slices, fans blocks out to compute
 //             workers via MessagePorts, finalizes PCEN in order, writes the
-//             multi-level pyramid to OPFS and serves tile reads.
+//             multi-level pyramid to OPFS and serves tile reads. The finest
+//             levels of long files are computed on request (fineLevels.ts).
 //
 // No SharedArrayBuffer needed → works on plain static hosting.
-// Store format is identical to the native Tauri store (aw-dsp/pyramid.rs).
+// Level files are as in the native Tauri store (aw-dsp/pyramid.rs), which has all levels.
 // ═══════════════════════════════════════════════════════════════════════
 
 import {
@@ -16,6 +17,7 @@ import {
     decodeF16, wavInfo, wavChannel0,
 } from './pkg/aw_dsp_wasm.js';
 import { WASM_PYRAMID_BLOCK_FRAMES, wasmComputeBlockFrames } from '../../shared/constants.ts';
+import { firstStoredLevel, levelSizes, maxPoolFrames } from './fineLevels.ts';
 import { bandFloorSampled } from './bandFloorSampled.ts';
 import { pruneTileStores, markStoreUsed, TILE_CACHE_DEFAULT_MAX_BYTES } from '../storage/tileStoreLru.ts';
 
@@ -74,8 +76,9 @@ type LevelFile = Pick<FileSystemSyncAccessHandle, 'read' | 'write' | 'flush' | '
 
 /** In-memory level file for browsers without OPFS sync handles (no caching). */
 class MemLevelFile implements LevelFile {
-    private buf = new Uint8Array(1 << 20);
+    private buf: Uint8Array<ArrayBuffer>;
     private size = 0;
+    constructor(bytes: number) { this.buf = new Uint8Array(bytes); }
     write(bytes: Uint8Array, opts?: { at: number }) {
         const at = opts?.at ?? this.size;
         if (at + bytes.length > this.buf.length) {
@@ -105,8 +108,26 @@ interface Store {
     key: string;
     meta: any;
     bins: number;
+    /** Finest stored level; `handles[0]` belongs to it. */
+    firstLevel: number;
     handles: LevelFile[];
+    /** For tiles of the levels that are not stored. */
+    source: FrameSource;
 }
+
+/** Computes frames of level 0 from the samples. */
+interface FrameSource {
+    engine: WasmStft;
+    paramsJson: string;
+    nSamples: number;
+    /** Level-0 frames of the whole recording. */
+    total: number;
+    /** Samples [first, first + n), inside the recording. */
+    read(first: number, n: number): Promise<Float32Array>;
+}
+
+/** Level-0 frames per compute job of a tile. */
+const TILE_JOB_FRAMES = 1024;
 
 function startCoordinator(ports: MessagePort[]) {
     const pending = new Map<number, (data: Float32Array) => void>();
@@ -128,37 +149,63 @@ function startCoordinator(ports: MessagePort[]) {
         });
 
     let store: Store | null = null;
-    let preview: { file: Blob; wav: WavMeta; engine: WasmStft; paramsJson: string; total: number; first: Float32Array } | null = null;
+    let preview: { source: FrameSource; first: Float32Array } | null = null;
     let cancelled = false;
 
     const closeStore = () => {
-        preview?.engine.free();
+        preview?.source.engine.free();
         preview = null;
         if (!store) return;
+        store.source.engine.free();
         for (const h of store.handles) { try { h.close(); } catch { /* already closed */ } }
         store = null;
     };
 
+    const pageReads = new Map<number, (samples: Float32Array) => void>();
+    let nextRead = 0;
+    /** Samples of the decoded recording, which the page has in memory anyway. */
+    const readFromPage = (first: number, n: number) => new Promise<Float32Array>((resolve) => {
+        const id = nextRead++;
+        pageReads.set(id, resolve);
+        ctx.postMessage({ type: 'readSamples', id, first, n });
+    });
+
+    /** Header and engine for `file`; frames come from the page's samples where they are the same. */
+    async function openSource(file: Blob, params: any, page?: { length: number; sampleRate: number }): Promise<{ source: FrameSource; wav: WavMeta }> {
+        const wav: WavMeta = JSON.parse(wavInfo(new Uint8Array(await file.slice(0, 1 << 16).arrayBuffer())));
+        const paramsJson = JSON.stringify(v2ForSampleRate(params, wav.sampleRate));
+        const engine = new WasmStft(paramsJson);
+        const fromPage = page?.length === wav.nSamples && page.sampleRate === wav.sampleRate;
+        return { wav, source: {
+            engine, paramsJson, nSamples: wav.nSamples, total: engine.nFrames(wav.nSamples),
+            read: fromPage ? readFromPage : (first, n) => readWavSamples(file, wav, first, n),
+        } };
+    }
+
     ctx.onmessage = async (e: MessageEvent) => {
         const msg = e.data;
+        if (msg.type === 'samples') {
+            const done = pageReads.get(msg.id);
+            pageReads.delete(msg.id);
+            done?.(msg.samples);
+            return;
+        }
         try {
             if (msg.type === 'previewOpen') {
                 closeStore();
                 if (cacheLimit(msg) <= 0) await afterOpen(null, 0); // cache off: drop existing stores too
-                const cached = cacheLimit(msg) > 0 ? await tryOpenCached(msg.key, FORMAT_VERSION) : null;
+                const cached = cacheLimit(msg) > 0 ? await tryOpenCached(msg, FORMAT_VERSION) : null;
                 if (cached) {
                     await afterOpen(msg.key, cacheLimit(msg));
                     store = cached;
                     ctx.postMessage({ type: 'opened', requestId: msg.requestId, meta: cached.meta, fromCache: true });
                 } else {
-                    const wav: WavMeta = JSON.parse(wavInfo(new Uint8Array(await msg.file.slice(0, 1 << 16).arrayBuffer())));
-                    const paramsJson = JSON.stringify(v2ForSampleRate(msg.params, wav.sampleRate));
-                    const engine = new WasmStft(paramsJson);
-                    const total = engine.nFrames(wav.nSamples);
-                    preview = { file: msg.file, wav, engine, paramsJson, total, first: new Float32Array(0) };
+                    const { source } = await openSource(msg.file, msg.params, msg.page);
+                    const { engine, paramsJson, total } = source;
+                    preview = { source, first: new Float32Array(0) };
                     const first = await previewTile(0, Math.min(total, 1024));
                     preview.first = first;
-                    const builder = new WasmPyramidBuilderV2(paramsJson, wav.nSamples);
+                    const builder = new WasmPyramidBuilderV2(paramsJson, source.nSamples);
                     try {
                         builder.pushBlock(first);
                         // Contrast statistics from short windows spread over the whole
@@ -178,12 +225,12 @@ function startCoordinator(ports: MessagePort[]) {
                 closeStore();
                 let r;
                 try {
-                    r = await open(msg.file, msg.params, msg.key, msg.blockFrames ?? WASM_PYRAMID_BLOCK_FRAMES, cacheLimit(msg) <= 0);
+                    r = await open(msg, cacheLimit(msg) <= 0);
                 } catch (err: any) {
                     // OPFS full (long recordings, small quota): build the pyramid in worker memory instead.
                     if (err?.name !== 'QuotaExceededError' || cancelled) throw err;
                     console.warn('[wasm-spectrogram] OPFS quota exceeded, keeping the pyramid in memory', err);
-                    r = await open(msg.file, msg.params, msg.key, msg.blockFrames ?? WASM_PYRAMID_BLOCK_FRAMES, true);
+                    r = await open(msg, true);
                 }
                 await afterOpen(r.persistent ? msg.key : null, cacheLimit(msg));
                 ctx.postMessage({ type: 'opened', requestId: msg.requestId, meta: r.meta, fromCache: r.fromCache, persistent: r.persistent });
@@ -192,7 +239,7 @@ function startCoordinator(ports: MessagePort[]) {
                 const done = await r;
                 ctx.postMessage({ type: 'computed', requestId: msg.requestId, ...done }, [done.data.buffer]);
             } else if (msg.type === 'tile') {
-                const data = preview ? await previewTile(msg.f0, msg.f1) : readTile(msg.level, msg.f0, msg.f1);
+                const data = preview ? await previewTile(msg.f0, msg.f1) : await readTile(msg.level, msg.f0, msg.f1);
                 ctx.postMessage({ type: 'tile', requestId: msg.requestId, data }, [data.buffer]);
             } else if (msg.type === 'cancel') {
                 cancelled = true;
@@ -221,19 +268,50 @@ function startCoordinator(ports: MessagePort[]) {
     async function previewTile(f0: number, f1: number): Promise<Float32Array> {
         const p = preview;
         if (!p) throw new Error('no preview open');
-        const a = Math.max(0, Math.min(f0, p.total));
-        const b = Math.max(a, Math.min(f1, p.total));
-        if (a === 0 && p.first.length && b * p.engine.outBins() <= p.first.length) {
-            return p.first.slice(0, b * p.engine.outBins());
+        const { engine, total } = p.source;
+        const a = Math.max(0, Math.min(f0, total));
+        const b = Math.max(a, Math.min(f1, total));
+        if (a === 0 && p.first.length && b * engine.outBins() <= p.first.length) {
+            return p.first.slice(0, b * engine.outBins());
         }
-        const [lo, hi] = p.engine.blockFrameRange(a, b - a, p.total);
-        const [start, len] = p.engine.sampleRange(lo, hi - lo);
-        const first = Math.max(0, start);
-        const end = Math.min(p.wav.nSamples, start + len);
-        const align = p.wav.channels * p.wav.bitsPerSample / 8;
-        const bytes = new Uint8Array(await p.file.slice(p.wav.dataOffset + first * align, p.wav.dataOffset + end * align).arrayBuffer());
-        const samples = wavChannel0(bytes, p.wav.channels, p.wav.bitsPerSample, p.wav.float);
-        return computeBlock(p.paramsJson, samples, { first, f0: a, n: b - a, total: p.total });
+        return (await startFrames(p.source, a, b - a)).result;
+    }
+
+    /**
+     * Reads the samples for level-0 frames [f0, f0 + n) and hands them to a compute worker;
+     * wrapped so awaiting the read does not await the result.
+     */
+    async function startFrames(src: FrameSource, f0: number, n: number): Promise<{ result: Promise<Float32Array> }> {
+        const { paramsJson, total } = src;
+        const [lo, hi] = src.engine.blockFrameRange(f0, n, total);
+        const [start, len] = src.engine.sampleRange(lo, hi - lo);
+        const first = Math.max(0, Math.min(start, src.nSamples));
+        const samples = await src.read(first, Math.max(0, Math.min(src.nSamples, start + len) - first));
+        return { result: computeBlock(paramsJson, samples, { first, f0, n, total }) };
+    }
+
+    /**
+     * Frames [a, b) of a level that is not stored: level-0 frames computed in parallel and pooled
+     * job by job, so a long range does not hold all of level 0.
+     */
+    async function computeTile(s: Store, level: number, a: number, b: number): Promise<Float32Array> {
+        const factor = s.meta.levels[level].factor;
+        const { bins, source } = s;
+        const out = new Float32Array((b - a) * bins);
+        const per = Math.max(1, Math.floor(TILE_JOB_FRAMES / factor));
+        let next = a;
+        const lane = async () => {
+            while (next < b) {
+                if (store !== s) throw new Error('closed');
+                const g0 = next;
+                next = Math.min(b, g0 + per);
+                const f0 = g0 * factor, f1 = Math.min(source.total, next * factor);
+                const data = await (await startFrames(source, f0, f1 - f0)).result;
+                out.set(maxPoolFrames(data, bins, factor), (g0 - a) * bins);
+            }
+        };
+        await Promise.all(ports.map(lane));
+        return out;
     }
 
     /** Byte cap for all stores; 0 disables the disk cache. */
@@ -260,39 +338,49 @@ function startCoordinator(ports: MessagePort[]) {
         return base.getDirectoryHandle(key, { create });
     }
 
-    async function openHandles(dir: FileSystemDirectoryHandle, n: number, create: boolean) {
+    async function openHandles(dir: FileSystemDirectoryHandle, first: number, n: number, create: boolean) {
         const handles: FileSystemSyncAccessHandle[] = [];
-        for (let k = 0; k < n; k++) {
+        for (let k = first; k < n; k++) {
             const fh = await dir.getFileHandle(`L${k}.f16`, { create });
             handles.push(await fh.createSyncAccessHandle());
         }
         return handles;
     }
 
-    async function tryOpenCached(key: string, version: number): Promise<Store | null> {
+    async function tryOpenCached(msg: any, version: number): Promise<Store | null> {
+        const key: string = msg.key;
         if (!opfsAvailable()) return null;
         try {
             const dir = await storeDir(key, false);
             const meta = JSON.parse(await (await (await dir.getFileHandle('meta.json')).getFile()).text());
-            if (meta.version !== version) return null;
-            return { key, meta, bins: meta.bins, handles: await openHandles(dir, meta.levels.length, false) };
+            // Without firstLevel: written by an older version, with every level. Built anew, smaller.
+            if (meta.version !== version || typeof meta.firstLevel !== 'number') return null;
+            const { source } = await openSource(msg.file, msg.params, msg.page);
+            try {
+                const handles = await openHandles(dir, meta.firstLevel, meta.levels.length, false);
+                return { key, meta, bins: meta.bins, firstLevel: meta.firstLevel, handles, source };
+            } catch (err) { source.engine.free(); throw err; }
         } catch {
             return null;
         }
     }
 
-    async function open(file: File, params: any, key: string, blockFrames: number, memoryOnly = false) {
-        const cached = memoryOnly ? null : await tryOpenCached(key, FORMAT_VERSION);
+    async function open(msg: any, memoryOnly = false) {
+        const file: Blob = msg.file;
+        const key: string = msg.key;
+        const blockFrames: number = msg.blockFrames ?? WASM_PYRAMID_BLOCK_FRAMES;
+        const cached = memoryOnly ? null : await tryOpenCached(msg, FORMAT_VERSION);
         if (cached) { store = cached; return { meta: cached.meta, fromCache: true, persistent: true }; }
 
-        const wav: WavMeta = JSON.parse(wavInfo(new Uint8Array(await file.slice(0, 1 << 16).arrayBuffer())));
-        const paramsJson = JSON.stringify(v2ForSampleRate(params, wav.sampleRate));
-        const engine = new WasmStft(paramsJson);
+        const { source, wav } = await openSource(file, msg.params, msg.page);
+        const { engine, paramsJson, total } = source;
+        // The build reads the file: no detour through the page for the whole recording.
+        const fileSource: FrameSource = { ...source, read: (first, n) => readWavSamples(file, wav, first, n) };
         const builder = new WasmPyramidBuilderV2(paramsJson, wav.nSamples);
         const nLevels = builder.nLevels();
         const bins = engine.outBins();
-        const total = engine.nFrames(wav.nSamples);
-        const blockAlign = wav.channels * wav.bitsPerSample / 8;
+        const sizes = levelSizes(total, bins, nLevels);
+        const firstLevel = firstStoredLevel(sizes);
 
         const persistent = !memoryOnly && opfsAvailable();
         let base: FileSystemDirectoryHandle | null = null;
@@ -302,33 +390,16 @@ function startCoordinator(ports: MessagePort[]) {
             base = await (await navigator.storage.getDirectory()).getDirectoryHandle(STORE_ROOT, { create: true });
             try { await base.removeEntry(key, { recursive: true }); } catch { /* not present */ }
             dir = await base.getDirectoryHandle(key, { create: true });
-            handles = await openHandles(dir, nLevels, true);
+            handles = await openHandles(dir, firstLevel, nLevels, true);
         } else {
-            handles = Array.from({ length: nLevels }, () => new MemLevelFile());
+            handles = sizes.slice(firstLevel).map((bytes) => new MemLevelFile(bytes));
         }
         const offsets = new Array(nLevels).fill(0);
 
-        // Samples [s0, s0 + ns), clamped to the file.
-        const readSamples = async (s0: number, ns: number) => {
-            const a = Math.max(0, Math.min(s0, wav.nSamples));
-            const b = Math.max(a, Math.min(s0 + ns, wav.nSamples));
-            const start = wav.dataOffset + a * blockAlign;
-            const bytes = new Uint8Array(await file.slice(start, start + (b - a) * blockAlign).arrayBuffer());
-            return wavChannel0(bytes, wav.channels, wav.bitsPerSample, wav.float);
-        };
-        // Reads the samples for output frames [f0, f0 + n) and hands them to a
-        // compute worker; wrapped so awaiting the read does not await the result.
-        const startBlock = async (f0: number, n: number): Promise<{ result: Promise<Float32Array> }> => {
-            const [lo, hi] = engine.blockFrameRange(f0, n, total);
-            const [start, len] = engine.sampleRange(lo, hi - lo);
-            const first = Math.max(0, start);
-            const samples = await readSamples(first, start + len - first);
-            return { result: computeBlock(paramsJson, samples, { first, f0, n, total }) };
-        };
         const drain = () => {
             for (let k = 0; k < nLevels; k++) {
                 const bytes = builder.takeLevel(k);
-                if (bytes.length) offsets[k] += handles[k].write(bytes, { at: offsets[k] });
+                if (bytes.length && k >= firstLevel) offsets[k] += handles[k - firstLevel].write(bytes, { at: offsets[k] });
             }
         };
 
@@ -345,7 +416,7 @@ function startCoordinator(ports: MessagePort[]) {
                 while (nextF0 < total && inFlight.length < maxInFlight) {
                     const n = Math.min(blockFrames, total - nextF0);
                     tm = performance.now();
-                    inFlight.push((await startBlock(nextF0, n)).result);
+                    inFlight.push((await startFrames(fileSource, nextF0, n)).result);
                     timing.read += performance.now() - tm;
                     nextF0 += n;
                 }
@@ -360,11 +431,11 @@ function startCoordinator(ports: MessagePort[]) {
                 done += data.length / bins;
                 ctx.postMessage({ type: 'progress', fraction: done / total, elapsedMs: performance.now() - t0, timing });
             }
-            const meta = JSON.parse(builder.finish());
+            const meta = { ...JSON.parse(builder.finish()), firstLevel };
             drain();
             for (const h of handles) h.flush();
 
-            store = { key, meta, bins, handles };
+            store = { key, meta, bins, firstLevel, handles, source };
             if (!dir) return { meta, fromCache: false, persistent: false };
 
             // meta.json last: its presence marks a complete store.
@@ -379,9 +450,10 @@ function startCoordinator(ports: MessagePort[]) {
         } catch (err) {
             for (const h of handles) { try { h.close(); } catch { /* ignore */ } }
             try { await base?.removeEntry(key, { recursive: true }); } catch { /* ignore */ }
+            if (store?.source === source) store = null;
+            engine.free();
             throw err;
         } finally {
-            engine.free();
             builder.free();
         }
     }
@@ -415,16 +487,25 @@ function startCoordinator(ports: MessagePort[]) {
         }
     }
 
-    function readTile(level: number, f0: number, f1: number): Float32Array {
+    async function readTile(level: number, f0: number, f1: number): Promise<Float32Array> {
         if (!store) throw new Error('no spectrogram open');
         const lm = store.meta.levels[level];
         if (!lm) throw new Error(`no level ${level}`);
         const a = Math.max(0, Math.min(f0, lm.nFrames));
         const b = Math.max(a, Math.min(f1, lm.nFrames));
+        if (level < store.firstLevel) return computeTile(store, level, a, b);
         const bytes = new Uint8Array((b - a) * store.bins * 2);
-        store.handles[level].read(bytes, { at: a * store.bins * 2 });
+        store.handles[level - store.firstLevel].read(bytes, { at: a * store.bins * 2 });
         return decodeF16(bytes);
     }
+}
+
+/** Samples [first, first + n) of channel 0 of a WAV blob, read without the rest of the file. */
+async function readWavSamples(file: Blob, wav: WavMeta, first: number, n: number): Promise<Float32Array> {
+    const align = wav.channels * wav.bitsPerSample / 8;
+    const start = wav.dataOffset + first * align;
+    const bytes = new Uint8Array(await file.slice(start, start + n * align).arrayBuffer());
+    return wavChannel0(bytes, wav.channels, wav.bitsPerSample, wav.float);
 }
 
 /** Fills sample-rate dependent fields of v2 params (band f_max 0 → Nyquist,
