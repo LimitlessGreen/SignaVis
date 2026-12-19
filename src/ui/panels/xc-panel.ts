@@ -1,5 +1,5 @@
 /**
- * Xeno-canto integration panel — audio fetch (with CORS proxies), label import,
+ * Xeno-canto integration panel — audio fetch (with our CORS proxy), label import,
  * recording metadata display, annotation set management, XC API upload,
  * and XC-format JSON export.
  */
@@ -268,6 +268,12 @@ function buildCollapsible(label: any, contentFn: any, { expanded = false } = {})
 
 // ────────────────────────────────────────────────────────────────────
 
+/**
+ * Our Cloudflare Worker (workers/xc-proxy): passes Xeno-canto downloads on with the
+ * CORS headers Xeno-canto itself only sends for its API.
+ */
+export const XC_PROXY_URL = 'https://signavis-xc-proxy.WORKERS_SUBDOMAIN.workers.dev';
+
 export class XenoCantoPanel {
     // TypeScript property declarations (migrated from JS)
     AUDIO_WORKBENCH_VERSION: any;
@@ -470,7 +476,6 @@ export class XenoCantoPanel {
     const clean = normalizeXcId(xcId);
     if (!clean) throw new Error('Invalid Xeno-canto ID.');
     const directUrl = `https://xeno-canto.org/${clean}/download`;
-    let lastError = null;
 
     /** Time allowed until response headers arrive. */
     const CONNECT_TIMEOUT_MS = 8_000;
@@ -520,65 +525,35 @@ export class XenoCantoPanel {
 
     const notFound = (msg: any) => Object.assign(new Error(msg), { code: 'XC_NOT_FOUND' });
 
-    try {
-      onStatus?.(`Loading XC${clean} (Direct)…`);
-      onProgress?.(0, 0, 0);
-      const ctrl = new AbortController();
-      const res = await timedFetch(directUrl, ctrl);
-      if (res.status === 404 || res.status === 410) {
-        throw notFound(`XC${clean} not found — this recording may not exist on Xeno-Canto or has no downloadable audio.`);
-      }
-      if (res.ok) {
+    // Direct first: free of detours as soon as Xeno-canto sends CORS headers for downloads.
+    const sources = [{ name: 'Direct', url: directUrl }];
+    if (this.useProxies) sources.push({ name: 'SignaVis proxy', url: `${XC_PROXY_URL}/xc/${clean}` });
+
+    const errors: string[] = [];
+    for (const { name, url } of sources) {
+      try {
+        onStatus?.(`Loading XC${clean} (${name})…`);
+        onProgress?.(0, 0, 0);
+        const ctrl = new AbortController();
+        const res = await timedFetch(url, ctrl);
+        // The proxy passes Xeno-canto's status and content type through, so both sources read the same.
+        if (res.status === 404 || res.status === 410) {
+          throw notFound(`XC${clean} not found — this recording may not exist on Xeno-Canto or has no downloadable audio.`);
+        }
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         // If the server returned an HTML page instead of audio it's effectively not found.
         if (res.headers.get('Content-Type')?.startsWith('text/html')) {
           throw notFound(`XC${clean} not found — Xeno-Canto returned an error page instead of audio.`);
         }
-        const buf = await streamToBuffer(res, 'Direct', ctrl);
-        if (buf && buf.byteLength >= 10_000) return { xcId: clean, buffer: buf, audioUrl: directUrl };
-        lastError = new Error('Response too small to be valid audio — the file may not exist.');
-      } else { lastError = new Error(`HTTP ${res.status}`); }
-    } catch (err) {
-      if ((err as any).code === 'XC_NOT_FOUND') throw err; // propagate immediately, no proxy fallback
-      lastError = err;
-    }
-
-    if (!this.useProxies) throw new Error(`Could not download XC${clean} directly: ${(lastError as any)?.message || 'unknown error'}`);
-
-    const candidates = [
-      { name: 'CodeTabs',   url: `https://api.codetabs.com/v1/proxy?quest=${directUrl}` },
-      { name: 'CorsProxy',  url: `https://corsproxy.io/?${encodeURIComponent(directUrl)}` },
-      { name: 'AllOrigins', url: `https://api.allorigins.win/raw?url=${encodeURIComponent(directUrl)}` },
-      { name: 'ThingProxy', url: `https://thingproxy.freeboard.io/fetch/${directUrl}` },
-    ];
-    // Ask all proxies at once; the first one that answers with audio wins and
-    // the others are aborted. Failing proxies no longer cost time one by one.
-    onStatus?.(`Loading XC${clean} (trying proxies)…`);
-    onProgress?.(0, 0, 0);
-    const attempts = candidates.map((c) => {
-      const ctrl = new AbortController();
-      const p = timedFetch(c.url, ctrl).then((res) => {
-        if (!res.ok) throw new Error(`${c.name}: HTTP ${res.status}`);
-        if (res.headers.get('Content-Type')?.startsWith('text/html')) throw new Error(`${c.name}: returned HTML instead of audio`);
-        return { c, ctrl, res };
-      }).catch((err) => { throw new Error(`${c.name}: ${(err as any)?.message || err}`); });
-      return { ctrl, p };
-    });
-    let winner: any;
-    try {
-      winner = await (Promise as any).any(attempts.map((a) => a.p));
-    } catch (agg) {
-      const msgs = ((agg as any).errors || []).map((e: any) => e?.message).filter(Boolean);
-      lastError = new Error(msgs.join('; ') || 'all proxies failed');
-    }
-    for (const a of attempts) if (a.ctrl !== winner?.ctrl) a.ctrl.abort();
-    if (winner) {
-      try {
-        const buf = await streamToBuffer(winner.res, winner.c.name, winner.ctrl);
-        if (!buf || buf.byteLength < 10_000) throw new Error(`${winner.c.name}: response too small.`);
+        const buf = await streamToBuffer(res, name, ctrl);
+        if (!buf || buf.byteLength < 10_000) throw new Error('response too small to be valid audio');
         return { xcId: clean, buffer: buf, audioUrl: directUrl };
-      } catch (err) { lastError = err; }
+      } catch (err) {
+        if ((err as any).code === 'XC_NOT_FOUND') throw err;
+        errors.push(`${name}: ${(err as any)?.message || err}`);
+      }
     }
-    throw new Error(`Could not download XC${clean}: ${(lastError as any)?.message || 'unknown error'}`);
+    throw new Error(`Could not download XC${clean} (${errors.join('; ')}). You can download it from ${directUrl} and open the file here.`);
   }
 
   /**
