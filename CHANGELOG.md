@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- **Xeno-canto recordings load again in the browser**: the public CORS proxies
+  the app relied on are gone or need an account. Downloads now go through our
+  own small proxy (`workers/xc-proxy`), which only passes on Xeno-canto audio.
+  If a download still fails, the message links to the file.
+
 ## [1.4.12] - 2026-12-19
 
 ### Fixed

@@ -395,10 +395,12 @@ function showXcError(err) {
   }
 }
 
-/** Header status for a failed load: short prefix + reason (full text in the tooltip). */
+/** Header status for a failed load: short prefix + reason (full text in the tooltip); Xeno-canto download addresses become links. */
 function showLoadError(msg, prefix = 'Could not load audio') {
   const esc = String(msg).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-  fileLabel.innerHTML = `<span style="color:var(--color-error,#ef4444)" title="${esc}">&#9888; ${prefix}: ${esc}</span>`;
+  const linked = esc.replace(/https:\/\/xeno-canto\.org\/\d+\/download/g,
+    (url) => `<a href="${url}" target="_blank" rel="noopener noreferrer" style="color:inherit">${url}</a>`);
+  fileLabel.innerHTML = `<span style="color:var(--color-error,#ef4444)" title="${esc}">&#9888; ${prefix}: ${linked}</span>`;
 }
 
 /**
@@ -446,7 +448,7 @@ function makeXcProgress(xcId) {
   show(title, { detail: 'Connecting…', progress: null });
   return {
     onStatus: (msg) => {
-      // xcPanel reports "Loading XC123 (Direct)…" / "(CorsProxy)…" when it (re)tries a source.
+      // xcPanel reports "Loading XC123 (Direct)…" / "(SignaVis proxy)…" when it (re)tries a source.
       const m = /\(([^)]+)\)/.exec(msg);
       if (m && m[1] !== source) { source = m[1]; t0 = performance.now(); }
       show(title, { detail: source === 'Direct' ? 'Connecting…' : `Direct download failed — trying ${source}…`, progress: null });
@@ -2395,7 +2397,7 @@ async function activateRecordingEntry(entry) {
     try {
       // Local files linked to an XC number keep playing their own audio
       if (entry.xcId && (!entry.audioUrl || /xeno-canto\.org/i.test(entry.audioUrl))) {
-        // Re-fetch through xcPanel so CORS proxy fallback is active
+        // Re-fetch through xcPanel so the CORS proxy is used
         if (!await checkXcDuration(entry.xcId)) return;
         const _xcp1 = makeXcProgress(entry.xcId);
         const audio = await xcPanel.fetchAudio(entry.xcId, _xcp1.onStatus, _xcp1.onProgress);
