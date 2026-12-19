@@ -1376,6 +1376,9 @@ export class PlayerState {
     _drawSpectrogram() {
         if (!this._showSpectrogram) return;
         if (!this._spectro.hasData) return;
+        // Not displayed (another tab of the page): a width of 0 would mean the full recording,
+        // hundreds of MB of canvas. The resize observer draws once the player is shown again.
+        if (this.d.canvasWrapper?.clientWidth === 0) return;
         // The bin mapping (nMels, maxFreq, zoom) must be current for draw(); the
         // second update picks up the canvas height draw() may have changed.
         this._updateCoords();

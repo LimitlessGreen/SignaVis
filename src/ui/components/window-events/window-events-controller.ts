@@ -30,8 +30,11 @@ export class WindowEventsController implements UiController {
     bind(on: OnFn): void {
         const h = this.host;
 
+        const targets = this.observed.filter((el): el is Element => !!el);
         const relayout = () => {
             if (!h.audioBuffer) return;
+            // Hidden (e.g. another tab of the page): nothing to lay out until it has a size again.
+            if (targets.length && targets.every((el) => el.clientWidth === 0)) return;
             // Re-clamp: a wider view raises the fill-the-view minimum zoom.
             h._setPixelsPerSecond(h.pixelsPerSecond, false);
             h._invalidateSpectrogramHeightCache();
@@ -47,7 +50,6 @@ export class WindowEventsController implements UiController {
 
         // The player's width also changes without a window resize (panels
         // around it, a page scrollbar appearing); observe the views themselves.
-        const targets = this.observed.filter((el): el is Element => !!el);
         const ro = typeof ResizeObserver !== 'undefined' && targets.length
             ? new ResizeObserver(() => relayout())
             : null;

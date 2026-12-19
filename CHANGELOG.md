@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- **Memory of a hidden player**: a player that is not displayed (e.g. on another
+  Gradio tab) no longer draws the spectrogram of the whole recording at full
+  width, which took hundreds of MB for long recordings (#241).
+
 ## [1.4.11] - 2026-12-10
 
 ### Fixed
