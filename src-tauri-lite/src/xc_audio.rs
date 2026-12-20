@@ -8,15 +8,15 @@
 
 use serde::Serialize;
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::http::header;
 use tauri::ipc::{Channel, Response};
 
 /// Same limits as the web download: time to connect, and time without any data.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 const STALL_TIMEOUT: Duration = Duration::from_secs(15);
-/// Report progress at most once per this many bytes.
-const PROGRESS_STEP: u64 = 256 * 1024;
+/// Report progress at most this often (the page repaints no faster either).
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 const MAX_ID: u32 = 999_999_999;
 /// Error text the frontend turns into "recording not found".
 const NOT_FOUND: &str = "not-found";
@@ -65,15 +65,16 @@ async fn fetch(client: &reqwest::Client, url: &str, mut progress: impl FnMut(Pro
     }
     let total = res.content_length().unwrap_or(0);
     let mut bytes = Vec::new();
-    let mut reported = 0;
+    let mut reported: Option<Instant> = None;
     while let Some(chunk) = res.chunk().await.map_err(describe)? {
         bytes.extend_from_slice(&chunk);
-        let received = bytes.len() as u64;
-        if received - reported >= PROGRESS_STEP || received == total {
-            reported = received;
-            progress(Progress { received, total });
+        // The first chunk counts at once: the page shows "Connecting…" until then.
+        if reported.is_none_or(|t| t.elapsed() >= PROGRESS_INTERVAL) {
+            reported = Some(Instant::now());
+            progress(Progress { received: bytes.len() as u64, total });
         }
     }
+    progress(Progress { received: bytes.len() as u64, total });
     Ok(bytes)
 }
 
@@ -136,7 +137,25 @@ mod tests {
         let (res, seen) = get(&serve(answer("200 OK", "audio/wav", body.len(), &body), Duration::ZERO), STALL_TIMEOUT);
         assert_eq!(res.unwrap(), body);
         assert_eq!(seen.last(), Some(&(700_000, 700_000)));
-        assert!(seen.len() <= 3, "throttled: {seen:?}");
+        assert!(seen.len() < 30, "throttled: {}", seen.len());
+    }
+
+    #[test]
+    fn slow_small_downloads_show_progress_without_a_known_length() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/1/download", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let _ = s.read(&mut [0; 4096]);
+            let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\nConnection: close\r\n\r\n");
+            for _ in 0..3 {
+                let _ = s.write_all(&[1; 100]);
+                std::thread::sleep(Duration::from_millis(250));
+            }
+        });
+        let (res, seen) = get(&url, STALL_TIMEOUT);
+        assert_eq!(res.unwrap().len(), 300);
+        assert_eq!(seen, [(100, 0), (200, 0), (300, 0), (300, 0)]);
     }
 
     #[test]
