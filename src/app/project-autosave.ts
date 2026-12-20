@@ -61,11 +61,15 @@ export class ProjectAutosaver {
             await this.#running;
             if (!this.#dirty && !force) return;
         }
-        this.#dirty = false;
         this.#running = (async () => {
             this.#onStatus('saving');
             try {
-                await this.store.saveProject(this.#build());
+                const project = this.#build();
+                // Building collects the open recording's labels and reports them as a change. They
+                // are in this save; only edits from here on need another one.
+                if (this.#timer) { this.#clearTimer(this.#timer); this.#timer = null; }
+                this.#dirty = false;
+                await this.store.saveProject(project);
                 this.#onStatus(this.#dirty ? 'pending' : 'saved');
             } catch (e) {
                 this.#dirty = true;

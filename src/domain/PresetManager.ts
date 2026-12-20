@@ -17,7 +17,7 @@
 import { saveFile } from '../infrastructure/saveFile.ts';
 import { DSP_PROFILES, QUALITY_LEVELS } from '../shared/constants.ts';
 import { jsonGetItem, jsonSetItem } from '../shared/storageJson.ts';
-import { readDspSettings, applyDspSettings, DSP_SETTINGS_DEFAULTS, effectiveColorScheme, syncHighlightRow } from './dsp/DspSettings.ts';
+import { readDspSettings, applyDspSettings, DSP_SETTINGS_DEFAULTS, effectiveColorScheme, syncHighlightRow, migrateSavedSettings, SETTINGS_VERSION } from './dsp/DspSettings.ts';
 
 import type { IStorage } from '../infrastructure/storage/IStorage.ts';
 import type { UndoCommand } from './undoStack.ts';
@@ -424,8 +424,13 @@ export class PresetManager {
         return readDspSettings(this.#d);
     }
 
+    /** The current settings as they are saved. */
+    #versionedSettings() {
+        return { ...this.getCurrentPresetSettings(), settingsVersion: SETTINGS_VERSION };
+    }
+
     persistCurrentSettings() {
-        jsonSetItem(this.#storage, LS_LAST_SETTINGS, this.getCurrentPresetSettings());
+        jsonSetItem(this.#storage, LS_LAST_SETTINGS, this.#versionedSettings());
     }
 
     /**
@@ -456,13 +461,15 @@ export class PresetManager {
 
     loadLastSettings(): Record<string, any> | null {
         const p = jsonGetItem<unknown>(this.#storage, LS_LAST_SETTINGS, null);
-        if (p && typeof p === 'object' && !Array.isArray(p)) return p as Record<string, any>;
+        if (p && typeof p === 'object' && !Array.isArray(p)) return migrateSavedSettings(p as Record<string, any>);
         return null;
     }
 
     loadUserPresets(): Record<string, any> {
         const p = jsonGetItem<unknown>(this.#storage, LS_USER_PRESETS, null);
-        if (p && typeof p === 'object' && !Array.isArray(p)) return p as Record<string, any>;
+        if (p && typeof p === 'object' && !Array.isArray(p)) {
+            return Object.fromEntries(Object.entries(p).map(([name, v]) => [name, v && typeof v === 'object' ? migrateSavedSettings(v) : v]));
+        }
         return {};
     }
 
@@ -695,7 +702,7 @@ export class PresetManager {
             return;
         }
         const presets = this.loadUserPresets();
-        presets[clean] = this.getCurrentPresetSettings();
+        presets[clean] = this.#versionedSettings();
         this.saveUserPresetsToStorage(presets);
         this.populatePresetDropdown();
         if (d.presetSelect) d.presetSelect.value = `user:${clean}`;
