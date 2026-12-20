@@ -12,6 +12,10 @@ All notable changes to this project will be documented in this file.
 - **Empty spectrogram after an update**: a tab opened before an update could no
   longer load the spectrogram engine. The labeling app now says that a new
   version is available and saves the project before it reloads.
+- **Spectrogram settings saved before 1.0**: a fixed contrast in percent was read
+  as dB above the noise floor, which hid quiet calls until the site data was
+  deleted. It is now automatic again, and the renamed Ember colours are kept.
+  Saved settings and presets carry a version from now on.
 - **Cached spectrograms of short recordings** carry the engine's format version,
   so a future change to the calculation never shows old results.
 
