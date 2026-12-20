@@ -32,7 +32,7 @@ import { initModelPicker } from '../../ui/panels/model-picker.ts';
 import { saveSessionSets as saveSessionSetsLegacy, restoreSessionSets } from '../../app/session-sets.ts';
 import { ProjectConflictError } from '../../infrastructure/project/DirectoryProjectStore.ts';
 import { isFolderAccessSupported, folderStore, pickProjectFolder, ensurePermission, rememberFolder, recentFolder, openDefaultProjectStore } from '../../infrastructure/project/FolderAccess.ts';
-import { isLite, installExternalLinkHandler } from '../../infrastructure/tauri/runtime.ts';
+import { isLite, isTauri, installExternalLinkHandler } from '../../infrastructure/tauri/runtime.ts';
 import { pickAudioFile, readAudioPath } from '../../infrastructure/tauri/nativeFiles.ts';
 import { saveFile } from '../../infrastructure/saveFile.ts';
 import { ProjectAutosaver, acquireTabLock } from '../../app/project-autosave.ts';
@@ -107,6 +107,7 @@ import { dedupeLabels } from './dedupe-labels.ts';
 import { initSponsorCard } from './sponsor-card.ts';
 import { initCommunityHint, COMMUNITY_URL } from './community-hint.ts';
 import { initWipNotice } from './wip-notice.ts';
+import { initNewVersionHint } from './new-version.ts';
 import { SIGNAVIS_VERSION } from '../../version.ts';
 import { initHelpMenu, HELP_ICONS } from './help-menu.ts';
 import { formatMinSec } from '../../shared/utils.ts';
@@ -194,6 +195,25 @@ function uploadBlockReason() { return xcUpload ? xcUpload.blockReason() : ''; }
     showBanner('missing');
   }
 }
+
+// ── Page older than the deployed site (web only) ──────────────────
+// Vite reports a part of the app that could not be loaded; showLoadError covers the rest (WASM file).
+const checkNewVersion = isTauri() ? async () => false : initNewVersionHint({
+  running: SIGNAVIS_VERSION,
+  versionUrl: new URL('../version.json', window.location.href).href,
+  banner: document.getElementById('newVersionBanner'),
+  text: document.getElementById('newVersionText'),
+  reloadBtn: document.getElementById('newVersionReload'),
+  laterBtn: document.getElementById('newVersionLater'),
+  save: async () => {
+    saveCurrentAnnotationsIfNeeded();
+    await saveProjectSnapshotNow();
+    await projectAutosaver?.flush();
+    return !projectAutosaver?.hasUnsavedChanges;
+  },
+  reload: () => window.location.reload(),
+});
+window.addEventListener('vite:preloadError', () => { checkNewVersion(); });
 
 // ── Player ────────────────────────────────────────────────────────
 // Waveform above the spectrogram is optional; applied on load. The overview below shows a waveform or the whole spectrogram.
@@ -401,6 +421,7 @@ function showLoadError(msg, prefix = 'Could not load audio') {
   const linked = esc.replace(/https:\/\/xeno-canto\.org\/\d+\/download/g,
     (url) => `<a href="${url}" target="_blank" rel="noopener noreferrer" style="color:inherit">${url}</a>`);
   fileLabel.innerHTML = `<span style="color:var(--color-error,#ef4444)" title="${esc}">&#9888; ${prefix}: ${linked}</span>`;
+  checkNewVersion();
 }
 
 /**

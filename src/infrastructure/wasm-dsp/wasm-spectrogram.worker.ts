@@ -16,7 +16,7 @@ import {
     initSync, WasmStft, WasmPyramidBuilderV2,
     decodeF16, wavInfo, wavChannel0,
 } from './pkg/aw_dsp_wasm.js';
-import { WASM_PYRAMID_BLOCK_FRAMES, wasmComputeBlockFrames } from '../../shared/constants.ts';
+import { SPECTROGRAM_FORMAT_VERSION, WASM_PYRAMID_BLOCK_FRAMES, wasmComputeBlockFrames } from '../../shared/constants.ts';
 import { firstStoredLevel, framesForStart, levelSizes, maxPoolFrames, tileJobFrames } from './fineLevels.ts';
 import { bandFloorSampled } from './bandFloorSampled.ts';
 import { pruneTileStores, markStoreUsed, TILE_CACHE_DEFAULT_MAX_BYTES } from '../storage/tileStoreLru.ts';
@@ -37,7 +37,6 @@ declare global {
 }
 
 const STORE_ROOT = 'aw-spectrograms';
-const FORMAT_VERSION = 4;  // aw_dsp::pyramid::FORMAT_VERSION
 
 type Ctx = { postMessage(msg: any, transfer?: Transferable[]): void; onmessage: ((e: MessageEvent) => void) | null };
 const ctx = self as unknown as Ctx;
@@ -191,7 +190,7 @@ function startCoordinator(ports: MessagePort[]) {
             if (msg.type === 'previewOpen') {
                 closeStore();
                 if (cacheLimit(msg) <= 0) await afterOpen(null, 0); // cache off: drop existing stores too
-                const cached = cacheLimit(msg) > 0 ? await tryOpenCached(msg, FORMAT_VERSION) : null;
+                const cached = cacheLimit(msg) > 0 ? await tryOpenCached(msg, SPECTROGRAM_FORMAT_VERSION) : null;
                 if (cached) {
                     await afterOpen(msg.key, cacheLimit(msg));
                     store = cached;
@@ -369,7 +368,7 @@ function startCoordinator(ports: MessagePort[]) {
         const file: Blob = msg.file;
         const key: string = msg.key;
         const blockFrames: number = msg.blockFrames ?? WASM_PYRAMID_BLOCK_FRAMES;
-        const cached = memoryOnly ? null : await tryOpenCached(msg, FORMAT_VERSION);
+        const cached = memoryOnly ? null : await tryOpenCached(msg, SPECTROGRAM_FORMAT_VERSION);
         if (cached) { store = cached; return { meta: cached.meta, fromCache: true, persistent: true }; }
 
         const { source, wav } = await openSource(file, msg.params, msg.page);

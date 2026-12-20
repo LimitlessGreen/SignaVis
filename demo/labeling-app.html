@@ -203,6 +203,12 @@
       <button type="button" class="link-btn" id="liteBannerStay">Continue in the browser</button>
       <button type="button" class="link-btn" id="liteBannerOff">Stop opening in the app</button>
     </div>
+    <!-- Shown when a load failed because a newer build replaced this page's files -->
+    <div class="lite-banner" id="newVersionBanner" role="status" aria-live="polite" hidden>
+      <span id="newVersionText"></span>
+      <button type="button" class="link-btn" id="newVersionReload">Reload</button>
+      <button type="button" class="link-btn" id="newVersionLater">Later</button>
+    </div>
 
     <!-- API key missing modal -->
     <div class="app-modal-backdrop" id="xcNokeyModal" hidden>
