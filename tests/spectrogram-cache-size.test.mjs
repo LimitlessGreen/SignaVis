@@ -15,3 +15,15 @@ test('an entry the cache does not take is not written', async () => {
     await c.set('k', { dataBuffer: new ArrayBuffer(1024), nFrames: 1, nMels: 1 });
     assert.equal(opened, false);
 });
+
+test('entries of another format are removed, current ones stay', async () => {
+    const c = new SpectrogramCache();
+    const current = await c.computeKey(new Float32Array([1, 2]), 48000, {});
+    const deleted = [];
+    const req = { result: ['0a1b', 'f1:0a1b', current] };
+    const store = { getAllKeys: () => req, delete: (k) => deleted.push(k) };
+    c._removeObsolete({ transaction: () => ({ objectStore: () => store }) });
+    req.onsuccess();
+    assert.deepEqual(deleted, ['0a1b', 'f1:0a1b']);
+    assert.doesNotThrow(() => c._removeObsolete({ transaction() { throw new Error('closing'); } }));
+});

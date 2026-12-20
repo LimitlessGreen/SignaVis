@@ -218,3 +218,5 @@ a.pf-option { text-decoration: none; }
   border: 1px solid var(--color-accent); box-shadow: 0 4px 16px rgba(0, 0, 0, .35);
   &[hidden] { display: none; }
 }
+// Asks for a click, so it lies above the read-only banner at the same place.
+#newVersionBanner { z-index: 1001; }

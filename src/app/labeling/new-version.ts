@@ -16,6 +16,12 @@ export async function deployedVersion(url: string, fetchFn: typeof fetch = fetch
     }
 }
 
+/** Whether a project read back from storage holds the labels and settings that were to be saved. */
+export function sameSavedContent(wanted: any, stored: any): boolean {
+    const content = (p: any) => JSON.stringify([p?.labels, p?.annotations, p?.settings]);
+    return !!stored && content(stored) === content(wanted);
+}
+
 export interface NewVersionOptions {
     /** Version this page was built as; 'dev' never matches a deployment and is not checked. */
     running: string;

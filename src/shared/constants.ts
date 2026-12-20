@@ -23,8 +23,6 @@ export const WASM_PYRAMID_BLOCK_FRAMES = 6000;
 // ─── Cached spectrograms ───────────────────────────────────────────
 /** Same as aw_dsp::pyramid::FORMAT_VERSION; raise both when computed values or their layout change. */
 export const SPECTROGRAM_FORMAT_VERSION = 4;
-/** Part of the key of spectrograms cached in IndexedDB. */
-export const SPECTROGRAM_ENGINE_KEY = `v2.${SPECTROGRAM_FORMAT_VERSION}`;
 export const PERCH_FRAME_RATE = 100;
 export const PERCH_N_MELS = 160;
 export const PERCH_PCEN_GAIN = 0.8;

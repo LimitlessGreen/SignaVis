@@ -107,7 +107,7 @@ import { dedupeLabels } from './dedupe-labels.ts';
 import { initSponsorCard } from './sponsor-card.ts';
 import { initCommunityHint, COMMUNITY_URL } from './community-hint.ts';
 import { initWipNotice } from './wip-notice.ts';
-import { initNewVersionHint } from './new-version.ts';
+import { initNewVersionHint, sameSavedContent } from './new-version.ts';
 import { SIGNAVIS_VERSION } from '../../version.ts';
 import { initHelpMenu, HELP_ICONS } from './help-menu.ts';
 import { formatMinSec } from '../../shared/utils.ts';
@@ -207,9 +207,10 @@ const checkNewVersion = isTauri() ? async () => false : initNewVersionHint({
   laterBtn: document.getElementById('newVersionLater'),
   save: async () => {
     saveCurrentAnnotationsIfNeeded();
-    await saveProjectSnapshotNow();
-    await projectAutosaver?.flush();
-    return !projectAutosaver?.hasUnsavedChanges;
+    if (!projectAutosaver) return saveProjectSnapshotVerified();
+    await projectAutosaver.flush();
+    // Read-only: another tab owns the project, edits made here are not saved.
+    return !projectAutosaver.readOnly && !projectAutosaver.hasUnsavedChanges;
   },
   reload: () => window.location.reload(),
 });
@@ -1471,6 +1472,13 @@ async function saveProjectSnapshotNow() {
   } catch (e) {
     // Non-fatal: autosave should never break the labeling flow.
   }
+}
+
+/** Legacy autosave, read back: the storage adapter swallows quota errors. */
+async function saveProjectSnapshotVerified() {
+  const snapshot = buildProjectSnapshot();
+  await projectRuntime.repo.save(snapshot);
+  return sameSavedContent(snapshot, await projectRuntime.repo.load(snapshot.id));
 }
 
 // ── Project storage: browser project (OPFS) or a project folder (File System Access).

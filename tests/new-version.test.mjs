@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { deployedVersion, initNewVersionHint } from '../src/app/labeling/new-version.ts';
-import { SPECTROGRAM_FORMAT_VERSION, SPECTROGRAM_ENGINE_KEY } from '../src/shared/constants.ts';
+import { deployedVersion, initNewVersionHint, sameSavedContent } from '../src/app/labeling/new-version.ts';
+import { SPECTROGRAM_FORMAT_VERSION } from '../src/shared/constants.ts';
 
 const answer = (body, ok = true) => async () => ({ ok, json: async () => body });
 
@@ -59,8 +59,14 @@ test('a failed save does not reload until confirmed', async () => {
   }
 });
 
+test('a snapshot counts as saved only if it reads back the same', () => {
+  const p = { labels: [{ id: 1, note: undefined }], settings: { a: 1 }, updatedAt: 1 };
+  assert.equal(sameSavedContent(p, { ...JSON.parse(JSON.stringify(p)), updatedAt: 2 }), true);
+  assert.equal(sameSavedContent(p, { labels: [], settings: { a: 1 } }), false);
+  assert.equal(sameSavedContent(p, null), false);
+});
+
 test('the cache version follows the Rust store format', () => {
   const rust = readFileSync(new URL('../src-tauri/crates/aw-dsp/src/pyramid.rs', import.meta.url), 'utf8');
   assert.equal(Number(rust.match(/pub const FORMAT_VERSION: u32 = (\d+);/)[1]), SPECTROGRAM_FORMAT_VERSION);
-  assert.ok(SPECTROGRAM_ENGINE_KEY.endsWith(`.${SPECTROGRAM_FORMAT_VERSION}`));
 });

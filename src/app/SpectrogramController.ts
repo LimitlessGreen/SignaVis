@@ -21,7 +21,6 @@ import {
     windowHopFromOverlap,
     fftSizeFromOversampling,
     WASM_TILE_MIN_DURATION_SEC,
-    SPECTROGRAM_ENGINE_KEY,
     DB_CONTRAST,
     AUTO_CONTRAST,
 } from '../shared/constants.ts';
@@ -321,7 +320,7 @@ export class SpectrogramController extends EventTarget {
         const v2Params = wasmV2ParamsFromDspOptions({ ...options, reassigned: useReassigned });
         this._v2Params = v2Params;
         // Part of the cache key, so results of older engines are never reused.
-        (options as Record<string, unknown>).engine = SPECTROGRAM_ENGINE_KEY;
+        (options as Record<string, unknown>).engine = 'v2';
 
         // ── Tile mode for long audio ─────────────────────────────────────
         // WASM pyramid for long local files (WAV read directly, other formats from
