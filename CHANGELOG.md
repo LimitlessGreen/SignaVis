@@ -16,6 +16,9 @@ All notable changes to this project will be documented in this file.
   as dB above the noise floor, which hid quiet calls until the site data was
   deleted. It is now automatic again, and the renamed Ember colours are kept.
   Saved settings and presets carry a version from now on.
+- **Project saved over and over**: with a recording open, every save marked the
+  project as changed again, so it was written about once a second and showed
+  "Unsaved changes…" all the time.
 - **Cached spectrograms of short recordings** carry the engine's format version,
   so a future change to the calculation never shows old results.
 
