@@ -33,7 +33,7 @@ The app connects to these services, and only when you use the related feature:
 | **GitHub Releases** (GitHub Inc., USA) | update check once a day and *Check for Updates…* — **not** in the Microsoft Store version, which is updated by the Store | current version and platform |
 | **GBIF** (Global Biodiversity Information Facility, Denmark) | the reference-call view | species names |
 | **OpenStreetMap** (OpenStreetMap Foundation, UK) | showing a recording location on the map | map tile requests |
-| **SignaVis download proxy** (our Cloudflare Worker; Cloudflare Inc., USA, [privacy policy](https://www.cloudflare.com/privacypolicy/)) | when a xeno-canto download is blocked directly | the recording number; the proxy itself keeps no logs |
+| **SignaVis download proxy** (our Cloudflare Worker; Cloudflare Inc., USA, [privacy policy](https://www.cloudflare.com/privacypolicy/)) | only when a direct download from xeno-canto fails | the recording number; the proxy itself keeps no logs |
 
 GitHub is certified under the EU-US Data Privacy Framework (Art. 45 GDPR); data may be transferred to the USA ([GitHub Privacy Statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement)). OpenStreetMap: [privacy policy](https://osmfoundation.org/wiki/Privacy_Policy).
 
