@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- **Project saved over and over**: with a recording open, every save marked the
+  project as changed again, so it was written about once a second and showed
+  "Unsaved changes…" all the time.
 ## [1.4.8] - 2026-12-08
 
 ### Changed
