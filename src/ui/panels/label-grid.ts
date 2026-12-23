@@ -336,7 +336,8 @@ export class LabelGrid {
     this.root.addEventListener('contextmenu', (e) => {
       if ((e.target as HTMLElement).closest('.lgrid-head')) { e.preventDefault(); this.showColumnMenu(e.clientX, e.clientY); return; }
       if ((e.target as HTMLElement).closest('.lgrid-editor')) return;
-      const hit = this.hitCell(e.target);
+      // the rows may have been drawn anew since the button went down: ask for the one that is there now
+      const hit = this.hitCell(e.target) ?? this.hitCell(document.elementFromPoint(e.clientX, e.clientY));
       if (!hit) return;
       e.preventDefault();
       this.showRowMenu(e.clientX, e.clientY, hit.id, hit.col);
