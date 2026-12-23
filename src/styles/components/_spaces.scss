@@ -275,6 +275,7 @@ body.lite-top-menus .topbar-right > .tb-sep { display: none; }
 // ── Suggestions panel + review strip (Annotate v2, mockup B4/B6) ──
 $sugg-ok: #3fb26f; $sugg-no: #e0566b; $sugg-maybe: #e7a33a;
 .sugg-panel { display: flex; flex-direction: column; height: 100%; min-height: 0; font-size: 12.5px; }
+.sugg-run { align-self: flex-start; margin: 0 16px; }
 .sugg-empty { padding: 16px; color: var(--color-text-secondary); }
 .sugg-head { padding: 8px 10px; border-bottom: 1px solid var(--color-border); display: flex; flex-direction: column; gap: 6px; }
 .sugg-row { display: flex; align-items: center; gap: 10px; }

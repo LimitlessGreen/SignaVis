@@ -3484,6 +3484,10 @@ birdnetBackendToggle?.addEventListener('click', () => {
   wrap.hidden = !wrap.hidden;
   birdnetBackendToggle.setAttribute('aria-expanded', String(!wrap.hidden));
 });
+/** After an analysis: Lite decides on detections in Suggestions, elsewhere they are in the label list. */
+function showDetections() {
+  if (spaces) void spaces.reveal('suggestions'); else sidebar.setActive('labels');
+}
 const birdnetPanel = new BirdNETPanel({
   modelUrlInput:      document.getElementById('birdnetModelUrl'),
   modelPresetSelect:  document.getElementById('birdnetModelPreset'),
@@ -3518,6 +3522,7 @@ const birdnetPanel = new BirdNETPanel({
     const _runFor = startedFor ?? recordingManager?.activeId ?? null;
     const run = await storeBirdnetRun(_runFor, labels, meta);
     if (run) {
+      void checkReviewAvailable().then(() => _reviewView?.refresh());   // its finds are open in Review, too
       // the editor shows the newest run of a recording (as after a reload): it replaces the run shown so far
       if (!state.labelSets.has(run.set.id)) state.labelSets.set(run.set.id, run.set);
       const fresh = (list) => [...list.filter((l) => !String(l.setId || '').startsWith('run:')), ...run.labels];
@@ -3530,7 +3535,7 @@ const birdnetPanel = new BirdNETPanel({
       }
       labelStore.replaceAll(fresh(state.labels));
       syncToPlayer();
-      if (readFlag(BIRDNET_SHOW_LABELS_KEY, true)) sidebar.setActive('labels');
+      if (readFlag(BIRDNET_SHOW_LABELS_KEY, true)) showDetections();
       return;
     }
     // Find or lazily create the shared BirdNET set
@@ -3552,7 +3557,7 @@ const birdnetPanel = new BirdNETPanel({
       return;
     }
     labelStore.add(labels.map((lbl) => ({ ...lbl, setId: birdnetSetId, recordingId: _bnRecordingId })));
-    if (readFlag(BIRDNET_SHOW_LABELS_KEY, true)) sidebar.setActive('labels');
+    if (readFlag(BIRDNET_SHOW_LABELS_KEY, true)) showDetections();
   },
 });
 // Season block in Properties follows the threshold slider and a model loaded elsewhere.
@@ -4185,6 +4190,12 @@ const viewListHost = document.createElement('div');
 viewListHost.className = 'space-fill';
 let mountViewList = () => {};
 let importProjectFolder = () => {};
+/** Annotate shows what is selected: set once the library exists. */
+let openSelectedRow = async () => {};
+/** Current row when Annotate was left: a different one afterwards was selected on purpose. */
+let _rowWhenLeft;
+let _spaceShown = null;
+const currentRowId = () => catalogView?.rows[catalogView.current]?.id ?? null;
 let _embedMapOpened = false;
 /** Store size the hosted map was last loaded for (null: not read yet). */
 let _embedStoreKey = null;
@@ -4402,14 +4413,20 @@ if (isLite()) {
     const { ViewList } = await import('../../ui/panels/library/view-list.ts');
     if (viewList || !catalogView) return;
     const view = catalogView;
+    const open = async (i) => {
+      const row = view.rows[i];
+      if (!row) return;
+      view.select(i, { keepPicks: true });
+      const entry = await openCatalogRecording(catalogRowPath(view.projectRoot, row.id));
+      if (entry) noteOpened(row, entry);
+    };
+    openSelectedRow = async () => {
+      const id = currentRowId();
+      if (!recordingManager.getActive()) await open(Math.max(0, view.current));
+      else if (id != null && _rowWhenLeft !== undefined && id !== _rowWhenLeft && id !== openCatalogRowId()) await open(view.current);
+    };
     viewList = new ViewList(view, {
-      open: async (i) => {
-        const row = view.rows[i];
-        if (!row) return;
-        view.select(i, { keepPicks: true });
-        const entry = await openCatalogRecording(catalogRowPath(view.projectRoot, row.id));
-        if (entry) noteOpened(row, entry);
-      },
+      open,
       openId: openCatalogRowId,
       setDone: async (ids, done) => {
         const review = done ? 'done' : 'open';
@@ -6280,6 +6297,8 @@ async function installLiteSpaces() {
         ? { load: () => folder.readText(SPACES_FILE), save: (text) => folder.writeText(SPACES_FILE, text) }
         : { load: async () => prefs.get(SPACES_PREF), save: async (text) => { prefs.set(SPACES_PREF, text); } },
       onSpaceShown: (id) => {
+        if (_spaceShown === 'annotate' && id !== 'annotate') _rowWhenLeft = currentRowId();
+        _spaceShown = id;
         void _clips?.then((c) => c.stop());
         // the hidden editor must not play, label or change recordings: the shown space has the keys
         setKeyTarget(id === 'annotate' ? null : id === 'review' ? (e) => _reviewView?.onKey(e)
@@ -6288,6 +6307,7 @@ async function installLiteSpaces() {
         else if (player?.isPlaying) player.pause();
         syncSideButtons();
       },
+      onTab: (id) => { if (id === 'annotate') void openSelectedRow(); },
       onSidesChanged: () => syncSideButtons(),
     });
   } catch (e) {
@@ -7136,6 +7156,7 @@ async function installSuggestions() {
       if (s) showSuggestion(s);
       void revealReference(s ? suggTarget(s) : { sci: g.scientificName || g.species, name: g.species });
     } : undefined,
+    analyze: () => { void spaces?.reveal('analyse').then(() => birdnetPanel.analyze()); },
     patch: (s) => {
       const half = Math.min(6, (s.end - s.start) / 2);
       try { return player.computeSnapPatch?.((s.start + s.end) / 2, half) ?? null; } catch { return null; }

@@ -27,6 +27,10 @@ All notable changes to this project will be documented in this file.
 - **Lite: the spectrogram gets the room.** Annotate opens with one column on the
   right; analysis, similar sounds and display settings are folded away below it.
   Saved panel layouts start over once.
+- **Lite: Annotate opens what is selected.** Pick a recording in Browse, go to
+  Annotate, and it is open; without a selection the first one is.
+- **Lite: after an analysis the Suggestions come to the front**, not the label
+  list; a recording without suggestions offers to run BirdNET right there.
 - **Lite: import form.** Result and Import button first; path patterns, profile and
   folders to skip are folded away and open by themselves when files are not
   recognised. "The folder names are the sites" for folders the pattern

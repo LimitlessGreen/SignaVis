@@ -29,6 +29,8 @@ export interface SuggestionsPanelOptions {
     changed: () => void;
     /** dB patch for a tile (null: not ready yet, the tile stays plain). */
     patch?: (s: Suggestion) => SnapPatch | null;
+    /** Run BirdNET on the open recording (offered while it has no suggestions). */
+    analyze?: () => void;
     /** Xeno-canto references of a species (panel Reference); without it no button. */
     reference?: (g: SuggestionGroup) => void;
 }
@@ -87,8 +89,15 @@ export class SuggestionsPanel {
         const root = this.el;
         root.replaceChildren();
         if (!data || !data.progress.total) {
-            root.append(el('div', 'sugg-empty', data ? 'No BirdNET suggestions in this recording. Run BirdNET (B) in Analyse.'
+            root.append(el('div', 'sugg-empty', data ? 'No BirdNET suggestions in this recording.'
                 : 'Open a recording to review its suggestions.'));
+            if (data && this.opts.analyze) {
+                const b = el('button', 'btn btn--sm sugg-run', 'Run BirdNET on it');
+                b.type = 'button';
+                b.title = 'Analyse this recording (B)';
+                b.addEventListener('click', () => this.opts.analyze!());
+                root.append(b);
+            }
             return;
         }
         root.append(this.head(data));

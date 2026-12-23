@@ -207,7 +207,7 @@ export class ExpandedView {
               <b title="${esc(row.path)}">${esc(name)}</b>
               <span class="lib-spacer"></span>
               ${this.#o.clips ? '<button class="btn btn--sm" data-act="x-play" title="Play the recording, or the picked range (Space); a click on the spectrogram plays from there">▶ Play</button>' : ''}
-              <button class="btn btn--sm" data-act="x-open" title="Open in the editor (Enter)">Open in editor</button>
+              <button class="btn btn--sm" data-act="x-open" title="Open this recording in Annotate (Enter)">Annotate</button>
               <button class="lib-icon" data-act="x-close" title="Close (Esc)">✕</button>
             </header>
             <div class="lib-expand-body">

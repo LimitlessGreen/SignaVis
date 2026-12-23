@@ -45,6 +45,8 @@ export interface SpacesShellOptions {
     bar?: HTMLElement;
     /** After a space was shown (e.g. resize the player). */
     onSpaceShown?: (id: string) => void;
+    /** The user went to a space with its tab (not: something in it was brought to the front). */
+    onTab?: (id: string) => void;
     /** Side columns were hidden or shown. */
     onSidesChanged?: () => void;
 }
@@ -117,7 +119,10 @@ export class SpacesShell {
             tab.dataset.space = def.id;
             tab.innerHTML = `${def.icon}<span></span>`;
             tab.querySelector('span')!.textContent = def.title;
-            tab.addEventListener('click', () => void this.show(def.id));
+            tab.addEventListener('click', () => {
+                const from = this.#state.active;
+                void this.show(def.id).then(() => { if (from !== def.id) this.#o.onTab?.(def.id); });
+            });
             this.#tabs.appendChild(tab);
             this.#spaces.set(def.id, { def, el, tab, api: null, folded: new Map() });
         }
