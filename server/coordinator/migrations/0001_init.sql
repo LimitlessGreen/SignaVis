@@ -65,7 +65,7 @@ CREATE TABLE recording (
     project_id BIGINT NOT NULL REFERENCES project(id) ON DELETE CASCADE,
     asset_id BIGINT NOT NULL UNIQUE REFERENCES asset(id) ON DELETE CASCADE,
     duration_s DOUBLE PRECISION, sample_rate INTEGER, channels INTEGER,
-    header_error TEXT,                  -- the header could not be read; not tried again until the file changes
+    header_error TEXT,                  -- the file can be read but not understood; not tried again until it changes
     start_ms BIGINT,
     local_offset_min INTEGER,
     header_offset_min INTEGER,          -- written by the recorder; wins over the profile's clock
@@ -155,7 +155,7 @@ CREATE TABLE task (
     not_before TIMESTAMPTZ NOT NULL DEFAULT now(),
     lease UUID, lease_until TIMESTAMPTZ,
     worker_id BIGINT REFERENCES worker(id) ON DELETE SET NULL,
-    current_id BIGINT,                  -- recording being computed: the suspect when the worker disappears
+    current_id BIGINT,                  -- recording being computed: the suspect when the worker disappears; kept while the task waits
     lost INTEGER NOT NULL DEFAULT 0,    -- leases that ran out at this recording
     given_up INTEGER NOT NULL DEFAULT 0 -- recordings given up in a row
 );

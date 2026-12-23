@@ -46,6 +46,8 @@ struct Args {
 const IDLE: Duration = Duration::from_secs(5);
 /// Before a task given back for trouble around it is tried again.
 const TROUBLE_DELAY_S: u32 = 60;
+/// Positions and weeks whose geo scores are kept (about 40 KB each).
+const GEO_CACHE: usize = 500;
 
 fn main() -> Result<(), Error> {
     tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,ort=warn".into())).with_writer(std::io::stderr).init();
@@ -57,7 +59,7 @@ fn main() -> Result<(), Error> {
         signal_hook::flag::register(s, stop.clone())?;
     }
     let api = Arc::new(Api::new(&args.server, &args.token)?);
-    model::fetch_missing(&args.model_dir)?;
+    if !model::fetch_missing(&args.model_dir, || !stop.load(Ordering::SeqCst))? { return Ok(()); }
     let threads = args.threads.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()).saturating_sub(2).clamp(1, 8));
     let birdnet = BirdNet::load(&args.model_dir, threads).map_err(|e| format!("BirdNET model ({}): {e}", args.model_dir.display()))?;
     let request = ClaimRequest {
@@ -81,11 +83,15 @@ fn main() -> Result<(), Error> {
 
 /// Folder for audio copies, emptied at the start: a worker that was killed could not remove its last copy.
 fn own_tmp_dir(worker: &str) -> Result<PathBuf, Error> {
-    let name: String = worker.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
-    let dir = std::env::temp_dir().join(format!("signavis-worker-{name}"));
+    let dir = std::env::temp_dir().join(format!("signavis-worker-{}", file_name(worker)));
     if dir.symlink_metadata().is_ok() { std::fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?; }
     std::fs::create_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     Ok(dir)
+}
+
+/// A file name for a worker's name; no two workers get the same, also where upper and lower case are one.
+fn file_name(worker: &str) -> String {
+    worker.chars().map(|c| if c.is_ascii_lowercase() || c.is_ascii_digit() { c.to_string() } else { format!("_{:x}_", c as u32) }).collect()
 }
 
 struct Worker {
@@ -132,16 +138,16 @@ impl Worker {
         let beat = Heartbeat::start(self.api.clone(), task);
         let params: BirdnetParams = match serde_json::from_value(task.params.clone()) {
             Ok(p) => p,
-            Err(e) => return self.give_back(task, Some(format!("params: {e}"))),
+            Err(e) => return self.give_back(task, &beat, Some(format!("params: {e}"))),
         };
         for rec in &task.recordings {
             let t = Instant::now();
             let outcome = match self.analyse(rec, &params, &beat.gone) {
                 Ok(d) => { tracing::info!(recording = rec.id, "{}: {} detections in {:.1} s", rec.path, d.len(), t.elapsed().as_secs_f64()); Outcome::Detections(d) }
                 Err(Trouble::Recording(e)) => { tracing::warn!(recording = rec.id, "{}: {e}", rec.path); Outcome::Error(e) }
-                Err(Trouble::Around(e)) => { tracing::warn!(task = task.id, "given back: {e}"); return self.give_back(task, Some(e)); }
+                Err(Trouble::Around(e)) => { tracing::warn!(task = task.id, "given back: {e}"); return self.give_back(task, &beat, Some(e)); }
                 Err(Trouble::Stopped) if beat.is_gone() => { tracing::info!(task = task.id, "{}", Failure::Gone); return; }
-                Err(Trouble::Stopped) => return self.give_back(task, None),
+                Err(Trouble::Stopped) => return self.give_back(task, &beat, None),
             };
             let d = Delivery { lease: task.lease, recording_id: rec.id, outcome };
             loop {
@@ -150,21 +156,26 @@ impl Worker {
                     Err(Failure::Gone) => { tracing::info!(task = task.id, "{}", Failure::Gone); return; }
                     // The result took a while to compute: keep offering it until the lease is really lost.
                     Err(Failure::Later(e)) if !self.stopping() => { tracing::warn!("deliver: {e}"); self.pause(IDLE); }
-                    Err(e) => { tracing::error!("deliver: {e}"); return self.give_back(task, Some(format!("deliver: {e}"))); }
+                    Err(e) => { tracing::error!("deliver: {e}"); return self.give_back(task, &beat, Some(format!("deliver: {e}"))); }
                 }
             }
         }
     }
 
-    fn give_back(&self, task: &Task, reason: Option<String>) {
+    /// The lease is kept until the coordinator knows: one that runs out counts against the recording.
+    fn give_back(&self, task: &Task, beat: &Heartbeat, reason: Option<String>) {
         let delay_seconds = if reason.is_some() { TROUBLE_DELAY_S } else { 0 };
-        // If this fails the lease runs out, with the same effect a little later.
-        if let Err(e) = self.api.release(task.id, &Release { lease: task.lease, reason, delay_seconds }) { tracing::warn!("release: {e}"); }
+        let release = Release { lease: task.lease, reason, delay_seconds };
+        while let Err(e) = self.api.release(task.id, &release) {
+            tracing::warn!("release: {e}");
+            if !matches!(e, Failure::Later(_)) || self.stopping() || beat.is_gone() { return; }
+            self.pause(IDLE);
+        }
     }
 
     fn analyse(&mut self, rec: &Recording, p: &BirdnetParams, gone: &AtomicBool) -> Result<Vec<Detection>, Trouble> {
         if self.stopping() || gone.load(Ordering::SeqCst) { return Err(Trouble::Stopped); }
-        let audio = self.fetch(rec)?;
+        let audio = self.fetch(rec, gone)?;
         // A shared folder can go away in the middle of a file; that says nothing about the recording.
         let broken = |e: String| if audio.still_there(rec.size) { Trouble::Recording(e) } else { Trouble::Around(format!("shared folder: {e}")) };
         let stream = MonoStream::open(audio.path()).map_err(broken)?;
@@ -175,6 +186,7 @@ impl Worker {
                 let key = ((lat * 1000.0).round() as i64, (lon * 1000.0).round() as i64, week.unwrap_or(0));
                 if !self.geo.contains_key(&key) {
                     let scores = self.birdnet.geo_scores(lat as f32, lon as f32, week).map_err(|e| Trouble::Around(format!("geo model: {e}")))?;
+                    if self.geo.len() >= GEO_CACHE { self.geo.clear(); }
                     self.geo.insert(key, scores);
                 }
                 self.geo.get(&key).cloned()
@@ -191,7 +203,7 @@ impl Worker {
     }
 
     /// The file in the shared folder if it is there and the right one, else a copy from the coordinator.
-    fn fetch(&self, rec: &Recording) -> Result<Audio, Trouble> {
+    fn fetch(&self, rec: &Recording, gone: &AtomicBool) -> Result<Audio, Trouble> {
         if let Some(p) = self.data_dir.as_ref().map(|d| d.join(&rec.path)).filter(|p| std::fs::metadata(p).is_ok_and(|m| m.len() as i64 == rec.size)) {
             return Ok(Audio::Shared(p));
         }
@@ -199,8 +211,9 @@ impl Worker {
         // the ending tells the decoder the format
         let ending = Path::new(&rec.path).extension().and_then(|e| e.to_str()).map(|e| format!(".{e}")).unwrap_or_default();
         let mut tmp = tempfile::Builder::new().suffix(&ending).tempfile_in(&self.tmp).map_err(around)?;
-        match self.api.audio(rec.id, rec.size, tmp.as_file_mut()) {
+        match self.api.audio(rec.id, rec.size, tmp.as_file_mut(), || !self.stopping() && !gone.load(Ordering::SeqCst)) {
             Ok(()) => Ok(Audio::Copy(tmp)),
+            Err(Failure::Stopped) => Err(Trouble::Stopped),
             Err(Failure::Later(e)) => Err(Trouble::Around(format!("audio: {e}"))),
             Err(e) => Err(Trouble::Recording(format!("audio: {e}"))),
         }
@@ -242,5 +255,17 @@ impl Drop for Heartbeat {
         if let Ok(mut e) = self.end.0.lock() { *e = true; }
         self.end.1.notify_all();
         if let Some(t) = self.thread.take() { let _ = t.join(); }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn every_worker_name_has_its_own_folder() {
+        let names = ["lab-1", "lab_1", "lab 1", "Lab-1", "lab_2d_1", "lab1"].map(super::file_name);
+        for (i, a) in names.iter().enumerate() {
+            assert!(names[i + 1..].iter().all(|b| !a.eq_ignore_ascii_case(b)), "{a}");
+            assert!(a.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'));
+        }
     }
 }

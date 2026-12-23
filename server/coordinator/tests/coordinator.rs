@@ -48,7 +48,10 @@ impl Server {
     }
     async fn get(&self, path: &str) -> Value { self.ok(&self.user, Method::GET, path, Value::Null).await }
 
-    fn write(&self, path: &str, seconds: f64) {
+    fn write(&self, path: &str, seconds: f64) { self.write_with(path, seconds, "") }
+
+    /// `guano`: metadata as recorders write it into the file.
+    fn write_with(&self, path: &str, seconds: f64, guano: &str) {
         let p = self.data.join(path);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         let n = (seconds * 8000.0) as u32 * 2;
@@ -56,6 +59,12 @@ impl Server {
         b.extend((36 + n).to_le_bytes()); b.extend(b"WAVEfmt "); b.extend(16u32.to_le_bytes()); b.extend([1, 0, 1, 0]);
         b.extend(8000u32.to_le_bytes()); b.extend(16_000u32.to_le_bytes()); b.extend([2, 0, 16, 0]); b.extend(b"data"); b.extend(n.to_le_bytes());
         b.resize(b.len() + n as usize, 7);
+        if !guano.is_empty() {
+            b.extend(b"guan"); b.extend((guano.len() as u32).to_le_bytes()); b.extend(guano.as_bytes());
+            b.resize(b.len().next_multiple_of(2), 0);
+            let riff = b.len() as u32 - 8;
+            b[4..8].copy_from_slice(&riff.to_le_bytes());
+        }
         std::fs::write(p, b).unwrap();
     }
 
@@ -338,9 +347,136 @@ async fn tokens_open_only_what_their_role_needs() {
     assert_eq!((part.status().as_u16(), &part.bytes().await.unwrap()[..]), (206, &b"RIFF"[..]));
     std::fs::rename(s.data.join("rec"), s.data.join("off")).unwrap();
     assert_eq!(s.http.get(&url).bearer_auth(&s.worker).send().await.unwrap().status(), 503);
+    std::fs::create_dir(s.data.join("rec")).unwrap();
+    assert_eq!(s.http.get(&url).bearer_auth(&s.worker).send().await.unwrap().status(), 503, "an unmounted folder is still there, but empty");
+    s.write("rec/other.wav", 1.0);
+    assert_eq!(s.http.get(&url).bearer_auth(&s.worker).send().await.unwrap().status(), 404);
 
     // a new token of the same name replaces the old one
     let new = auth::create_token(&s.app.pool, "u", Role::User).await.unwrap();
     assert_eq!((s.call(&s.user, get.clone(), "/projects", Value::Null).await.0.as_u16(), s.call(&new, get, "/projects", Value::Null).await.0.as_u16()), (401, 200));
+    s.done().await;
+}
+
+#[tokio::test]
+async fn results_of_replaced_audio_do_not_come_back() {
+    let Some(s) = server().await else { return };
+    let name = "rec/S1/20240501_000000.wav";
+    s.write_with(name, 1.0, "GUANO|Version: 1.0\nTimestamp: 2024-05-01T00:00:00+02:00\nLoc Position: 47.5 11.25\n");
+    let p = s.ok(&s.admin, Method::POST, "/projects", json!({"name": "Owls"})).await["id"].as_i64().unwrap();
+    let root = s.ok(&s.admin, Method::POST, &format!("/projects/{p}/roots"), json!({"name": "NAS", "path": "rec", "profile": {
+        "name": "p", "patterns": ["{site}/{t:%Y%m%d_%H%M%S}.wav"], "utcOffsetMin": 60,
+        "mappings": [{"field": "site", "role": "site"}, {"field": "t", "role": "start"}]}})).await;
+    assert_eq!(s.scan(&root).await["status"], "done");
+    let recording = async || s.get(&format!("/projects/{p}/recordings")).await[0].clone();
+    let r = recording().await;
+    assert_eq!((r["lat"].as_f64(), r["localOffsetMin"].as_i64(), r["startMs"].as_i64()), (Some(47.5), Some(120), Some(1_714_514_400_000)), "{r}");
+
+    // the file is replaced while a worker computes the old one
+    let job = s.birdnet(p, json!({})).await;
+    let old = s.claim("w1", "M").await;
+    s.write(name, 2.0);
+    assert_eq!(s.scan(&root).await["report"]["changed"], 1);
+    assert_eq!(s.deliver(&old, &r, 3).await, 409);
+    let r = recording().await;
+    assert_eq!((&r["lat"], r["localOffsetMin"].as_i64(), r["startMs"].as_i64(), r["durationS"].as_f64()), (&Value::Null, Some(60), Some(1_714_518_000_000), Some(2.0)), "nothing of the old header is left");
+    let t = s.claim("w1", "M").await;
+    assert_eq!(recs(&t)[0]["size"].as_i64(), Some(32_044));
+    assert_eq!(s.deliver(&t, &r, 1).await, 204);
+    assert_eq!((s.get(&format!("/jobs/{job}")).await["status"].as_str(), s.get(&format!("/projects/{p}/runs")).await[0]["detections"].as_i64()), (Some("done"), Some(1)));
+    s.done().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_file_that_cannot_be_read_right_now_is_read_by_the_next_scan() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(s) = server().await else { return };
+    let (p, root) = s.project(2).await;
+    s.birdnet(p, json!({})).await;
+    let t = s.claim("w1", "M").await;
+    for r in recs(&t) { s.deliver(&t, r, 1).await; }
+
+    let lock = |path: &str, mode| std::fs::set_permissions(s.data.join(path), std::fs::Permissions::from_mode(mode)).unwrap();
+    let (known, new) = ("rec/S1/20240501_000000.wav", "rec/S1/20240503_000000.wav");
+    std::fs::File::open(s.data.join(known)).unwrap().set_modified(std::time::SystemTime::now() + Duration::from_secs(99)).unwrap();
+    s.write(new, 1.0);
+    lock(known, 0); lock(new, 0);
+    if std::fs::File::open(s.data.join(new)).is_ok() { eprintln!("skipped: root reads everything"); return s.done().await; }
+    let rep = s.scan(&root).await["report"].clone();
+    assert_eq!((rep["changed"].as_i64(), rep["headerErrors"].as_i64(), rep["errors"].as_array().unwrap().len()), (Some(0), Some(0), 2), "{rep}");
+    assert_eq!(s.get(&format!("/projects/{p}/runs")).await[0]["detections"], 2, "unreadable is not changed");
+    lock(known, 0o644); lock(new, 0o644);
+    let rep = s.scan(&root).await["report"].clone();
+    assert_eq!((rep["changed"].as_i64(), rep["headersRead"].as_i64(), rep["errors"].as_array().unwrap().len()), (Some(0), Some(1), 0), "{rep}");
+    s.done().await;
+}
+
+#[tokio::test]
+async fn a_new_position_of_a_site_drops_what_the_location_filter_decided() {
+    let Some(s) = server().await else { return };
+    let (p, _) = s.project(4).await;
+    let site = s.get(&format!("/projects/{p}/sites")).await[0]["id"].clone();
+    let place = async |lat: f64| s.ok(&s.user, Method::PATCH, &format!("/sites/{site}"), json!({"lat": lat, "lon": 8.5})).await;
+    place(52.0).await;
+    for params in [json!({}), json!({"useGeo": false})] {
+        s.birdnet(p, json!({"params": params})).await;
+        let t = s.claim("w1", "M").await;
+        for r in recs(&t) { assert_eq!(s.deliver(&t, r, 1).await, 204); }
+    }
+    let results = async || { let r = s.get(&format!("/projects/{p}/runs")).await; (r[1]["detections"].as_i64().unwrap(), r[0]["detections"].as_i64().unwrap()) };
+    place(52.0001).await;
+    assert_eq!(results().await, (4, 4), "the same place");
+
+    // a worker that still has the old position loses its task
+    s.birdnet(p, json!({"params": {"minConfidence": 0.5}})).await;
+    let t = s.claim("w1", "M").await;
+    place(47.0).await;
+    assert_eq!(s.deliver(&t, &recs(&t)[0], 1).await, 409);
+    let r = s.get(&format!("/projects/{p}/runs")).await;
+    assert_eq!((r[2]["detections"].as_i64(), r[1]["detections"].as_i64()), (Some(2), Some(4)), "the other site and the run without the filter stay");
+    let t = s.claim("w1", "M").await;
+    assert_eq!((recs(&t).len(), recs(&t)[0]["lat"].as_f64()), (4, Some(47.0)));
+    for r in recs(&t) { s.deliver(&t, r, 1).await; }
+    s.birdnet(p, json!({})).await;
+    assert_eq!(recs(&s.claim("w1", "M").await).len(), 2, "only that site is computed again");
+    s.done().await;
+}
+
+#[tokio::test]
+async fn a_worker_with_two_models_gets_the_one_the_job_is_bound_to() {
+    let Some(s) = server().await else { return };
+    let (p, _) = s.project(60).await;
+    s.birdnet(p, json!({})).await;
+    s.claim("w1", "M2").await;
+    let both = json!({"worker": "w2", "version": "1", "capabilities": [{"kind": "birdnet", "model": "M1"}, {"kind": "birdnet", "model": "M2"}]});
+    let t = tokio::time::timeout(Duration::from_secs(10), s.ok(&s.worker, Method::POST, "/worker/claim", both)).await.expect("the claim never ends");
+    assert_eq!(recs(&t).len(), 10);
+    s.done().await;
+}
+
+#[tokio::test]
+async fn lost_leases_count_against_the_recording_they_were_lost_at() {
+    let Some(s) = server().await else { return };
+    let (p, _) = s.project(3).await;
+    let job = s.birdnet(p, json!({})).await;
+    let first = recs(&s.claim("w1", "M").await)[0].clone();
+    s.lose_leases().await;
+    // given back in between: still the same suspect
+    let t = s.claim("w1", "M").await;
+    s.task(&t, "release", json!({})).await;
+    s.claim("w1", "M").await;
+    s.lose_leases().await;
+    // another job computes that recording meanwhile
+    s.birdnet(p, json!({"priority": 5, "filter": {"ids": [first["id"]]}})).await;
+    let t = s.claim("w2", "M").await;
+    assert_eq!((recs(&t).len(), s.deliver(&t, &first, 1).await.as_u16()), (1, 204));
+    let next = recs(&s.claim("w1", "M").await)[0].clone();
+    assert_ne!(next["id"], first["id"]);
+    s.lose_leases().await;
+    assert_eq!(s.get(&format!("/jobs/{job}/errors")).await, json!([]), "one loss at this recording, not three");
+    s.lose_leases().await;
+    for _ in 0..2 { s.claim("w1", "M").await; s.lose_leases().await; }
+    assert_eq!(s.get(&format!("/jobs/{job}/errors")).await[0]["recording"], next["id"]);
     s.done().await;
 }

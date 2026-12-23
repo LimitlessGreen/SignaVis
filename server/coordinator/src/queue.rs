@@ -93,12 +93,12 @@ pub async fn claim(c: &mut Client, req: &ClaimRequest, lease_seconds: u32) -> Ap
     loop {
         let tx = c.transaction().await?;
         let Some(row) = tx.query_opt(
-            "SELECT t.id, t.job_id, j.kind FROM task t JOIN job j ON j.id = t.job_id
+            "SELECT t.id, t.job_id, w.kind, w.model FROM task t JOIN job j ON j.id = t.job_id
              JOIN unnest($1::text[], $2::text[]) w(kind, model) ON w.kind = j.kind AND (j.model IS NULL OR j.model = w.model)
              WHERE t.status = 'queued' AND t.not_before <= now() AND j.status IN ('queued', 'running')
              ORDER BY j.priority DESC, j.id, t.id LIMIT 1 FOR UPDATE OF t SKIP LOCKED", &[&kinds, &models]).await? else { return Ok(None) };
-        let (task, job, kind): (i64, i64, String) = (row.get(0), row.get(1), row.get(2));
-        let Some(cap) = req.capabilities.iter().find(|c| c.kind == kind) else { return Ok(None) };
+        let (task, job, kind, model): (i64, i64, String, String) = (row.get(0), row.get(1), row.get(2), row.get(3));
+        let Some(cap) = req.capabilities.iter().find(|c| c.kind == kind && c.model == model) else { return Ok(None) };
         // Another worker may have bound the job to its model since the query above.
         let Some(params) = bind(&tx, job, cap).await? else { continue };
         let ids = remaining(&tx, task).await?;
@@ -110,7 +110,7 @@ pub async fn claim(c: &mut Client, req: &ClaimRequest, lease_seconds: u32) -> Ap
         let lease = Uuid::new_v4();
         tx.execute(
             "UPDATE task SET status = 'leased', lease = $2, lease_until = now() + make_interval(secs => $3), worker_id = $4, current_id = $5,
-               n_done = cardinality(recording_ids) - $6 WHERE id = $1",
+               lost = CASE WHEN current_id = $5 THEN lost ELSE 0 END, n_done = cardinality(recording_ids) - $6 WHERE id = $1",
             &[&task, &lease, &(lease_seconds as f64), &worker, &ids[0], &(ids.len() as i32)]).await?;
         let recordings = tx.query(
             "SELECT r.id, o.path, a.rel_path, a.size, r.start_ms, r.local_offset_min,
@@ -215,10 +215,24 @@ async fn note_error(tx: &Transaction<'_>, job: i64, recording: i64, message: &st
 pub async fn release(c: &mut Client, task: i64, r: &Release) -> ApiResult<()> {
     let tx = c.transaction().await?;
     let job = held(&tx, task, r.lease).await?;
-    tx.execute("UPDATE task SET status = 'queued', lease = NULL, lease_until = NULL, worker_id = NULL, current_id = NULL,
+    tx.execute("UPDATE task SET status = 'queued', lease = NULL, lease_until = NULL, worker_id = NULL,
                   not_before = now() + make_interval(secs => $2) WHERE id = $1", &[&task, &(r.delay_seconds.min(3600) as f64)]).await?;
     if let Some(reason) = &r.reason { tx.execute("UPDATE job SET last_error = $2 WHERE id = $1", &[&job, &reason.replace('\0', "")]).await?; }
     tx.commit().await?;
+    Ok(())
+}
+
+/// What these recordings were computed from is no longer true (other audio, another position): forget the
+/// results, of all runs or only of those with the location filter. Workers computing them right now lose
+/// their task, so that nothing made from the old state arrives later. Call it before changing the recordings.
+pub async fn forget_results(tx: &Transaction<'_>, recordings: &[i64], only_geo: bool) -> Result<()> {
+    // First the tasks: this waits for deliveries under way, and what they store is then deleted as well.
+    tx.execute("SELECT 1 FROM task WHERE status = 'leased' AND recording_ids && $1 ORDER BY id FOR UPDATE", &[&recordings]).await?;
+    tx.execute("UPDATE task SET status = 'queued', lease = NULL, lease_until = NULL, worker_id = NULL WHERE status = 'leased' AND recording_ids && $1", &[&recordings]).await?;
+    for table in ["detection", "run_coverage"] {
+        tx.execute(&format!("DELETE FROM {table} x USING run u WHERE u.id = x.run_id AND x.recording_id = ANY($1) AND (NOT $2 OR u.params_json::jsonb->>'geo' IS NOT NULL)"),
+            &[&recordings, &only_geo]).await?;
+    }
     Ok(())
 }
 
@@ -270,7 +284,7 @@ pub async fn reclaim(c: &mut Client) -> Result<usize> {
             }
             finish_task(&tx, task, job, if left == 0 { "done" } else { "failed" }).await?;
         } else {
-            tx.execute("UPDATE task SET status = 'queued', lease = NULL, lease_until = NULL, worker_id = NULL, current_id = NULL, lost = $2, given_up = $3,
+            tx.execute("UPDATE task SET status = 'queued', lease = NULL, lease_until = NULL, worker_id = NULL, lost = $2, given_up = $3,
                           n_done = cardinality(recording_ids) - $4, not_before = now() + make_interval(secs => $5) WHERE id = $1",
                 &[&task, &lost, &given_up, &left, &(lost as f64 * 5.0)]).await?;
         }

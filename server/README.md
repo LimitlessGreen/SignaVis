@@ -49,7 +49,9 @@ api POST /projects '{"name": "Owls 2026"}'
 api POST /projects/1/roots '{"name": "NAS", "path": "owls", "profile": {
   "name": "ours", "patterns": ["{site}/{rec}_{t:%Y%m%d_%H%M%S}.wav"], "utcOffsetMin": 60,
   "mappings": [{"field": "site", "role": "site"}, {"field": "rec", "role": "device"}, {"field": "t", "role": "start"}]}}'
-api POST /roots/1/scan
+# The scan is a job. Go on when its status is "done"; lastError says why it "failed".
+api POST /roots/1/scan                                # answers with the job, here number 1
+api GET /jobs/1
 api PATCH /sites/1 '{"lat": 51.9, "lon": 8.7}'        # for BirdNET's location filter
 api POST /projects/1/jobs '{"kind": "birdnet", "label": "Spring", "filter": {"sites": [1]}, "params": {"minConfidence": 0.25}}'
 api GET /jobs/2
@@ -72,8 +74,12 @@ api GET /jobs/2
 ## Good to know
 
 - The same model with the same settings is one run: a second job only computes what is missing.
-- A scan drops the results of files whose content changed. Files that disappeared are only marked.
-- A recording at which workers disappear three times is noted as an error and left out.
+- A scan drops the results of files whose content changed. Files that disappeared are only marked. As in Lite,
+  the size and both ends of a file (64 KB each) decide whether its content is the same.
+- A new position of a site (by more than about 100 m) drops the results made with the location filter there;
+  start the job again to compute them. Recordings with a position of their own keep theirs.
+- A recording at which workers disappear three times is noted as an error and left out of that job. A worker
+  that cannot reach the coordinator for longer than the lease (two minutes) counts as disappeared.
 - Run one coordinator per database.
 
 ## Development

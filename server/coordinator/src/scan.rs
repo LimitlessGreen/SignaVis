@@ -6,7 +6,7 @@
 //! - A file that is gone is marked `missing`; its results stay, and it comes back when the file does.
 //! - A folder that is suddenly empty or partly unreadable marks nothing as missing: that is a mount, not a clean-up.
 
-use crate::{App, Result, data, error::full};
+use crate::{App, Result, data, error::full, queue};
 use aw_catalog::{clock::Clock, geo, hash::quick_hash, header, profile_spec::ProfileSpec, resolve, scan::{ScannedFile, scan}};
 use aw_catalog::{new_uid, now_ms};
 use deadpool_postgres::{Client, Transaction};
@@ -18,6 +18,8 @@ use std::time::Duration;
 const INSERT_BATCH: usize = 1000;
 const HEADER_BATCH: usize = 64;
 const HEADER_THREADS: usize = 8;
+/// Files and folders named in a report.
+const MAX_ERRORS: usize = 20;
 
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -32,8 +34,12 @@ pub struct Report {
     pub unmatched_examples: Vec<String>,
     pub headers_read: usize,
     pub header_errors: usize,
-    /// Folders that could not be read.
+    /// Folders and files that could not be read (a few of them); the next scan tries again.
     pub errors: Vec<String>,
+}
+
+impl Report {
+    fn unreadable(&mut self, path: &str, e: &str) { if self.errors.len() < MAX_ERRORS { self.errors.push(format!("{path}: {e}")); } }
 }
 
 /// Works through scan jobs until the process ends.
@@ -65,9 +71,22 @@ async fn next(app: &App) -> Result<bool> {
         Ok(false) => ("cancelled", None),
         Err(e) => { let e = full(&**e); tracing::warn!(job, "scan failed: {e}"); ("failed", Some(e)) }
     };
-    c.execute("UPDATE job SET status = $2, last_error = $3, report = $4, finished_at = $5 WHERE id = $1",
-        &[&job, &status, &error, &serde_json::to_value(&rep)?, &now_ms()]).await?;
-    Ok(true)
+    drop(c);
+    let (report, now) = (serde_json::to_value(&rep)?, now_ms());
+    // Until it is stored: a scan left as running would block its folder until the next start.
+    loop {
+        let stored = async {
+            // Cancelled meanwhile: that stays.
+            app.pool.get().await?.execute("UPDATE job SET status = $2, last_error = $3, report = $4, finished_at = $5 WHERE id = $1 AND status = 'running'",
+                &[&job, &status, &error, &report, &now]).await?;
+            Result::Ok(())
+        };
+        match stored.await {
+            Ok(()) => return Ok(true),
+            Err(e) => tracing::error!(job, "storing the end of a scan: {}", full(&*e)),
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
 }
 
 /// Store what is known so far; false when the job was cancelled.
@@ -75,7 +94,7 @@ async fn progress(c: &Client, job: i64, rep: &Report) -> Result<bool> {
     Ok(c.execute("UPDATE job SET report = $2 WHERE id = $1 AND status = 'running'", &[&job, &serde_json::to_value(rep)?]).await? > 0)
 }
 
-struct Known { asset: i64, recording: i64, size: i64, mtime: i64, hash: Option<String>, missing: bool }
+struct Known { asset: i64, recording: i64, size: i64, mtime: i64, hash: Option<String>, missing: bool, wall_ms: Option<i64> }
 
 async fn scan_root(app: &App, c: &mut Client, job: i64, root: i64, rep: &mut Report) -> Result<bool> {
     let row = c.query_one("SELECT project_id, path, profile FROM root WHERE id = $1", &[&root]).await?;
@@ -86,16 +105,17 @@ async fn scan_root(app: &App, c: &mut Client, job: i64, root: i64, rep: &mut Rep
     let opts = spec.scan_options()?;
     let found = blocking({ let base = base.clone(); move || scan(&base, &opts) }).await?;
     rep.found = found.audio.len();
-    rep.errors = found.errors.iter().take(20).cloned().collect();
+    rep.errors = found.errors.iter().take(MAX_ERRORS).cloned().collect();
 
     let mut known: HashMap<String, Known> = c.query(
-        "SELECT a.rel_path, a.id, r.id, a.size, a.mtime, a.quick_hash, a.status = 'missing' FROM asset a JOIN recording r ON r.asset_id = a.id WHERE a.root_id = $1", &[&root]).await?
-        .iter().map(|r| (r.get(0), Known { asset: r.get(1), recording: r.get(2), size: r.get(3), mtime: r.get(4), hash: r.get(5), missing: r.get(6) })).collect();
+        "SELECT a.rel_path, a.id, r.id, a.size, a.mtime, a.quick_hash, a.status = 'missing', r.wall_ms FROM asset a JOIN recording r ON r.asset_id = a.id WHERE a.root_id = $1", &[&root]).await?
+        .iter().map(|r| (r.get(0), Known { asset: r.get(1), recording: r.get(2), size: r.get(3), mtime: r.get(4), hash: r.get(5), missing: r.get(6), wall_ms: r.get(7) })).collect();
     let present = known.values().filter(|k| !k.missing).count();
     if found.audio.is_empty() && present > 0 {
         return Err(format!("the folder is empty but {present} recordings are known from it: is it mounted?").into());
     }
 
+    let import = Import::new(spec)?;
     let mut new: Vec<ScannedFile> = Vec::new();
     for f in found.audio {
         let Some(k) = known.remove(&f.rel_path) else { new.push(f); continue };
@@ -106,17 +126,28 @@ async fn scan_root(app: &App, c: &mut Client, job: i64, root: i64, rep: &mut Rep
         }
         // Same content under a new date (copied back from a backup): the results still fit.
         let same = k.size == f.size as i64 && match k.hash {
-            Some(old) => { let p = base.join(&f.rel_path); blocking(move || quick_hash(&p).is_ok_and(|h| h == old)).await? }
+            Some(old) => {
+                let p = base.join(&f.rel_path);
+                match blocking(move || quick_hash(&p)).await? {
+                    Ok(h) => h == old,
+                    // Says nothing about the content: leave it all as it is, the next scan looks again.
+                    Err(e) => { rep.unreadable(&f.rel_path, &e.to_string()); continue; }
+                }
+            }
             None => false,
         };
         let tx = c.transaction().await?;
+        if !same { queue::forget_results(&tx, &[k.recording], false).await?; }
         tx.execute("UPDATE asset SET size = $2, mtime = $3, status = 'ok', quick_hash = CASE WHEN $4 THEN quick_hash END WHERE id = $1",
             &[&k.asset, &(f.size as i64), &f.mtime_ms, &same]).await?;
         if !same {
             rep.changed += 1;
-            tx.execute("DELETE FROM detection WHERE recording_id = $1", &[&k.recording]).await?;
-            tx.execute("DELETE FROM run_coverage WHERE recording_id = $1", &[&k.recording]).await?;
-            tx.execute("UPDATE recording SET sample_rate = NULL, header_error = NULL WHERE id = $1", &[&k.recording]).await?;
+            // Everything the old header said goes; the time is again what the name and the profile say.
+            let utc = k.wall_ms.and_then(chrono::DateTime::from_timestamp_millis).map(|w| import.clock.to_utc(w.naive_utc()));
+            tx.execute("UPDATE recording SET duration_s = NULL, sample_rate = NULL, channels = NULL, header_error = NULL, header_offset_min = NULL, lat = NULL, lon = NULL, alt = NULL,
+                          start_ms = $2, local_offset_min = $3, tz = $4 WHERE id = $1",
+                &[&k.recording, &utc.map(|u| u.0), &utc.map(|u| u.1), &utc.map(|_| import.clock.label())]).await?;
+            tx.execute("DELETE FROM meta WHERE recording_id = $1 AND origin = 'header'", &[&k.recording]).await?;
         }
         tx.commit().await?;
     }
@@ -125,7 +156,6 @@ async fn scan_root(app: &App, c: &mut Client, job: i64, root: i64, rep: &mut Rep
         let gone: Vec<i64> = known.values().filter(|k| !k.missing).map(|k| k.asset).collect();
         rep.missing = c.execute("UPDATE asset SET status = 'missing' WHERE id = ANY($1)", &[&gone]).await? as usize;
     }
-    let import = Import::new(spec)?;
     for batch in new.chunks(INSERT_BATCH) {
         if !progress(c, job, rep).await? { return Ok(false); }
         let tx = c.transaction().await?;
@@ -191,21 +221,30 @@ async fn names<'a>(tx: &Transaction<'_>, table: &str, project: i64, names: impl 
     Ok(tx.query(&format!("SELECT name, id FROM {table} WHERE project_id = $1 AND name = ANY($2)"), &[&project, &v]).await?.iter().map(|r| (r.get(0), r.get(1))).collect())
 }
 
-type Header = (i64, i64, std::result::Result<(header::AudioInfo, String), String>);
+struct Header { recording: i64, asset: i64, path: String, read: std::result::Result<(header::AudioInfo, String), Unread> }
+
+enum Unread {
+    /// The file is no audio we understand: noted, not tried again until it changes.
+    Broken(String),
+    /// It cannot be read right now.
+    Unreachable(String),
+}
 
 /// Length, sample rate, recorder metadata and quick hash of recordings not read yet.
 async fn read_headers(c: &mut Client, job: i64, root: i64, base: PathBuf, rep: &mut Report) -> Result<bool> {
+    let mut last = 0i64;
     loop {
         if !progress(c, job, rep).await? { return Ok(false); }
         let todo: Vec<(i64, i64, String)> = c.query(
             "SELECT r.id, a.id, a.rel_path FROM recording r JOIN asset a ON a.id = r.asset_id
-             WHERE a.root_id = $1 AND a.status = 'ok' AND r.sample_rate IS NULL AND r.header_error IS NULL ORDER BY r.id LIMIT $2",
-            &[&root, &((HEADER_BATCH * HEADER_THREADS) as i64)]).await?.iter().map(|r| (r.get(0), r.get(1), r.get(2))).collect();
-        if todo.is_empty() { return Ok(true); }
+             WHERE a.root_id = $1 AND a.status = 'ok' AND r.sample_rate IS NULL AND r.header_error IS NULL AND r.id > $3 ORDER BY r.id LIMIT $2",
+            &[&root, &((HEADER_BATCH * HEADER_THREADS) as i64), &last]).await?.iter().map(|r| (r.get(0), r.get(1), r.get(2))).collect();
+        let Some(end) = todo.last() else { return Ok(true) };
+        last = end.0;
         let mut parts = Vec::new();
         for part in todo.chunks(HEADER_BATCH) {
             let (part, base) = (part.to_vec(), base.clone());
-            parts.push(tokio::task::spawn_blocking(move || part.into_iter().map(|(r, a, p)| (r, a, read(&base.join(p)))).collect::<Vec<Header>>()));
+            parts.push(tokio::task::spawn_blocking(move || part.into_iter().map(|(recording, asset, path)| Header { recording, asset, read: read(&base.join(&path)), path }).collect::<Vec<_>>()));
         }
         for part in parts {
             let part = part.await?;
@@ -216,16 +255,20 @@ async fn read_headers(c: &mut Client, job: i64, root: i64, base: PathBuf, rep: &
     }
 }
 
-fn read(path: &Path) -> std::result::Result<(header::AudioInfo, String), String> {
-    let info = header::read_info(path).map_err(|e| e.to_string())?;
-    if info.sample_rate.is_none_or(|r| r == 0) { return Err("no sample rate in the header".into()); }
-    Ok((info, quick_hash(path).map_err(|e| e.to_string())?))
+fn read(path: &Path) -> std::result::Result<(header::AudioInfo, String), Unread> {
+    let info = header::read_info(path);
+    // Reads both ends of the file: if that works, a header error is about the content.
+    let hash = quick_hash(path).map_err(|e| Unread::Unreachable(e.to_string()))?;
+    let info = info.map_err(|e| Unread::Broken(e.to_string()))?;
+    if info.sample_rate.is_none_or(|r| r == 0) { return Err(Unread::Broken("no sample rate in the header".into())); }
+    Ok((info, hash))
 }
 
-async fn store_header(tx: &Transaction<'_>, (rec, asset, r): &Header, rep: &mut Report) -> Result<()> {
-    let (info, hash) = match r {
+async fn store_header(tx: &Transaction<'_>, Header { recording: rec, asset, path, read }: &Header, rep: &mut Report) -> Result<()> {
+    let (info, hash) = match read {
         Ok(x) => x,
-        Err(e) => {
+        Err(Unread::Unreachable(e)) => { rep.unreadable(path, e); return Ok(()); }
+        Err(Unread::Broken(e)) => {
             rep.header_errors += 1;
             tx.execute("UPDATE recording SET header_error = $2 WHERE id = $1", &[rec, e]).await?;
             return Ok(());

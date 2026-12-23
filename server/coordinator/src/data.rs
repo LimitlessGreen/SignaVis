@@ -30,6 +30,11 @@ pub async fn resolve(data_dir: &Path, rel: &str) -> Result<PathBuf, ApiError> {
     Ok(path)
 }
 
+/// Nothing in this folder, or it cannot be read.
+pub async fn is_empty(folder: &Path) -> bool {
+    match tokio::fs::read_dir(folder).await { Ok(mut d) => !matches!(d.next_entry().await, Ok(Some(_))), Err(_) => true }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

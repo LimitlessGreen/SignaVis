@@ -13,7 +13,8 @@ Stand: 2026-12-23 · Phase 2 und Anfang von Phase 3 des Plattformplans. Baut auf
 | Lieferung | je Aufnahme, zusammen mit `run_coverage`; doppelte Lieferungen ändern nichts |
 | Lease verloren | Antwort 409, der Worker lässt die Aufgabe fallen; Abbrechen funktioniert genauso |
 | Absturz | verdächtig ist die Aufnahme, die gerade dran war; nach 3 verlorenen Leases wird sie als Fehler notiert, nach 3 solchen in Folge scheitert die Aufgabe |
-| Störung drumherum | NAS oder Netz weg: Aufgabe zurück, eine Minute später wieder; kein Fehler der Aufnahme |
+| Störung drumherum | NAS weg (Ordner fehlt oder ist leer) oder kurz kein Netz: Aufgabe zurück, eine Minute später wieder; kein Fehler der Aufnahme. Grenze: Ist ein Worker länger als die Lease vom Coordinator getrennt, zählt das wie ein Absturz |
+| Veraltete Ergebnisse | Neue Audiodaten oder eine neue Standortposition löschen die betroffenen Ergebnisse und nehmen laufenden Aufgaben die Lease; vom alten Stand kommt nichts mehr an |
 | Lauf | Schlüssel wie in Lite (`BirdnetParams::spec`, `RunSpec::key`); der erste Worker legt das Modell des Jobs fest |
 | Audio | bleibt im Datenordner, nur gelesen; Worker lesen direkt oder über HTTP |
 | Zugang | Tokens mit Rolle (admin / user / worker), gespeichert als SHA-256; Konten und Projektrollen kommen mit dem Team-Workflow |

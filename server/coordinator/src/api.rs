@@ -144,8 +144,19 @@ struct SiteUpdate { lat: f64, lon: f64, elevation: Option<f64>, notes: Option<St
 
 async fn update_site(_: User, State(app): State<App>, Path(id): Path<i64>, Json(s): Json<SiteUpdate>) -> ApiResult<Json<Value>> {
     if !(-90.0..=90.0).contains(&s.lat) || !(-180.0..=180.0).contains(&s.lon) { return Err(ApiError::BadRequest("lat/lon out of range".into())); }
-    let c = app.pool.get().await?;
-    c.execute("UPDATE site SET lat = $2, lon = $3, elevation = COALESCE($4, elevation), notes = COALESCE($5, notes) WHERE id = $1", &[&id, &s.lat, &s.lon, &s.elevation, &s.notes]).await?;
+    let mut c = app.pool.get().await?;
+    let tx = c.transaction().await?;
+    // No task is handed out until this is done: none may carry the old position away unseen.
+    tx.execute("LOCK TABLE task IN EXCLUSIVE MODE", &[]).await?;
+    let old = tx.query_opt("SELECT lat, lon FROM site WHERE id = $1 FOR UPDATE", &[&id]).await?.ok_or(ApiError::NotFound("site"))?;
+    // Workers use positions to about 100 m: a smaller correction changes no result.
+    let cell = |lat: f64, lon: f64| ((lat * 1000.0).round() as i64, (lon * 1000.0).round() as i64);
+    if old.get::<_, Option<f64>>(0).zip(old.get(1)).map(|(lat, lon)| cell(lat, lon)) != Some(cell(s.lat, s.lon)) {
+        let here: Vec<i64> = tx.query("SELECT id FROM recording WHERE site_id = $1 AND (lat IS NULL OR lon IS NULL)", &[&id]).await?.iter().map(|r| r.get(0)).collect();
+        queue::forget_results(&tx, &here, true).await?;
+    }
+    tx.execute("UPDATE site SET lat = $2, lon = $3, elevation = COALESCE($4, elevation), notes = COALESCE($5, notes) WHERE id = $1", &[&id, &s.lat, &s.lon, &s.elevation, &s.notes]).await?;
+    tx.commit().await?;
     one(&c, "site", &format!("{SITE} WHERE s.id = $1"), id).await
 }
 
@@ -184,9 +195,13 @@ async fn audio(_: Anyone, State(app): State<App>, Path(id): Path<i64>, req: Requ
     let row = app.pool.get().await?.query_opt("SELECT o.path, a.rel_path FROM recording r JOIN asset a ON a.id = r.asset_id JOIN root o ON o.id = a.root_id WHERE r.id = $1", &[&id]).await?
         .ok_or(ApiError::NotFound("recording"))?;
     let root: String = row.get(0);
-    // The whole folder gone is a mount problem, not a missing recording.
-    data::resolve(&app.data_dir, &root).await.map_err(|e| match e { ApiError::NotFound(_) => ApiError::Unavailable(format!("folder “{root}” is not there")), e => e })?;
-    let path = data::resolve(&app.data_dir, &data::join(&root, row.get(1))).await?;
+    // The whole folder gone or empty is a mount problem, not a missing recording.
+    let away = || ApiError::Unavailable(format!("folder “{root}” is not there or empty: is it mounted?"));
+    let folder = data::resolve(&app.data_dir, &root).await.map_err(|e| match e { ApiError::NotFound(_) => away(), e => e })?;
+    let path = match data::resolve(&app.data_dir, &data::join(&root, row.get(1))).await {
+        Err(ApiError::NotFound(_)) if data::is_empty(&folder).await => return Err(away()),
+        path => path?,
+    };
     let res = tower_http::services::ServeFile::new(path).oneshot(req).await?;
     Ok(res.map(axum::body::Body::new))
 }
