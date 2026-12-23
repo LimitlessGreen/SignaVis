@@ -76,6 +76,29 @@ export function thumbPixels(t: Pick<Thumb, 'w' | 'h' | 'data'>, lut: Uint8Clampe
     return px;
 }
 
+/**
+ * dB patch (frames × bins, low bins first) as a tile up to `maxHz`: scaled like the catalog's
+ * tiles (aw-catalog thumb.rs): each row loses its 20th percentile, 0 dB … top (≥ 20 dB) → 0 … 255.
+ */
+export function patchThumb(p: { values: Float32Array; frames: number; bins: number; f0: number; df: number }, w: number, h: number, maxHz: number): Pick<Thumb, 'w' | 'h' | 'data'> {
+    const top = Math.max(1, Math.min(p.bins, Math.ceil((maxHz - p.f0) / p.df)));
+    const db = new Float32Array(w * h);
+    const row = new Float32Array(w);
+    for (let y = 0; y < h; y++) {
+        const b0 = Math.floor((h - 1 - y) * top / h), b1 = Math.max(b0 + 1, Math.floor((h - y) * top / h));
+        for (let x = 0; x < w; x++) {
+            const f0 = Math.floor(x * p.frames / w), f1 = Math.max(f0 + 1, Math.floor((x + 1) * p.frames / w));
+            let m = -Infinity;   // the loudest of what the pixel covers: thin traces stay visible
+            for (let f = f0; f < f1; f++) for (let b = b0; b < b1; b++) m = Math.max(m, p.values[f * p.bins + b]);
+            row[x] = Number.isFinite(m) ? m : -200;
+        }
+        const floor = row.slice().sort()[Math.floor(w / 5)];
+        for (let x = 0; x < w; x++) db[y * w + x] = Math.max(0, row[x] - floor);
+    }
+    const peak = Math.max(20, db.slice().sort()[Math.min(db.length - 1, Math.floor(db.length * 0.997))]);
+    return { w, h, data: Array.from(db, (v) => Math.round(Math.min(1, v / peak) * 255)) };
+}
+
 /** "0:42" · "12:05" · "1:02:00" */
 export function clockDuration(s: number | null): string {
     if (s == null || !Number.isFinite(s)) return '';

@@ -37,8 +37,6 @@ export interface ReviewApi {
     name(cls: string): string;
     /** Open a detection's recording in Annotate. */
     open(t: Tile, cls: string): void;
-    /** The view changed elsewhere (count shown in the species panel). */
-    viewCount(): number;
     /** Identity of the current view (filter): the space reloads only when it changed. */
     viewKey(): string;
     /** Sound of the tiles; absent = no listening here. */
@@ -251,7 +249,7 @@ export class ReviewView {
         const el = this.speciesEl;
         el.replaceChildren();
         const tool = h('div', 'rv5-tool');
-        tool.appendChild(h('span', 'rv5-viewn', `View · ${fmt(this.#api.viewCount())}`));
+        tool.appendChild(h('span', 'rv5-viewn', 'Run'));
         const sel = h('select', 'rv5-run') as HTMLSelectElement;
         sel.title = 'Run whose detections are reviewed';
         for (const r of this.#runs) {

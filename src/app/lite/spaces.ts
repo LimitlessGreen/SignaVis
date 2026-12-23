@@ -14,7 +14,7 @@ import type { DockviewApi, IContentRenderer } from 'dockview-core';
 import '../../styles/vendor/dockview.css';
 import {
     isVisible, layoutUsable, parseSpacesState, stringifySpacesState,
-    type SpaceDef, type SpacesState, sideWidths } from './spaces-state.ts';
+    type SpaceDef, type SpacesState, GAP, sideWidths, withGaps } from './spaces-state.ts';
 
 export interface PanelDef {
     id: string;
@@ -288,7 +288,7 @@ export class SpacesShell {
     #build(sp: SpaceRuntime) {
         const dv = this.#dv!;
         const api = dv.createDockview(sp.el, {
-            theme: { ...dv.themeAbyss, name: 'signavis', className: 'dockview-theme-signavis', gap: 4 },
+            theme: { ...dv.themeAbyss, name: 'signavis', className: 'dockview-theme-signavis', gap: GAP },
             disableFloatingGroups: true,
             disableAutoResizing: true,   // #resize: the side columns keep their width
             createComponent: ({ id }) => this.#renderer(id),
@@ -303,7 +303,10 @@ export class SpacesShell {
             // Built while hidden (no size): lay it out at its stored size, else every column shrinks to its minimum.
             const { width, height } = (stored as any).grid ?? {};
             if (!sp.el.clientWidth && width > 0 && height > 0) api.layout(width, height, true);
-            try { api.fromJSON(stored as any); restored = api.panels.length > 0; }
+            const layout = withGaps(stored) as any;
+            // titles as they are called now, not as when the layout was stored
+            for (const [id, entry] of Object.entries<any>(layout.panels)) entry.title = this.#panels.get(id)?.title ?? entry.title;
+            try { api.fromJSON(layout); restored = api.panels.length > 0; }
             catch (e) { console.warn(`[spaces] layout of ${sp.def.id} not usable, using the default`, e); api.clear(); }
         }
         if (!restored) {

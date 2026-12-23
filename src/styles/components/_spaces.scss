@@ -425,3 +425,6 @@ body.lite-top-menus input[type="checkbox"]:not(.switch):not([role="switch"]) {
   &:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 1px; }
   &:disabled { opacity: .45; cursor: default; }
 }
+
+// Status bar: what concerns the work. Version and commit are on the start screen and under ? › About.
+body.lite-top-menus .app-footer { .statusbar-section:first-child, .statusbar-commit, .statusbar-updated, .statusbar-notice { display: none; } }

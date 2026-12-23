@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { gridWindow, moveIndex, scrollToShow, heatLut, thumbPixels, clockDuration } from '../src/domain/catalog/thumb-grid.ts';
+import { gridWindow, moveIndex, scrollToShow, heatLut, thumbPixels, patchThumb, clockDuration } from '../src/domain/catalog/thumb-grid.ts';
 
 test('gridWindow: columns from width, one spare row each side, clipped to total', () => {
     // 700 px / 170 → 4 columns; 10 items → 3 rows.
@@ -64,4 +64,16 @@ test('heatGeometry: the "00" label at the first row stays inside the canvas', as
         assert.ok(labelTop >= 0, `H=${H}: label starts at ${labelTop}`);
         assert.ok(top + 24 * rowH <= H - 14 + 1e-9, `H=${H}: rows overlap the date labels`);
     }
+});
+
+test('patchThumb: steady noise goes dark, a call stays bright, low frequencies at the bottom', () => {
+    const frames = 40, bins = 20;
+    const values = new Float32Array(frames * bins).fill(-60);
+    for (let f = 0; f < frames; f++) values[f * bins + 15] = -20;          // steady hum, louder than the call
+    for (let f = 10; f < 16; f++) values[f * bins + 4] = -30;              // call
+    const t = patchThumb({ values, frames, bins, f0: 0, df: 500 }, 40, 20, 10000);
+    const at = (x, bin) => t.data[(19 - bin) * 40 + x];
+    assert.equal(at(12, 4), 255);
+    assert.equal(at(30, 4), 0);
+    assert.equal(at(12, 15), 0);
 });

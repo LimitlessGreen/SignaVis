@@ -137,6 +137,27 @@ export function isVisible(def: SpaceDef, state: SpacesState): boolean {
     return !def.optional || state.spaces[def.id]?.available === true;
 }
 
+/** Room between the panels (px). */
+export const GAP = 4;
+
+/**
+ * A stored layout with the gaps put back into its sizes. dockview writes the sizes without the gaps
+ * between the views but reads them as if they were included, so a column lost 2–3 px on every start.
+ */
+export function withGaps<T>(layout: T, gap = GAP): T {
+    const out = structuredClone(layout) as any;
+    const walk = (node: any, across: number, along: number) => {
+        if (!Array.isArray(node?.data)) return;
+        const shown = node.data.filter((c: any) => c.visible !== false);
+        const missing = along - shown.reduce((a: number, c: any) => a + (c.size || 0), 0);
+        if (shown.length > 1 && Math.abs(missing - gap * (shown.length - 1)) < 1) for (const c of shown) c.size += missing / shown.length;
+        for (const c of node.data) walk(c, c.size, across);   // a branch in a branch runs the other way
+    };
+    const g = out?.grid;
+    if (g) { if (g.orientation === 'VERTICAL') walk(g.root, g.width, g.height); else walk(g.root, g.height, g.width); }
+    return out;
+}
+
 /**
  * Widths of the side columns after the space got `total` px wide: the columns keep what they had, the
  * main panel takes the rest. When it would fall below `minMain` (share), the columns shrink evenly.

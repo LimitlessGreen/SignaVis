@@ -8,7 +8,7 @@
 // species
 .rv5-tool { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--color-border); font-size: 11px;
   color: var(--color-text-secondary); flex-wrap: wrap; }
-.rv5-viewn { padding: 2px 8px; border-radius: 4px; background: var(--color-surface-2, rgba(127,127,127,.12)); color: var(--color-text-primary); }
+.rv5-viewn { color: var(--color-text-secondary); }
 .rv5-run { flex: 1; min-width: 0; font-size: 11px; }
 .rv5-splist { flex: 1 1 0; overflow: auto; }
 .rv5-sprow { display: grid; grid-template-columns: 10px 1fr auto; gap: 8px; align-items: center; width: 100%; padding: 6px 10px;

@@ -9,6 +9,7 @@
 import type { Suggestion, SuggestionGroup, ReviewState } from '../../app/suggestions.ts';
 import type { SnapPatch } from '../../domain/snapToCall.ts';
 import { showContextMenu } from '../components/context-menu/context-menu.ts';
+import { heatLut, patchThumb, thumbPixels } from '../../domain/catalog/thumb-grid.ts';
 import { prefs } from '../../infrastructure/storage/prefs.ts';
 
 const OPT_KEY = 'aw.suggestions.options';
@@ -52,30 +53,13 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = '') 
     return e;
 };
 
-/** Paint a dB patch (frames × bins) into a canvas, low frequencies at the bottom, up to `maxHz`. */
+let _lut: Uint8ClampedArray | null = null;
+/** Paint a dB patch into a canvas, low frequencies at the bottom, up to `maxHz`: looks like the tiles in Browse and Review. */
 export function paintPatch(canvas: HTMLCanvasElement, p: SnapPatch, maxHz = 12000) {
     const w = canvas.width, h = canvas.height;
     const ctx = canvas.getContext('2d');
     if (!ctx || !p.frames || !p.bins) return;
-    const top = Math.max(1, Math.min(p.bins, Math.ceil((maxHz - p.f0) / p.df)));
-    let hi = -Infinity;
-    for (let i = 0; i < p.values.length; i++) if (p.values[i] > hi) hi = p.values[i];
-    const lo = hi - 60;
-    const img = ctx.createImageData(w, h);
-    for (let x = 0; x < w; x++) {
-        const f = Math.min(p.frames - 1, Math.floor(x * p.frames / w));
-        for (let y = 0; y < h; y++) {
-            const b = Math.min(top - 1, Math.floor((h - 1 - y) * top / h));
-            const v = Math.max(0, Math.min(1, (p.values[f * p.bins + b] - lo) / (hi - lo)));
-            // dark violet → orange → yellow, like the editor's default colour map
-            const o = (y * w + x) * 4;
-            img.data[o] = Math.round(30 + 225 * Math.min(1, v * 1.4));
-            img.data[o + 1] = Math.round(10 + 200 * v * v);
-            img.data[o + 2] = Math.round(60 + 60 * (1 - v));
-            img.data[o + 3] = 255;
-        }
-    }
-    ctx.putImageData(img, 0, 0);
+    ctx.putImageData(new ImageData(thumbPixels(patchThumb(p, w, h, maxHz), _lut ??= heatLut()), w, h), 0, 0);
 }
 
 export class SuggestionsPanel {
@@ -259,7 +243,7 @@ export class SuggestionsPanel {
         let c = this.thumbs.get(key);
         if (c) return c;
         c = el('canvas', 'thumb');
-        c.width = 120; c.height = 56;
+        c.width = 160; c.height = 72;
         const p = this.opts.patch?.(s);
         if (p) { paintPatch(c, p); this.thumbs.set(key, c); }
         return c;

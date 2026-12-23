@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import { dockviewCss, vendoredFile, VENDORED_CSS } from '../scripts/vendor-dockview-css.mjs';
 
 import {
-    LAYOUT_REV, isVisible, layoutPanelIds, layoutUsable, parseSpacesState, sideWidths, stringifySpacesState,
+    LAYOUT_REV, isVisible, layoutPanelIds, layoutUsable, parseSpacesState, sideWidths, stringifySpacesState, withGaps,
 } from '../src/app/lite/spaces-state.ts';
 
 const DEFS = [
@@ -113,4 +113,20 @@ test('sideWidths: side columns keep their width while the main panel has 45 %, t
     const [a, b] = sideWidths([260, 360], 900);
     assert.ok(a + b <= 496 && Math.abs(a / b - 260 / 360) < 0.01, `${a} ${b}`);
     assert.deepEqual(sideWidths([], 900), []);
+});
+
+test('withGaps: sizes stored without the gaps get them back, complete ones stay', () => {
+    const layout = { grid: { width: 1920, height: 996, orientation: 'HORIZONTAL', root: { type: 'branch', size: 996, data: [
+        { type: 'leaf', size: 240 }, { type: 'leaf', size: 1322 }, { type: 'branch', size: 350, data: [{ type: 'leaf', size: 962 }, { type: 'leaf', size: 30 }] },
+    ] } } };
+    const once = withGaps(layout, 4);
+    const sizes = (l) => l.grid.root.data.map((c) => c.size);
+    assert.equal(Math.round(sizes(once).reduce((a, b) => a + b, 0)), 1920);
+    assert.equal(Math.round(sizes(once)[0]), 243);
+    assert.deepEqual(once.grid.root.data[2].data.map((c) => c.size), [964, 32]);
+    assert.deepEqual(withGaps(once, 4), once);
+    assert.equal(sizes(layout)[0], 240, 'the stored layout itself is not changed');
+    // a hidden column does not count
+    layout.grid.root.data[0].visible = false; layout.grid.root.data[1].size = 1566;
+    assert.deepEqual(sizes(withGaps(layout, 4)), [240, 1568, 352]);
 });

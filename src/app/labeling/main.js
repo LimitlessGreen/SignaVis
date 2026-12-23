@@ -6239,7 +6239,7 @@ async function installLiteSpaces() {
         { id: 'editor', title: 'Editor', mount: (host) => { host.appendChild(workspace); } },
         { id: 'suggestions', title: 'Suggestions', mount: (host) => { host.appendChild(suggPanel.el); labelViews.invalidate('suggestions'); } },
         { id: 'reference', title: 'Reference', mount: (host) => { host.appendChild(refPanel.el); }, onShow: () => refPanel.onShow() },
-        { id: 'view-list', title: 'View', mount: (host) => { host.appendChild(viewListHost); void mountViewList(); } },
+        { id: 'view-list', title: 'Recordings', mount: (host) => { host.appendChild(viewListHost); void mountViewList(); } },
         ...sidePanels.map((p) => ({
           id: DOCK_ID[p.id] || p.id, title: DOCK_TITLE[p.id] || p.label,
           // Inside .sidebar-body: the panels keep their sidebar look (sizes, controls).
@@ -6344,7 +6344,6 @@ function reviewSpace() {
       open: (t) => { clips.stop(); void openFromReview(t); },
       clips,
       autoplay: { get: () => prefs.get(REVIEW_AUTOPLAY_KEY) !== '0', set: (on) => { prefs.set(REVIEW_AUTOPLAY_KEY, on ? '1' : '0'); } },
-      viewCount: () => catalogView.total ?? 0,
       viewKey: () => JSON.stringify(f()),
       badge: (open) => spaces?.setSpaceBadge?.('review', open ? (open > 999 ? `${Math.round(open / 1000)} k` : String(open)) : ''),
     });

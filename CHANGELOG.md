@@ -35,7 +35,13 @@ All notable changes to this project will be documented in this file.
 - **Lite: files are read without being asked** when an import was interrupted;
   durations appear as soon as they are known.
 
+- **Lite: suggestion tiles** look like those in Browse and Review (steady noise
+  removed), so the call stands out.
+- **Lite: names.** The filter bar is called Filter, the list in Annotate
+  Recordings; the status bar no longer shows version and commit (see ? › About).
+
 ### Fixed
+- **Lite: side columns** lost 2 to 3 px on every start.
 - **Lite: checkboxes in Browse** looked ticked when they were not.
 - **Project saved over and over**: with a recording open, every save marked the
   project as changed again, so it was written about once a second and showed
