@@ -169,7 +169,7 @@ $lib-cols: minmax(240px, 3fr) 150px minmax(90px, 1fr) minmax(90px, 1fr) 70px 54p
     &[hidden] { display: none; }
 }
 .lib-expand-box {
-    width: min(1500px, 96vw); max-height: 92vh; display: flex; flex-direction: column; overflow: hidden;
+    width: min(1500px, 96vw); max-height: min(92vh, 100%); display: flex; flex-direction: column; overflow: hidden;
     background: var(--color-bg-primary); border-radius: 12px; box-shadow: 0 20px 60px rgba(0, 0, 0, .5), 0 0 0 1px var(--color-border);
     > header { display: flex; align-items: center; gap: 12px; padding: 8px 10px 8px 16px; border-bottom: 1px solid var(--color-border); font-size: 13px; }
 }
@@ -495,6 +495,14 @@ $lib-cols: minmax(240px, 3fr) 150px minmax(90px, 1fr) minmax(90px, 1fr) 70px 54p
     .lib-import { display: block; overflow: auto; }
     .lib-import-form, .lib-import-preview { overflow: visible; border-right: 0; }
     .lib-import-preview { border-top: 1px solid var(--color-border); }
+}
+// Large view in a narrow panel: the spectrogram over the whole width, its details in two columns below.
+@container (max-width: 860px) {
+    .lib-expand-body { grid-template-columns: 30px minmax(0, 1fr) 30px; overflow-y: auto;
+        figure { margin: 14px 2px 10px; } }
+    .lib-expand-fields { grid-column: 1 / -1; border-left: 0; border-top: 1px solid var(--color-border); overflow: visible;
+        display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 24px; align-items: start; align-content: start;
+        .lib-x-ds { grid-column: 2; grid-row: 1 / span 2; border-bottom: 0; } }
 }
 // Narrow panel: "Arriving" goes on top, one column.
 @container lib-host (max-width: 620px) {

@@ -213,7 +213,7 @@ export class ExpandedView {
             <div class="lib-expand-body">
               <button class="lib-expand-nav" data-act="x-prev" title="Previous (←)"${i === 0 ? ' disabled' : ''}>‹</button>
               <figure>
-                <div class="lib-x-spec" title="${row.durationS ? 'Click: play from here · drag: pick a time range' : 'Duration unknown (analyse the files first); type the range on the right'}">
+                <div class="lib-x-spec" title="${row.durationS ? 'Click: play from here · drag: pick a time range' : 'Duration unknown (analyse the files first); type the range in the fields'}">
                   <canvas width="${BIG.w}" height="${BIG.h}" class="is-empty"></canvas><div class="lib-x-bands"></div></div>
                 <figcaption><span>${esc(localTime(row))}</span><span>0–${maxHz / 1000} kHz</span><span>${esc(clockDuration(row.durationS))}</span></figcaption>
               </figure>

@@ -37,6 +37,8 @@ All notable changes to this project will be documented in this file.
   recognition cannot tell. After the import, the recordings are shown.
 - **Lite: Browse starts with the spectrogram tiles**; the table is one click away
   and stays if you chose it.
+- **Lite: large view in Browse**: the spectrogram takes the whole width, its
+  details stand below it.
 - **Lite: one toolbar in Browse** instead of two; sites & recorders and checksums
   are under ⋯.
 - **Lite: no second menu bar** on Linux and Windows. Its entries moved to
