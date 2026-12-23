@@ -18,8 +18,8 @@ Stand: 2026-12-23 · Phase 2 und Anfang von Phase 3 des Plattformplans. Baut auf
 | Audio | bleibt im Datenordner, nur gelesen; Worker lesen direkt oder über HTTP |
 | Zugang | Tokens mit Rolle (admin / user / worker), gespeichert als SHA-256; Konten und Projektrollen kommen mit dem Team-Workflow |
 
-Damit sind die ADRs 002 und 003 in `platform/adr` (Keycloak, Redis) und das Node-Gerüst in `platform/`
-abgelöst. Es hat Jobs nur simuliert.
+Das frühere Node-Gerüst in `platform/` (Keycloak, Redis; Jobs nur simuliert) ist damit abgelöst und gelöscht.
+Zuletzt enthalten in Commit 9295dfa7.
 
 ## Befunde
 
