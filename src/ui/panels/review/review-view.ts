@@ -290,7 +290,7 @@ export class ReviewView {
         el.replaceChildren();
         const tool = h('div', 'rv5-tool');
         tool.appendChild(h('span', 'rv5-viewn', 'Run'));
-        const sel = h('select', 'rv5-run') as HTMLSelectElement;
+        const sel = h('select', 'field-select rv5-run') as HTMLSelectElement;
         sel.title = 'Run whose detections are reviewed';
         for (const r of this.#runs) {
             const o = h('option', '', `${runLabel(r)} · ${fmt(r.recordings)} rec.`) as HTMLOptionElement;

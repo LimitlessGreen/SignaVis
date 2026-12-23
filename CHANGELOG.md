@@ -62,6 +62,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 - **Lite: side columns** lost 2 to 3 px on every start.
+- **Lite: the Undo notice** no longer covers the buttons for the next decision.
 - **Lite: checkboxes in Browse** looked ticked when they were not.
 - **Project saved over and over**: with a recording open, every save marked the
   project as changed again, so it was written about once a second and showed

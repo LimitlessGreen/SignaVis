@@ -439,3 +439,10 @@ body.lite-top-menus input[type="checkbox"]:not(.switch):not([role="switch"]) {
 
 // Status bar: what concerns the work. Version and commit are on the start screen and under ? › About.
 body.lite-top-menus .app-footer { .statusbar-section:first-child, .statusbar-commit, .statusbar-updated, .statusbar-notice { display: none; } }
+
+// Notices stay clear of the bar at the bottom of the space: its buttons are what comes next.
+body:has(.spaces-host[data-space="review"]) .undo-toast { bottom: 108px; }
+body:has(.spaces-host[data-space="annotate"]) {
+  .undo-toast { bottom: 84px; }
+  .similar-review { bottom: 128px; }
+}
