@@ -20,13 +20,22 @@ test('join off keeps every window', () => {
     assert.equal(buildSuggestions(dets, { join: false })[0].suggestions.length, 4);
 });
 
-test('states: adopted id accepts the run, review on detection, mixed stays open', () => {
+test('states: adopted id accepts the run, review on detection', () => {
     const gs = buildSuggestions(dets, { adoptedIds: new Set(['a2']) });
     const gp = gs.find((x) => x.scientificName === 'Glaucidium passerinum');
     assert.equal(gp.suggestions.find((s) => s.start === 0).state, 'accepted');
     assert.equal(gs.find((x) => x.scientificName === 'Turdus merula').suggestions[0].state, 'rejected');
-    const mixed = buildSuggestions([d('x', 'A', 0, 0.5, { review: 'unsure' }), d('y', 'A', 3, 0.5)]);
-    assert.equal(mixed[0].suggestions[0].state, 'open');
+});
+
+test('a window judged on its own (Review) is not part of the open run around it', () => {
+    const [g] = buildSuggestions([d('x', 'A', 0, 0.4), d('y', 'A', 3, 0.75, { review: 'rejected' }), d('z', 'A', 6, 0.6), d('w', 'A', 9, 0.5)]);
+    assert.deepEqual(g.suggestions.map((s) => [s.state, s.windows.map((w) => w.id).join()]), [['rejected', 'y'], ['open', 'z,w'], ['open', 'x']]);
+    // so accepting what is open at or above a threshold cannot take the rejected window
+    assert.equal(openAtLeast(g, 0.7).length, 0);
+    // a run judged as a whole, or accepted by its best window, stays one
+    const all = setReview({ windows: [d('x', 'A', 0, 0.4), d('y', 'A', 3, 0.75)] }, 'rejected');
+    assert.equal(buildSuggestions(all)[0].suggestions.length, 1);
+    assert.equal(buildSuggestions([d('x', 'A', 0, 0.4), d('y', 'A', 3, 0.75)], { adoptedIds: new Set(['y']) })[0].suggestions.length, 1);
 });
 
 test('unexpected species first, then by best confidence; minConfidence filters', () => {

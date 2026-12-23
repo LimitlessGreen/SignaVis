@@ -62,6 +62,9 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 - **Lite: side columns** lost 2 to 3 px on every start.
+- **Rejected in Review, accepted in Annotate**: a rejected window next to open
+  ones of the same species was joined with them and could be accepted along with
+  them. It now stands on its own there.
 - **Lite: the Undo notice** no longer covers the buttons for the next decision.
 - **Lite: checkboxes in Browse** looked ticked when they were not.
 - **Project saved over and over**: with a recording open, every save marked the

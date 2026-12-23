@@ -7489,6 +7489,8 @@ async function decideSuggestions(list, d, { advance = false } = {}) {
     // accepting after a rejection replaces its absent label
     const winIds = new Set(list.flatMap((s) => s.windows.map((w) => String(w.id))));
     for (const c of state.labels.filter((l) => l.setId === OWN_SOURCE_ID && l.polarity === 'absent' && winIds.has(String(l.adoptedFrom?.id)))) labelStore.remove(c.id);
+    // … and the marks on its windows, else the rest of the run would still say "rejected"
+    for (const s of list) for (const w of s.windows) if (w.review) labelStore.patch(w.id, { review: undefined });
     const src = adoptSources(live.map(({ review, ...l }) => l), state.labels, 'best');
     if (src.length) {
       labelStore.add(adoptLabels(src, OWN_SOURCE_ID, new Date(), activeLayerId(state.labelSets)));

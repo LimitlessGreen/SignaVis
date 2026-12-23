@@ -53,7 +53,7 @@ export function windowState(det: any, adoptedIds?: Set<string>): ReviewState {
     return 'open';
 }
 
-/** A run's state: any accepted window accepts it; otherwise all windows must agree, else open. */
+/** A run's state: any accepted window accepts it; otherwise its windows agree (see buildSuggestions). */
 function runState(states: ReviewState[]): ReviewState {
     if (states.includes('accepted')) return 'accepted';
     const first = states[0] ?? 'open';
@@ -75,9 +75,16 @@ export function buildSuggestions(detections: any[], opts: SuggestionOptions = {}
         list.sort((a, b) => a.start - b.start || a.end - b.end);
         const runs: any[][] = [];
         let runEnd = -Infinity;   // latest end in the current run (kept as it grows: long recordings have very long runs)
+        // A window rejected or marked unsure on its own (Review) stands alone: joined with open neighbours
+        // it would look open again, and accepting the run could take exactly this window.
+        let judged: ReviewState | null = null;
         for (const d of list) {
             const last = runs[runs.length - 1];
-            if (join && last && d.start <= runEnd + gap) { last.push(d); runEnd = Math.max(runEnd, d.end); }
+            const state = windowState(d, adoptedIds);
+            const verdict = state === 'rejected' || state === 'unsure' ? state : null;
+            const same = verdict === judged;
+            judged = verdict;
+            if (join && last && same && d.start <= runEnd + gap) { last.push(d); runEnd = Math.max(runEnd, d.end); }
             else { runs.push([d]); runEnd = d.end; }
         }
         const suggestions = runs.map((w): Suggestion => ({
