@@ -2,23 +2,62 @@
 // one dock layout (dockview-core) per space. The dockview stylesheet itself
 // is src/styles/vendor/dockview.css, loaded with the spaces chunk.
 
-// ── Tabs in the top bar ──────────────────────────────────────────────
-.spaces-tabs {
-  display: flex; align-items: stretch; align-self: stretch;
-  gap: 2px; margin: 0 6px;
-}
+// ── Pages: in the middle of the status bar, as in an editing suite ───
+.page-bar { grid-column: 2; display: flex; align-self: stretch; }
+.spaces-tabs { display: flex; align-items: stretch; gap: 2px; }
 .spaces-tab {
-  display: inline-flex; align-items: center; gap: 6px;
-  padding: 0 12px;
-  border: 0; border-bottom: 2px solid transparent;
+  display: inline-flex; align-items: center; gap: 7px;
+  padding: 0 14px;
+  border: 0; border-top: 2px solid transparent;
   background: none; color: var(--color-text-secondary);
-  font: inherit; font-size: 13px; font-weight: 600;
+  font: inherit; font-size: 12.5px; font-weight: 600;
   cursor: pointer;
-  svg { width: 15px; height: 15px; }
+  svg { width: 16px; height: 16px; }
   &:hover { color: var(--color-text-primary); background: var(--color-accent-faint); }
-  &.is-active { color: var(--color-text-primary); border-bottom-color: var(--color-accent); }
+  &.is-active { color: var(--color-text-primary); border-top-color: var(--color-accent); background: var(--color-accent-faint);
+    svg { color: var(--color-accent); } }
   &:focus-visible { outline: 2px solid var(--color-accent); outline-offset: -2px; }
   &[hidden] { display: none; }
+}
+body.lite-top-menus {
+  --statusbar-height: 38px;
+  .app-footer {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); font-size: 11.5px;
+    > .statusbar-section { border-right: 0; grid-row: 1; }
+    > .statusbar-section:has(#selectionMeta) { grid-column: 1; min-width: 0; .statusbar-label { overflow: hidden; text-overflow: ellipsis; } }
+    > .statusbar-section:has(#taxonomyMeta) { grid-column: 3; justify-self: end; }
+    > .page-bar { grid-row: 1; }
+    > .statusbar-spacer { display: none; }
+  }
+}
+@media (max-width: 1000px) { .page-bar .spaces-tab { padding: 0 9px; } }
+
+// ── Menu bar (ui/components/menu-bar) ────────────────────────────────
+.menu-bar { display: flex; align-items: stretch; align-self: stretch; margin-left: 2px; }
+.menu-bar-item {
+  display: inline-flex; align-items: center; padding: 0 9px; margin: 6px 0; border: 0; border-radius: 4px;
+  background: none; color: var(--color-text-primary); font: inherit; font-size: 12.5px; cursor: default; white-space: nowrap;
+  u { text-decoration: none; }
+  &:hover { background: var(--color-bg-tertiary); }
+  &.is-open { background: var(--color-accent); color: var(--color-bg-primary); }
+  &:focus-visible { outline: 2px solid var(--color-accent); outline-offset: -2px; }
+}
+.menu-bar.has-keys .menu-bar-item u { text-decoration: underline; text-underline-offset: 2px; }
+.ctx-menu--bar {
+  min-width: 220px; max-height: calc(100vh - 60px); overflow-y: auto;
+  .ctx-item { position: relative; padding: 5px 12px 5px 28px; font-size: 12.5px; }
+  .ctx-item:focus { outline: none; }   // the highlighted row is the focus
+  .ctx-item.ctx-item--active, .ctx-item.ctx-item--open { background: var(--color-accent-faint); }
+  .ctx-heading { padding-left: 28px; }
+  // on / off as a check mark in front, not as a switch
+  .ctx-item-switch { display: none; &.is-on { display: block; position: absolute; left: 10px; top: 50%; width: 5px; height: 9px; margin: -7px 0 0 2px;
+    border: solid var(--color-accent); border-width: 0 2px 2px 0; border-radius: 0; background: none; transform: rotate(45deg); &::after { display: none; } } }
+  .ctx-item-hint { margin-left: 28px; }
+}
+// One row: logo, menus | project | tasks, search, columns, settings. Help is a menu.
+body.lite-top-menus .topbar {
+  .brand-title, .tb-help-btn, .file-label, .topbar-left > .tb-sep { display: none; }
+  .topbar-left { gap: 4px; min-width: 0; }
 }
 
 // ── Spaces area (takes the place of #workspace in .app) ─────────────
@@ -129,8 +168,11 @@
   --dv-paneview-header-border-color: var(--color-border);
 
   .dv-tab { font-weight: 600; }
-  // Step 1: every panel is part of its space; closing one would leave it unreachable.
-  .dv-tab .dv-default-tab .dv-default-tab-action { display: none; }
+  // × on hover; View › Panels opens a closed panel again. The panel a space is about stays (is-main).
+  .dv-tab .dv-default-tab .dv-default-tab-action { width: 16px; margin-left: 4px; margin-right: -6px; padding: 2px; border-radius: 3px; opacity: 0;
+    svg { width: 9px; height: 9px; } }
+  .dv-tab:hover .dv-default-tab-action, .dv-tab:focus-within .dv-default-tab-action { opacity: .75; &:hover { opacity: 1; } }
+  .dv-tab.is-main .dv-default-tab-action { display: none; }
   .dv-groupview { border: 1px solid var(--color-border); border-radius: 6px; overflow: hidden; }
 }
 
@@ -261,10 +303,9 @@ body.lite-top-menus .topbar-settings,
 body.lite-top-menus #themeToggleBtn,
 body.lite-top-menus .topbar-right > .tb-sep { display: none; }
 .top-project-btn {
-  display: inline-flex; align-items: center; gap: 6px; align-self: center;
-  max-width: 280px; height: 28px; padding: 0 10px; margin-left: 6px;
+  display: inline-flex; align-items: center; gap: 6px; align-self: center; flex: 0 1 auto; min-width: 60px;
+  max-width: 280px; height: 28px; padding: 0 10px;
   font-size: 13px; white-space: nowrap;
-  .top-project-caption { color: var(--color-text-secondary); }
   strong { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 }
 .top-settings-btn svg { width: 15px; height: 15px; }

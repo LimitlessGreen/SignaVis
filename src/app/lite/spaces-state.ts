@@ -51,6 +51,15 @@ export interface StoredSpace {
     collapsed?: string[];
     /** Side columns hidden by the user: dock group id → side. */
     hidden?: Record<string, 'left' | 'right'>;
+    /** Panels the user closed (View › Panels opens them again). */
+    closed?: string[];
+}
+
+/** A named arrangement of one space, kept for every project (View › Layouts). */
+export interface SavedLayout {
+    name: string;
+    space: string;
+    state: Omit<StoredSpace, 'available'>;
 }
 
 /**
@@ -87,11 +96,13 @@ export function parseSpacesState(text: string | null | undefined, defs: readonly
             const collapsed = current && Array.isArray(s.collapsed) ? s.collapsed.filter((x: unknown) => typeof x === 'string') : [];
             const hidden = current && s.hidden && typeof s.hidden === 'object'
                 ? Object.fromEntries(Object.entries(s.hidden).filter(([, v]) => v === 'left' || v === 'right')) as Record<string, 'left' | 'right'> : {};
+            const closed = current && Array.isArray(s.closed) ? s.closed.filter((x: unknown) => typeof x === 'string') : [];
             state.spaces[id] = {
                 layout: current && isLayout(s.layout) ? s.layout : null,
                 ...(s.available === true ? { available: true } : {}),
                 ...(collapsed.length ? { collapsed } : {}),
                 ...(Object.keys(hidden).length ? { hidden } : {}),
+                ...(closed.length ? { closed } : {}),
             };
         }
     }
@@ -100,7 +111,7 @@ export function parseSpacesState(text: string | null | undefined, defs: readonly
 }
 
 /** A dockview layout has a grid and a panels map; anything else is dropped. */
-function isLayout(v: any): boolean {
+export function isLayout(v: any): boolean {
     return !!v && typeof v === 'object' && !!v.grid && typeof v.grid === 'object' && !!v.panels && typeof v.panels === 'object';
 }
 
@@ -118,19 +129,48 @@ export function layoutPanelIds(layout: unknown): string[] {
  * A stored layout is only used when every panel in it belongs to this space
  * (a panel's element can live in one place only), every entry names the
  * panel it is stored under (dockview restores an entry by its own `id` and
- * `contentComponent`, not by the map key), and it holds every panel of the
- * space: panels cannot be closed yet, so a missing one is new (an update)
- * and would otherwise never appear. Panels in `onDemand` may be missing
- * (they are added when revealed).
+ * `contentComponent`, not by the map key), and it holds the panel the space
+ * is about (the first of `own`). Others may be missing: see missingPanels.
  */
-export function layoutUsable(layout: unknown, own: ReadonlySet<string>, onDemand: ReadonlySet<string> = new Set()): boolean {
+export function layoutUsable(layout: unknown, own: ReadonlySet<string>): boolean {
     const panels = (layout as any)?.panels;
     if (!panels || typeof panels !== 'object') return false;
     const entries = Object.entries<any>(panels);
-    if ([...own].some((id) => !(id in panels) && !onDemand.has(id))) return false;
+    const [main] = own;
+    if (!(main in panels)) return false;
     return entries.length > 0 && entries.every(([key, e]) =>
         own.has(key) && !!e && typeof e === 'object' && e.id === key
         && (e.contentComponent === undefined || e.contentComponent === key));
+}
+
+/** Panels of a space that are not in its dock now: closed by the user. Panels on demand that were never shown do not count. */
+export function closedPanels(def: SpaceDef, placed: ReadonlySet<string>, before: readonly string[] = []): string[] {
+    const onDemand = new Set(def.onDemand ?? []);
+    return def.panels.filter((id) => !placed.has(id) && (!onDemand.has(id) || before.includes(id)));
+}
+
+/** Panels a restored layout lacks although the user did not close them: added by an update, they get their standard place. */
+export function missingPanels(def: SpaceDef, placed: ReadonlySet<string>, closed: readonly string[] = []): string[] {
+    return closedPanels(def, placed).filter((id) => !closed.includes(id));
+}
+
+/** Saved layouts from the prefs; entries that cannot be one are dropped. */
+export function parseLayouts(text: string | null | undefined): SavedLayout[] {
+    if (!text) return [];
+    let raw: any;
+    try { raw = JSON.parse(text); } catch { return []; }
+    if (raw?.layoutRev !== LAYOUT_REV || !Array.isArray(raw.layouts)) return [];
+    return raw.layouts.filter((l: any) => l && typeof l.name === 'string' && typeof l.space === 'string' && isLayout(l.state?.layout));
+}
+
+export function stringifyLayouts(layouts: readonly SavedLayout[]): string {
+    return JSON.stringify({ layoutRev: LAYOUT_REV, layouts });
+}
+
+/** `layouts` with `next` added; one of the same name and space is replaced. */
+export function putLayout(layouts: readonly SavedLayout[], next: SavedLayout): SavedLayout[] {
+    return [...layouts.filter((l) => l.space !== next.space || l.name !== next.name), next]
+        .sort((a, b) => a.name.localeCompare(b.name));
 }
 
 export function isVisible(def: SpaceDef, state: SpacesState): boolean {

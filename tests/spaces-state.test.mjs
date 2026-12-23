@@ -3,9 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { dockviewCss, vendoredFile, VENDORED_CSS } from '../scripts/vendor-dockview-css.mjs';
 
-import {
-    LAYOUT_REV, isVisible, layoutPanelIds, layoutUsable, parseSpacesState, sideWidths, stringifySpacesState, withGaps,
-} from '../src/app/lite/spaces-state.ts';
+import { LAYOUT_REV, closedPanels, isVisible, layoutPanelIds, layoutUsable, missingPanels, parseLayouts, parseSpacesState, putLayout, sideWidths, stringifyLayouts, stringifySpacesState, withGaps } from '../src/app/lite/spaces-state.ts';
 
 const DEFS = [
     { id: 'browse', title: 'Browse', icon: '', panels: ['library'] },
@@ -76,18 +74,17 @@ test('vendored dockview stylesheet is the installed one, with its licence', () =
     assert.match(file, /Permission is hereby granted/);
 });
 
-test('layoutUsable: a layout without a panel the space has now (added in an update) is not used', () => {
+test('layoutUsable: a layout without the main panel is not used; others may be missing', () => {
     const own = new Set(['lib-recordings', 'lib-fields', 'lib-map']);
-    assert.equal(layoutUsable(layout('lib-recordings', 'lib-fields'), own), false, 'lib-map would be unreachable');
-    assert.equal(layoutUsable(layout('lib-recordings', 'lib-fields', 'lib-map'), own), true);
+    assert.equal(layoutUsable(layout('lib-fields', 'lib-map'), own), false);
+    assert.equal(layoutUsable(layout('lib-recordings', 'lib-fields'), own), true);
 });
 
-test('layoutUsable: on-demand panels may be missing from a stored layout', () => {
-    const own = new Set(['editor', 'labels', 'upload']);
-    const onDemand = new Set(['upload']);
-    assert.equal(layoutUsable(layout('editor', 'labels'), own, onDemand), true, 'upload is added when revealed');
-    assert.equal(layoutUsable(layout('editor', 'labels', 'upload'), own, onDemand), true, 'and kept once placed');
-    assert.equal(layoutUsable(layout('editor'), own, onDemand), false, 'labels is not on demand');
+test('missingPanels: a panel added by an update is placed, a closed or on-demand one is not', () => {
+    const def = { id: 'a', title: 'A', icon: '', panels: ['editor', 'labels', 'new', 'upload'], onDemand: ['upload'] };
+    assert.deepEqual(missingPanels(def, new Set(['editor', 'labels'])), ['new']);
+    assert.deepEqual(missingPanels(def, new Set(['editor']), ['labels']), ['new']);
+    assert.deepEqual(missingPanels(def, new Set(['editor', 'labels', 'new'])), []);
 });
 
 test('parseSpacesState: keeps the folded panels of a space, drops anything else', () => {
@@ -129,4 +126,25 @@ test('withGaps: sizes stored without the gaps get them back, complete ones stay'
     // a hidden column does not count
     layout.grid.root.data[0].visible = false; layout.grid.root.data[1].size = 1566;
     assert.deepEqual(sizes(withGaps(layout, 4)), [240, 1568, 352]);
+});
+
+test('closed panels: kept with the space, may be missing from its layout', () => {
+    const def = { id: 'x', title: 'X', icon: '', panels: ['main', 'a', 'b', 'later'], onDemand: ['later'] };
+    assert.deepEqual(closedPanels(def, new Set(['main', 'a'])), ['b']);                         // on demand, never shown: not closed
+    assert.deepEqual(closedPanels(def, new Set(['main', 'a']), ['later']), ['b', 'later']);
+    const layout = { grid: { root: { type: 'branch' } }, panels: { main: {}, a: {} } };
+    const state = parseSpacesState(stringifySpacesState({ version: 1, layoutRev: LAYOUT_REV, active: 'x', spaces: { x: { layout, closed: ['b'] } } }), [def], 'x');
+    assert.deepEqual(state.spaces.x.closed, ['b']);
+});
+
+test('saved layouts: per page and name, replaced and sorted, damaged ones dropped', () => {
+    const layout = { grid: { root: { type: 'branch' } }, panels: { main: {} } };
+    let l = putLayout([], { name: 'Wide', space: 'browse', state: { layout } });
+    l = putLayout(l, { name: 'Audio', space: 'browse', state: { layout } });
+    l = putLayout(l, { name: 'Wide', space: 'annotate', state: { layout } });
+    l = putLayout(l, { name: 'Wide', space: 'browse', state: { layout, collapsed: ['a'] } });
+    assert.deepEqual(l.map((x) => `${x.space}/${x.name}`).sort(), ['annotate/Wide', 'browse/Audio', 'browse/Wide']);
+    assert.deepEqual(parseLayouts(stringifyLayouts(l)), l);
+    assert.deepEqual(parseLayouts('{"layoutRev":2,"layouts":[{"name":"x","space":"browse","state":{}}]}'), []);
+    assert.deepEqual(parseLayouts('nonsense'), []);
 });

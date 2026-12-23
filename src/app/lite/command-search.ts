@@ -161,6 +161,8 @@ export interface PaletteContext {
     /** The Project ▾ and ⚙ menus, as built for the top bar (their ids are reused). */
     projectMenu: MenuEntry[];
     settingsMenu: MenuEntry[];
+    /** The other entries of the menu bar that can be used now, with their menus ("View › Layouts"). */
+    menuBar?: { entry: MenuEntry; path: string }[];
 }
 
 /** Everything the palette can do besides species and recordings. */
@@ -188,6 +190,10 @@ export function paletteActions(c: PaletteContext): PaletteItem[] {
     };
     fromMenu('project', c.projectMenu, 'folder');
     fromMenu('settings', c.settingsMenu, 'gear');
+    for (const { entry: e, path } of c.menuBar ?? []) {
+        a.push({ id: `menu:${e.id}`, group: 'actions', label: e.label!.replace(/…$/, ''), sub: path,
+            hint: e.checked != null ? (e.checked ? 'on' : 'off') : e.hint, icon: 'run' });
+    }
     a.push({ id: 'shortcuts', group: 'actions', label: 'Keyboard shortcuts', hint: '?', icon: 'keyboard', keywords: 'help keys' });
     return a;
 }

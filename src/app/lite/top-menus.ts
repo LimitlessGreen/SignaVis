@@ -17,6 +17,7 @@ export interface MenuEntry {
     more?: boolean;
     danger?: boolean;
     disabled?: boolean;
+    submenu?: MenuEntry[];
 }
 
 export interface ProjectMenuContext {

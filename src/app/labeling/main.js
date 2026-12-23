@@ -6207,11 +6207,14 @@ async function installLiteSpaces() {
     .filter((p) => p.id !== 'library')   // the library is the Browse space
     .sort((a, b) => dockRank(a.id) - dockRank(b.id));
   const sideIds = sidePanels.map((p) => DOCK_ID[p.id] || p.id);
+  const pageBar = document.createElement('div');   // the pages, in the middle of the status bar
+  pageBar.className = 'page-bar';
+  document.getElementById('appFooter').appendChild(pageBar);
   let shell;
   try {
     shell = await SpacesShell.create({
       bar,
-      tabsBefore: fileLabel,   // fixed place right of the logo; the file name may be long
+      tabsHost: pageBar,
       replace: workspace,
       defaultActive: 'annotate',
       eager: ['annotate'],
@@ -6315,6 +6318,7 @@ async function installLiteSpaces() {
     sidebar.undock();
     rightBar.undock();
     pendingBadges.clear();
+    pageBar.remove();
     throw e;
   }
   for (const [id, text] of pendingBadges) shell.setBadge(id, text);
@@ -6518,19 +6522,14 @@ function syncSideButtons(shell = spaces) {
 }
 async function installTopMenus(shell) {
   const { projectMenu, settingsMenu } = await import('../lite/top-menus.ts');
-  const tabs = document.querySelector('.spaces-tabs');
-  if (!tabs) return;
   const projectBtn = document.createElement('button');
   projectBtn.type = 'button';
   projectBtn.className = 'tb-btn top-project-btn';
   projectBtn.setAttribute('aria-haspopup', 'menu');
-  projectBtn.title = 'Project: add recordings, folder, labels';
-  const renderProjectBtn = () => {
-    projectBtn.innerHTML = '<span class="top-project-caption">Project</span><strong></strong><span aria-hidden="true">▾</span>';
-    projectBtn.querySelector('strong').textContent = projectKind === 'folder' ? (projectStore?.label || 'Folder') : 'Default project';
-  };
-  renderProjectBtn();
-  tabs.before(projectBtn);
+  projectBtn.title = 'Project: switch, add recordings, labels';
+  projectBtn.innerHTML = '<strong></strong><span aria-hidden="true">▾</span>';
+  projectBtn.querySelector('strong').textContent = projectKind === 'folder' ? (projectStore?.label || 'Folder') : 'Default project';
+  document.querySelector('.topbar-right').before(projectBtn);   // centre of the top bar
   const settingsBtn = document.createElement('button');
   settingsBtn.type = 'button';
   settingsBtn.className = 'tb-btn top-settings-btn';
@@ -6638,7 +6637,43 @@ async function installTopMenus(shell) {
   });
   jobsAnchor = settingsBtn;
   ensureJobs();
-  void installCommandPalette(shell, settingsBtn, { projectMenu: () => projectMenu(projectContext()), settingsMenu: () => settingsMenu(settingsContext()),
+  const { AppMenu } = await import('../lite/app-menu.ts');
+  const runMenu = {
+    'open-file': () => openFile(), quit: () => void liteMenuAction('quit'),
+    recent: (i) => void openLiteRecent(Number(i)),
+    'recent-clear': () => { saveRecent(_lsLite, []); liteRecentSync(); },
+    'export:raven': () => ravenExport.download(), 'export:raven-all': () => void ravenExport.writeToFolder(),
+    'export:json': () => downloadLabelsJson(), 'export:copy-json': () => void copyLabelsJson(),
+    search: () => document.querySelector('.top-search-btn')?.click(),
+    'label:time-only': () => editorLabelBar.el.querySelector(`.elb-seg[data-mode="${player.getDrawTimeOnly() ? 'box' : 'time'}"]`)?.click(),
+    'mark-done': () => void viewList?.toggleDone(),
+    'next-recording': () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', bubbles: true })),
+    'prev-recording': () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', bubbles: true })),
+    'run-birdnet': () => void shell.reveal('analyse').then(() => birdnetPanel.analyze()),
+    'birdnet-view': () => void runBirdnetOnView?.(),
+    'help:shortcuts': showShortcuts, 'help:docs': () => void liteMenuAction('docs'), 'help:tips': () => showDailyTips(),
+    'help:demo': () => void shell.reveal('editor').then(() => loadDemoRecording()), 'help:setup': () => void runOnboarding(),
+    'help:web': () => void liteMenuAction('web-app'),
+    'help:community': () => window.open(COMMUNITY_URL, '_blank', 'noopener'),
+    'help:report': () => window.open(ISSUES_URL, '_blank', 'noopener'),
+    'help:privacy': () => openInfoDialog(privacyPanelEl, 'Privacy policy'),
+    'help:about': () => openInfoDialog(aboutPanelEl, 'About'),
+    'help:sponsor': () => { sponsorCard?.startSponsor(); window.open(SPONSOR_URL, '_blank', 'noopener'); },
+  };
+  const appMenu = new AppMenu({
+    shell, player, prefs, mac: /Mac/.test(navigator.platform),
+    project: projectContext, settings: settingsContext, projectActions, settingsActions,
+    recents: () => loadRecent(_lsLite).map((it) => ({ name: it.name || it.path || 'Recording', kind: it.kind })),
+    languages: () => [...taxonomyLangSelect.options].map((o) => ({ id: o.value, label: o.textContent || o.value, on: o.value === taxonomyLangSelect.value })),
+    setLanguage: (lang) => { taxonomyLangSelect.value = lang; taxonomyLangSelect.dispatchEvent(new Event('change')); },
+    state: () => ({
+      hasRecording: !!recordingManager.getActive(), inView: !!viewList?.active, canAnalyze: !!birdnetPanel?.canAnalyze,
+      viewCount: catalogView?.total ?? 0, timeOnly: player.getDrawTimeOnly(), reviewReady: shell.contents().spaces.some((s) => s.id === 'review'),
+    }),
+    actions: runMenu, menuAt: () => below(projectBtn), status: (t) => { selectionMeta.textContent = t; },
+  });
+  document.querySelector('.topbar-left .brand').after(appMenu.bar.el);
+  void installCommandPalette(shell, settingsBtn, { appMenu, projectMenu: () => projectMenu(projectContext()), settingsMenu: () => settingsMenu(settingsContext()),
     projectActions, settingsActions, menuAt: () => below(settingsBtn) })
     .then((palette) => installAssistantTools(shell, palette))
     .catch((e) => console.warn('[assistant] not available:', e));
@@ -6775,7 +6810,7 @@ async function installCommandPalette(shell, beforeEl, menus) {
         panels: panels.filter((p) => p.id !== 'editor')
           .sort((a, b) => Number(b.space === sp.find((x) => x.id === shell.active)?.title) - Number(a.space === sp.find((x) => x.id === shell.active)?.title)),
         inView: !!viewList?.active, hasRecording: !!recordingManager.getActive(), canAnalyze: !!birdnetPanel?.canAnalyze,
-        projectMenu: menus.projectMenu(), settingsMenu: menus.settingsMenu(),
+        projectMenu: menus.projectMenu(), settingsMenu: menus.settingsMenu(), menuBar: menus.appMenu.searchEntries(),
       });
     },
     run: (id, item) => {
@@ -6809,6 +6844,7 @@ async function installCommandPalette(shell, beforeEl, menus) {
       if (kind === 'panel') { void shell.reveal(arg); return; }
       if (kind === 'project') { menus.projectActions[arg]?.(menus.menuAt()); return; }
       if (kind === 'settings') { menus.settingsActions[arg]?.(menus.menuAt()); return; }
+      if (kind === 'menu') { menus.appMenu.run(arg); return; }
       runs[id]?.();
     },
   };
