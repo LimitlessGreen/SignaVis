@@ -531,3 +531,11 @@ $lib-cols: minmax(240px, 3fr) 150px minmax(90px, 1fr) minmax(90px, 1fr) 70px 54p
 .lib-online-item { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border: 1px solid var(--color-border); border-radius: 8px;
     background: var(--color-bg-secondary); small { display: block; } }
 .lib-online-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+
+// Map without a single position: say so instead of showing an unrelated region.
+.lib-map-empty { position: absolute; z-index: 500; left: 50%; top: 40%; transform: translate(-50%, -50%); margin: 0; padding: 10px 14px; width: max-content; max-width: min(320px, 80%);
+    border-radius: 8px; text-align: center; font-size: 12.5px; line-height: 1.45; color: var(--color-text-primary); background: var(--color-bg-primary); border: 1px solid var(--color-border);
+    &[hidden] { display: none; } }
+// Dark theme: the light map tiles are turned dark (colours of water and forest stay recognisable).
+html[data-theme="dark"] body.lite-top-menus .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(.92) contrast(.85) saturate(.7); }
+html[data-theme="dark"] body.lite-top-menus .leaflet-container { background: #15171a; }

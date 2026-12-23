@@ -152,7 +152,7 @@ export class MapDialog {
         if (this.#disposed) return;   // closed while Leaflet was loading
         const L = (window as any).L;
         const canvas = this.el.querySelector<HTMLElement>('.lib-map-canvas')!;
-        this.#map = L.map(canvas, { zoomControl: true, preferCanvas: true }).setView([51, 10], 5);
+        this.#map = L.map(canvas, { zoomControl: true, preferCanvas: true }).setView([20, 0], 1);   // the world until there are positions to fit
         L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
             maxZoom: 19, attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
         }).addTo(this.#map);
@@ -251,6 +251,15 @@ export class MapDialog {
              <span class="lib-dot" style="background:#e4572e"></span> ${d.withOwnPosition.toLocaleString()} with own position ·
              ${d.withoutPosition.toLocaleString()} without position`;
         this.el.querySelector<HTMLElement>('[data-act="no-pos"]')!.hidden = !d.withoutPosition;
+        const none = !d.sites.length && !d.withOwnPosition;
+        let hint = this.el.querySelector<HTMLElement>('.lib-map-empty');
+        if (none && !hint) {
+            hint = document.createElement('p');
+            hint.className = 'lib-map-empty';
+            hint.textContent = 'No positions yet. Enter coordinates under “Sites & recorders…”, or add a GPS track.';
+            this.#map.getContainer().parentElement!.appendChild(hint);
+        }
+        if (hint) hint.hidden = !none;
         if (!this.#fitted) {
             const pts: [number, number][] = [...d.sites.map((s) => [s.lat, s.lon] as [number, number]), ...d.cells.map((c) => [c.lat, c.lon] as [number, number])];
             if (pts.length) {

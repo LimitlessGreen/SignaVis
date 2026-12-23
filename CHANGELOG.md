@@ -13,9 +13,19 @@ All notable changes to this project will be documented in this file.
   on the spectrogram plays from there, a picked range plays on its own.
 
 - **Lite: start screen.** With nothing open, Lite shows the ways to begin and what
-  was open last (also under Project ▾ › Start screen).
+  was open last (also under Project ▾ › Start screen, or Close project).
+- **Lite: hide the side columns** with the two buttons in the top bar, Ctrl B
+  (left) and Ctrl Alt B (right). Columns keep their width, also after a restart.
 
 ### Changed
+- **Lite: the spectrogram gets the room.** Annotate opens with one column on the
+  right; analysis, similar sounds and display settings are folded away below it.
+  Saved panel layouts start over once.
+- **Lite: no second menu bar** on Linux and Windows. Its entries moved to
+  Project ▾, ⚙ and ?, the shortcuts stay the same. A folder project no longer
+  offers "New session…", which deleted its labels: use Close project.
+- **Lite: map.** Dark in the dark theme; without positions it says so instead of
+  showing Central Europe.
 - **Lite: a quiet start.** No setup wizard, tip of the day, beta notice or update
   dialog over the window any more: author details are asked for before the first
   upload, an update shows as a button in the top bar, the rest is on the start
@@ -26,6 +36,7 @@ All notable changes to this project will be documented in this file.
   durations appear as soon as they are known.
 
 ### Fixed
+- **Lite: checkboxes in Browse** looked ticked when they were not.
 - **Project saved over and over**: with a recording open, every save marked the
   project as changed again, so it was written about once a second and showed
   "Unsaved changes…" all the time.

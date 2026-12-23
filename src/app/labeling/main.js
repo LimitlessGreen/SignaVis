@@ -696,6 +696,10 @@ initHelpMenu({
     { group: 'Learn', icon: HELP_ICONS.Lightbulb, label: 'Daily tips', hint: 'Small things worth knowing', keywords: 'tip hint', action: () => showDailyTips() },
     { group: 'Learn', icon: HELP_ICONS.PlayCircle, label: 'Load demo recording', hint: 'Try SignaVis on a sample', keywords: 'example sample try', action: () => loadDemoRecording() },
     { group: 'Learn', icon: HELP_ICONS.RotateCcw, label: 'Run setup again', hint: 'Language, region and model', keywords: 'onboarding wizard start', action: () => runOnboarding() },
+    ...(isLite() ? [
+      { group: 'Learn', icon: HELP_ICONS.PlayCircle, label: 'Documentation', hint: 'In the browser', keywords: 'manual guide docs', action: () => void liteMenuAction('docs') },
+      { group: 'SignaVis', icon: HELP_ICONS.Info, label: 'Open the web version', keywords: 'browser online', action: () => void liteMenuAction('web-app') },
+    ] : []),
     { group: 'SignaVis', icon: HELP_ICONS.Info, label: 'About SignaVis', keywords: 'version license credits', action: () => openInfoDialog(aboutPanelEl, 'About') },
     { group: 'SignaVis', icon: HELP_ICONS.MessagesSquare, label: 'Community on Telegram', hint: 'Questions, ideas, recordings', keywords: 'chat forum telegram discuss help support', action: () => window.open(COMMUNITY_URL, '_blank', 'noopener') },
     { group: 'SignaVis', icon: HELP_ICONS.Bug, label: 'Report a problem', hint: 'Opens GitHub issues', keywords: 'bug issue feedback idea', action: () => window.open(ISSUES_URL, '_blank', 'noopener') },
@@ -5182,7 +5186,7 @@ document.getElementById('newSessionBtn')?.addEventListener('click', async () => 
   if ((nRec || nLabels) && !await appConfirm(
     `This removes ${nRec} recording${nRec === 1 ? '' : 's'} and ${nLabels} label${nLabels === 1 ? '' : 's'} from ${isLite() || projectKind === 'folder' ? 'this project' : 'this browser'}. ` +
     'Export first if you want to keep them.',
-    { title: 'Start a new session?', okLabel: 'Remove and start new', danger: true })) return;
+    { title: isLite() ? 'Remove all recordings and labels?' : 'Start a new session?', okLabel: isLite() ? 'Remove all' : 'Remove and start new', danger: true })) return;
   recordingManager.setActive(null);
   recordingManager.clear();
   forgetBirdboxResults();
@@ -6070,9 +6074,14 @@ function maybeCheckLiteUpdate() {
   if (Date.now() - last < 24 * 3600 * 1000) return;
   setTimeout(() => checkLiteUpdate({ quiet: true }).catch(() => {}), 5000);
 }
+/** What only the shell can do (src-tauri-lite/src/menu.rs): quit, fullscreen, docs, web-app. */
+async function liteMenuAction(id) {
+  const { invoke } = await import('@tauri-apps/api/core');
+  await invoke('menu_action', { id }).catch((e) => console.warn('[lite] menu action', id, e));
+}
 async function installLiteMenu() {
   const { listen } = await import('@tauri-apps/api/event');
-  await listen('lite-menu', async ({ payload: id }) => {
+  const run = async (id) => {
     try {
       if (id === 'open-file') await openFile();
       else if (id === 'open-folder') await chooseProjectFolder();
@@ -6091,7 +6100,24 @@ AGPL-3.0 · github.com/LimitlessGreen/SignaVis`, { title: 'About SignaVis Lite' 
     } catch (e) {
       console.warn('[lite] menu action failed', id, e);
     }
-  });
+  };
+  await listen('lite-menu', ({ payload }) => run(payload));
+  // Linux and Windows have no menu bar (lib.rs): its keys are handled here, in every space.
+  if (!/Mac/.test(navigator.platform)) {
+    document.addEventListener('keydown', (e) => {
+      const k = e.key.toLowerCase();
+      if (e.altKey || e.metaKey) return;
+      const id = k === 'f11' && !e.ctrlKey ? 'fullscreen'
+        : !e.ctrlKey ? null
+        : k === 'o' ? (e.shiftKey ? 'open-folder' : 'open-file')
+        : k === 'e' && e.shiftKey ? 'export-labels'
+        : k === 'q' && !e.shiftKey ? 'quit' : null;
+      if (!id) return;
+      e.preventDefault();
+      if (document.querySelector('.app-modal-backdrop:not([hidden])') && id !== 'quit' && id !== 'fullscreen') return;
+      if (id === 'quit' || id === 'fullscreen') void liteMenuAction(id); else void run(id);
+    });
+  }
   if (projectKind === 'folder' && projectStore?.rootPath) {
     liteRecentAdd({ kind: 'folder', path: projectStore.rootPath, name: projectStore.label });
   } else {
@@ -6543,6 +6569,7 @@ async function installTopMenus(shell) {
     'export-labels': (at) => showExportMenu(at.x, at.y),
     upload: () => void openUpload(),
     home: () => void openHome({ closable: true }),
+    'close-project': () => void useDefaultProject(),
     'new-session': () => document.getElementById('newSessionBtn')?.click(),
     'migrate-birdnet': () => void migrateBirdnetSets(),
   };
@@ -6555,6 +6582,9 @@ async function installTopMenus(shell) {
       (lang) => { taxonomyLangSelect.value = lang; taxonomyLangSelect.dispatchEvent(new Event('change')); }),
     'xc-key': () => xcKeyIndicator.click(),
     theme: () => themeToggleBtn.click(),
+    fullscreen: () => void liteMenuAction('fullscreen'),
+    'prefetch-model': () => void prefetchBirdnetModel(),
+    'check-updates': () => void checkLiteUpdate(),
     'ai-assistants': () => void toggleAssistants(),
     'ai-no-ask': () => setAssistantsNoAsk(!assistantsNoAsk),
     'reset-layout': async () => {
@@ -6570,6 +6600,7 @@ async function installTopMenus(shell) {
     dark: (document.documentElement.getAttribute('data-theme') || 'dark') === 'dark',
     ai: assistantBridge ? assistantBridge.enabled : undefined,
     aiNoAsk: assistantsNoAsk,
+    updates: !window.__SIGNAVIS_LITE__?.store,
   });
   const projectContext = () => {
     const recordBtn = document.getElementById('recordBtn');

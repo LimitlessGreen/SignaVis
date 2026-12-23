@@ -37,29 +37,32 @@ export interface ProjectMenuContext {
 export function projectMenu(c: ProjectMenuContext): MenuEntry[] {
     const folder = c.kind === 'folder';
     return [
-        { heading: 'Add to project' },
-        { id: 'add-file', label: 'Audio file…', hint: 'Ctrl O' },
-        ...(c.canRecord ? [{ id: 'record', label: 'Record from microphone…' }] : []),
-        { id: 'add-xc', label: 'Xeno-canto recording…', hint: 'XC number or URL' },
-        ...(folder ? [{ id: 'catalog-import', label: 'Import recordings to catalog…', hint: 'Browse' }] : []),
-        { separator: true },
         { heading: 'Project' },
-        { id: 'open-folder', label: 'Open folder…' },
+        { id: 'open-folder', label: 'Open folder…', hint: 'Ctrl Shift O' },
         { id: 'open-recent', label: 'Open recent', more: true, disabled: c.recentCount === 0 },
-        { id: 'home', label: 'Start screen' },
+        folder ? { id: 'close-project', label: 'Close project' } : { id: 'home', label: 'Start screen' },
         ...(folder && c.hasCatalog ? [{ id: 'sites', label: 'Sites & recorders…' }] : []),
         ...(folder ? [
-            { id: 'xc-to-folder', label: 'Save XC downloads in folder', checked: c.xcToFolder },
             { id: 'rescan', label: 'Rescan folder' },
+            { id: 'xc-to-folder', label: 'Save XC downloads in folder', checked: c.xcToFolder },
         ] : []),
+        { separator: true },
+        { heading: 'Add' },
+        ...(folder ? [{ id: 'catalog-import', label: 'Recordings…', hint: 'folder, online, phones' }] : []),
+        { id: 'add-file', label: 'Single audio file…', hint: 'Ctrl O' },
+        ...(c.canRecord ? [{ id: 'record', label: 'Record from microphone…' }] : []),
+        { id: 'add-xc', label: 'Xeno-canto recording…', hint: 'number or link' },
         { separator: true },
         { heading: 'Labels' },
         { id: 'import-labels', label: 'Import labels…', hint: 'Annota JSON' },
         { id: 'export-labels', label: 'Export labels', more: true },
         { id: 'upload', label: 'Upload to Xeno-canto…', hint: 'U' },
         ...(c.legacyBirdnet ? [{ id: 'migrate-birdnet', label: 'Move BirdNET results to the catalog…', hint: `${c.legacyBirdnet} detections` }] : []),
-        { separator: true },
-        { id: 'new-session', label: 'New session…', hint: 'removes recordings + labels', danger: true },
+        // Only the default project is emptied to start over; a folder project is closed instead.
+        ...(folder ? [] : [
+            { separator: true },
+            { id: 'new-session', label: 'Remove all recordings and labels…', danger: true },
+        ]),
     ];
 }
 
@@ -70,6 +73,8 @@ export interface SettingsMenuContext {
     dark: boolean;
     /** AI assistants (MCP server) on; undefined = not offered (browser build). */
     ai?: boolean;
+    /** Updates come from here (not from a store). */
+    updates?: boolean;
     /** Destructive AI actions run without asking (this session only). */
     aiNoAsk?: boolean;
 }
@@ -81,6 +86,10 @@ export function settingsMenu(c: SettingsMenuContext): MenuEntry[] {
         { id: 'xc-key', label: 'Xeno-canto API key', hint: c.hasXcKey ? 'saved ✓' : 'not set' },
         { id: 'theme', label: 'Dark theme', checked: c.dark },
         { id: 'reset-layout', label: 'Reset panel layout', hint: 'this project' },
+        { id: 'fullscreen', label: 'Full screen', hint: 'F11' },
+        { separator: true },
+        { id: 'prefetch-model', label: 'Download BirdNET for offline use…' },
+        ...(c.updates ? [{ id: 'check-updates', label: 'Check for updates…' }] : []),
         ...(c.ai === undefined ? [] : [{ id: 'ai-assistants', label: 'Allow AI assistants (MCP)', checked: c.ai, hint: 'Claude, Cursor, …' }]),
         ...(c.ai ? [{ id: 'ai-no-ask', label: 'Don\'t ask before AI deletes', checked: !!c.aiNoAsk, hint: 'until restart · undo stays' }] : []),
     ];

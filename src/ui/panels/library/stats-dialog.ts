@@ -69,7 +69,7 @@ export class StatsDialog {
     #render(s: CatalogStats) {
         const t = s.totals, it = s.integrity;
         const pct = (a: number) => (t.recordings ? `${Math.round((100 * a) / t.recordings)} %` : '–');
-        const dur = t.withDuration ? `${formatDuration(t.seconds)}${t.withDuration < t.recordings ? ` <span class="lib-hint">(${n(t.withDuration)} of ${n(t.recordings)} files measured)</span>` : ''}` : '<span class="lib-hint">not measured yet (Analyse files)</span>';
+        const dur = t.withDuration ? `${formatDuration(t.seconds)}${t.withDuration < t.recordings ? ` <span class="lib-hint">(${n(t.withDuration)} of ${n(t.recordings)} files measured)</span>` : ''}` : '<span class="lib-hint">not read yet</span>';
         const m = coverageMatrix(s);
         const cov = m.weeks.length ? `<table class="lib-table lib-table--compact lib-coverage">
             <thead><tr><th>Site</th>${m.weeks.map((w) => `<th title="Week from Monday ${w}">${w.slice(5)}</th>`).join('')}</tr></thead>
@@ -87,10 +87,12 @@ export class StatsDialog {
             <div><b>${n(t.recordings)}</b><span>recordings</span></div>
             <div><b>${dur}</b><span>audio</span></div>
             <div><b>${formatBytes(t.bytes)}</b><span>on disk</span></div>
-            <div><b>${day(t.firstMs)} – ${day(t.lastMs)}</b><span>period (UTC)</span></div>
+            <div><b>${day(t.firstMs)} – ${day(t.lastMs)}</b><span title="Days in UTC">period</span></div>
             <div><b>${n(t.sites)} / ${n(t.devices)}</b><span>sites / recorders</span></div>
           </div>
-          ${t.noStart || t.unassigned ? `<p class="lib-warn">${t.noStart ? `${n(t.noStart)} without start time. ` : ''}${t.unassigned ? `${n(t.unassigned)} without site or recorder.` : ''}</p>` : ''}
+          ${t.noStart ? `<p class="lib-warn">${n(t.noStart)} without start time.</p>` : ''}
+          ${!t.unassigned ? '' : t.sites && !t.devices ? '<p class="lib-hint">No recorders assigned (Sites & recorders…).</p>'
+            : `<p class="lib-warn">${n(t.unassigned)} lack a site or a recorder.</p>`}
           <h4>Coverage</h4>${cov}
           <h4>Recorders</h4>
           <table class="lib-table lib-table--compact"><thead><tr><th>Recorder</th><th>First day</th><th>Last day</th><th class="num">Days</th>

@@ -605,7 +605,7 @@ export class LibraryView {
               <option value="1"${tf.hasPosition === true ? ' selected' : ''}>with position</option>
               <option value="0"${tf.hasPosition === false ? ' selected' : ''}>without position</option></select></section>
           <section><label class="lib-facet" title="Recordings that have no site or no recorder (path pattern did not give one)">
-            <input type="checkbox" data-k="unassigned"${tf.unassigned ? ' checked' : ''}><span>Only without site or recorder</span></label></section>`;
+            <input type="checkbox" data-k="unassigned"${tf.unassigned ? ' checked' : ''}><span>Only with site or recorder missing</span></label></section>`;
         this.#renderViewbar();
     }
 
@@ -734,7 +734,7 @@ export class LibraryView {
         return `<section class="lib-ds-section"><h4>Datasets <button class="btn btn--sm btn--ghost" data-act="ds-new" title="Save the current filter as a dataset, or start a fixed list">+ New</button></h4>
           <button class="lib-ds${this.#v.activeDs == null && this.#v.filter.datasetId == null ? ' is-on' : ''}" data-act="ds-all"><span class="lib-ds-icon" aria-hidden="true">◇</span><span class="lib-ds-name">All recordings</span></button>
           ${this.#v.datasets.map(item).join('')}
-          ${this.#v.datasets.length ? '' : '<p class="lib-hint">A dataset is a named selection: a saved filter (dynamic) or a fixed list (static). A recording can be in several.</p>'}
+          ${this.#v.datasets.length ? '' : '<p class="lib-hint">Save a filter or a hand-picked list under a name to come back to it.</p>'}
           ${actions}</section>`;
     }
 

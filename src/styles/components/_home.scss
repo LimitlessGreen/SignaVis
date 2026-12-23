@@ -39,3 +39,4 @@
   &:hover { color: var(--color-text-primary); } }
 // Nothing open: there are no spaces to switch between yet.
 .lite-home :is(.spaces-tabs, .view-bar) { visibility: hidden; }
+body.lite-home .top-side-btn { display: none; }   // no columns to show or hide here

@@ -137,6 +137,7 @@ pub fn run() {
             project_fs::save_user_file,
             launch::take_launch_requests,
             menu::set_recent_items,
+            menu::menu_action,
             data_cache::prefetch_model,
             geo_grid::geo_grid,
             geo_grid::geo_grid_ep,
@@ -291,8 +292,10 @@ pub fn run() {
             let initial = launch::parse_args(std::env::args().skip(1), &cwd);
             app.state::<launch::LaunchQueue>().0.lock().unwrap().extend(initial);
 
-            let app_menu = menu::build(app.handle())?;
-            app.set_menu(app_menu)?;
+            // macOS only: there the menu bar belongs to the system. On Linux and Windows it would be a
+            // bright strip over the window; the page has the same entries (Project, settings, help) and keys.
+            #[cfg(target_os = "macos")]
+            app.set_menu(menu::build(app.handle())?)?;
 
             // Receiving was on: start it again. Started at login (--background): no window, tray only.
             let background = std::env::args().any(|a| a == receiver::BACKGROUND_ARG);
