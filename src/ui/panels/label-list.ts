@@ -81,7 +81,11 @@ function getAnnotationSet(lbl: any) {
   return null;
 }
 
-function originBadge(origin: string) {
+/** `run`: the catalog run of the set; BirdNET's own runs are "inference", the rest detectors, groups, tables. */
+const ofRun = (info: any): string => (info?.run?.kind && info.run.kind !== 'inference' ? info.run.model || 'Run' : '');
+
+function originBadge(origin: string, run = '') {
+  if (run) return 'RUN';
   if (origin === 'xeno-canto') return 'XC';
   if (origin === 'BirdNET') return 'BN';
   if (origin === 'BirdBox') return 'BB';
@@ -541,9 +545,9 @@ export class LabelList {
     hdr.setAttribute('role', 'button');
     hdr.setAttribute('aria-expanded', String(open));
     const chev = el('span', 'lt-chev'); chev.innerHTML = ICON.chev; hdr.appendChild(chev);
-    const badge = el('span', `lt-badge lt-badge--${originBadge(origin).toLowerCase()}`, originBadge(origin));
+    const badge = el('span', `lt-badge lt-badge--${originBadge(origin, ofRun(setInfo)).toLowerCase()}`, originBadge(origin, ofRun(setInfo)));
     const isOwn = setKey === OWN_SOURCE_ID;
-    badge.title = isOwn ? 'Your own labels' : origin === 'manual' ? 'Own set' : origin;
+    badge.title = isOwn ? 'Your own labels' : origin === 'manual' ? 'Own set' : ofRun(setInfo) || origin;
     hdr.appendChild(badge);
     const shownName = setDisplayName(setInfo, isOwn ? 'My labels' : (setKey ? 'Annotation set' : 'Labels without set'));
     const name = el('span', 'lt-src-name', shownName);
@@ -937,7 +941,7 @@ export class LabelList {
       row.appendChild(el('span'));
     }
     if (o.flat) {
-      const b = originBadge(o.origin);
+      const b = originBadge(o.origin, lbl.sourceName);
       row.appendChild(el('span', `lt-mini lt-badge--${b.toLowerCase()}`, b));
     }
     row.appendChild(el('span', 'lt-start', fmtTime(lbl.start)));

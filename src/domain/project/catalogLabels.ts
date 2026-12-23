@@ -166,6 +166,8 @@ export function detLabel(d: DetOut, run: RecRun, recordingId: string | null = nu
         label: d.class, scientificName: d.class, color: DETECTION_COLOR, confidence: d.score,
         origin: 'BirdNET', readonly: true, author: '',
         aiSuggested: { model: run.model, confidence: d.score },
+        // same handling as BirdNET suggestions, but shown under its own name
+        ...(run.kind !== 'inference' ? { sourceName: run.model } : {}),
         setId: RUN_SET_PREFIX + run.runUid, recordingId,
         ...(d.review === 'rejected' || d.review === 'unsure' ? { review: d.review } : {}),
     };

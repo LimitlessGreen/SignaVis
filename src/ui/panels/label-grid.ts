@@ -29,7 +29,7 @@ import { OWN_SOURCE_ID } from '../../app/label-sources.ts';
 import { prefs } from '../../infrastructure/storage/prefs.ts';
 
 type Lbl = any;
-type SourceKey = 'own' | 'bn' | 'xc' | 'imp';
+type SourceKey = 'own' | 'bn' | 'run' | 'xc' | 'imp';
 type EditKind = 'species' | 'time' | 'dur' | 'freq' | 'tag' | 'text' | 'yn' | 'date' | null;
 
 interface Column {
@@ -95,11 +95,13 @@ const STORE_KEY = 'signavis.labelgrid.v1';
 const SOURCE_DEFS: { key: SourceKey; badge: string; title: string }[] = [
   { key: 'own', badge: 'Own', title: 'My labels' },
   { key: 'bn', badge: 'BN', title: 'BirdNET detections' },
+  { key: 'run', badge: 'Run', title: 'Finds of a detector, groups or an imported table' },
   { key: 'xc', badge: 'XC', title: 'Xeno-canto annotations' },
   { key: 'imp', badge: 'Imp', title: 'Other imported sets' },
 ];
 
 function sourceOf(l: Lbl): SourceKey {
+  if (l.sourceName) return 'run';
   if (!l.setId || l.setId === OWN_SOURCE_ID) {
     if (l.origin === 'BirdNET') return 'bn';
     return 'own';
@@ -183,7 +185,7 @@ function ownCol(key: string): Column {
 
 const COLUMNS: Column[] = [
   { key: 'src', title: 'Src', width: 38, edit: null, tip: 'Source',
-    csv: () => [{ title: 'Source', value: (l) => SOURCE_DEFS.find((s) => s.key === sourceOf(l))!.title }],
+    csv: () => [{ title: 'Source', value: (l) => l.sourceName || SOURCE_DEFS.find((s) => s.key === sourceOf(l))!.title }],
     text: (l) => SOURCE_DEFS.find((s) => s.key === sourceOf(l))!.badge,
     sort: (l) => sourceOf(l) },
   { key: 'species', title: 'Species', width: 190, edit: 'species', fixed: true,
@@ -256,7 +258,7 @@ export class LabelGrid {
   /** The table's columns: the given ones, then the user's own fields. */
   private cols: Column[] = COLUMNS;
   private byId = new Map<string, Lbl>();
-  private prefs: { sortKey: string; sortDir: 1 | -1; sources: SourceKey[]; inView: boolean; follow: boolean; vis: Record<string, boolean>; widths: Record<string, number>; own: string[] };
+  private prefs: { sortKey: string; sortDir: 1 | -1; sources: SourceKey[]; runs: true; inView: boolean; follow: boolean; vis: Record<string, boolean>; widths: Record<string, number>; own: string[] };
   private query = '';
   private viewRange: { start: number; end: number } | null = null;
 
@@ -294,7 +296,9 @@ export class LabelGrid {
     this.prefs = {
       sortKey: COLUMNS.some((c) => c.key === p.sortKey) || String(p.sortKey).startsWith('own:') ? p.sortKey : 'start',
       sortDir: p.sortDir === -1 ? -1 : 1,
-      sources: Array.isArray(p.sources) ? p.sources : SOURCE_DEFS.map((s) => s.key),
+      // finds of other runs counted as BirdNET before they had their own switch
+      sources: Array.isArray(p.sources) ? (!p.runs && p.sources.includes('bn') ? [...p.sources, 'run'] : p.sources) : SOURCE_DEFS.map((s) => s.key),
+      runs: true,
       inView: !!p.inView,
       follow: p.follow !== false,
       vis: p.vis && typeof p.vis === 'object' ? p.vis : {},
@@ -985,7 +989,7 @@ export class LabelGrid {
         b.className = `lgrid-badge lgrid-src-${k}`;
         b.textContent = c.text(l, this);
         cell.append(dot, b);
-        cell.title = SOURCE_DEFS.find((s) => s.key === k)!.title + (locked ? ' (read-only)' : '');
+        cell.title = (l.sourceName || SOURCE_DEFS.find((s) => s.key === k)!.title) + (locked ? ' (read-only)' : '');
       } else if (c.key === 'species') {
         const n = this.opts.resolveName(l);
         cell.textContent = n.display;
