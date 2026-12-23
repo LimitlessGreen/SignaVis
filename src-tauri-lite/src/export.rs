@@ -295,12 +295,13 @@ pub(crate) fn run(j: ExportJob, cat: &Arc<Mutex<Catalog>>, ids: &[i64], p: &mut 
 }
 
 /// Measured values in tables: key, Raven's column name, digits (as in src/domain/callMeasurements.ts).
-const MEASURES: [(&str, &str, usize); 19] = [
+const MEASURES: [(&str, &str, usize); 26] = [
     ("peakFreq", "Peak Freq (Hz)", 1), ("centerFreq", "Center Freq (Hz)", 1), ("freq5", "Freq 5% (Hz)", 1), ("freq95", "Freq 95% (Hz)", 1), ("bw90", "BW 90% (Hz)", 1),
     ("dur90", "Dur 90% (s)", 4), ("freq25", "Q1 Freq (Hz)", 1), ("freq75", "Q3 Freq (Hz)", 1), ("iqrBw", "IQR BW (Hz)", 1), ("peakTime", "Peak Time (s)", 4),
     ("centerTime", "Center Time (s)", 4), ("time5", "Time 5% (s)", 4), ("time95", "Time 95% (s)", 4), ("peakPowerDb", "Peak Power Density (dB FS)", 1),
     ("avgPowerDb", "Avg Power Density (dB FS)", 1), ("aggEntropy", "Agg Entropy (bits)", 3), ("avgEntropy", "Avg Entropy (bits)", 3), ("slope", "Peak Freq Slope (Hz/s)", 1),
-    ("snrDb", "SNR (dB)", 1),
+    ("minFreq", "PFC Min Freq (Hz)", 1), ("maxFreq", "PFC Max Freq (Hz)", 1), ("startFreq", "PFC Start Freq (Hz)", 1), ("endFreq", "PFC End Freq (Hz)", 1),
+    ("charFreq", "Char Freq (Hz)", 1), ("charSlope", "Char Slope (Hz/s)", 1), ("turns", "PFC Num Turns", 0), ("snrDb", "SNR (dB)", 1),
 ];
 
 fn line(s: &str) -> String { s.replace(['\t', '\r', '\n'], " ").trim().to_string() }
@@ -576,7 +577,7 @@ mod tests {
         assert_eq!((go(Table::Csv, "{recording}"), go(Table::Csv, "all calls")), (1, 1));
         let t = std::fs::read_to_string(out.join("calls.csv")).unwrap();
         assert_eq!(t.lines().count(), 5, "{t}");
-        assert_eq!(t.lines().next().unwrap().split(',').count(), 29);
+        assert_eq!(t.lines().next().unwrap().split(',').count(), 36);
         assert!(t.lines().skip(1).all(|l| l.split(',').nth(10).unwrap().parse::<f64>().is_ok_and(|f| (3000.0..5000.0).contains(&f))), "peak frequency: {t}");
         assert!(out.join("all calls.csv").is_file());
     }

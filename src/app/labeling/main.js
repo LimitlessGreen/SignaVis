@@ -63,7 +63,7 @@ import { spectrogramCache } from '../../infrastructure/SpectrogramCache.js';
 import { PropertiesPanel } from '../../ui/panels/properties-panel.ts';
 import { SnrComputer } from '../../ui/components/snr-computer/snr-computer.ts';
 import { CallMeasureComputer } from '../callMeasureComputer.ts';
-import { freshMeasure, measureKey } from '../../domain/callMeasurements.ts';
+import { measureKey, needsMeasure } from '../../domain/callMeasurements.ts';
 import { CustomTagStore } from '../../app/custom-tag-store.ts';
 import { TAG_PRESETS, setTagPresetOptions } from '../../ui/panels/label-table.ts';
 import { createTemplateTags } from '../../ui/components/label-template/template-tags.ts';
@@ -1042,7 +1042,7 @@ function scheduleMeasureSweep() {
     const ab = player._state?.audioBuffer;
     if (!ab) return;
     for (const l of state.labels) {
-      if (!l.readonly && !freshMeasure(l) && !measureComputer.isPending(l.id)) measureComputer.request(l, ab);
+      if (!l.readonly && needsMeasure(l) && !measureComputer.isPending(l.id)) measureComputer.request(l, ab);
     }
   }, 400);
 }
@@ -1061,7 +1061,7 @@ function requestMissingSnr() {
   const ab = player._state?.audioBuffer;
   if (!ab) return;
   for (const l of state.labels) {
-    if (!l.readonly && !freshMeasure(l) && !measureComputer.isPending(l.id)) measureComputer.request(l, ab);
+    if (!l.readonly && needsMeasure(l) && !measureComputer.isPending(l.id)) measureComputer.request(l, ab);
   }
   for (const l of state.labels) {
     if (l.readonly || Number.isFinite(l.snr)) continue;

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { measureCall } from '../src/domain/callMeasurements.ts';
+import { measureCall, needsMeasure } from '../src/domain/callMeasurements.ts';
 
 const SR = 48000;
 const BIN = SR / 512; // 93.75 Hz
@@ -228,4 +228,43 @@ test('computer: worker that fails to start or crashes still settles every reques
     assert.equal(got2.length, 1);
     assert.ok(Math.abs(got2[0].peakFreq - 4000) <= BIN);
     assert.equal(c2.isPending('a'), false);
+});
+
+test('course of a call: a bat pulse (steep, then nearly level) and a warble', () => {
+    // 256 kHz: 90 → 45 kHz in 3 ms, 45 → 43 kHz in the next 4 ms
+    const sr = 256000, x = new Float32Array(sr / 50);
+    let phase = 0;
+    for (let i = 0; i < x.length; i++) {
+        const t = i / sr - 0.005;
+        if (t < 0 || t > 0.007) continue;
+        const f = t < 0.003 ? 90000 - 15e6 * t : 45000 - 0.5e6 * (t - 0.003);
+        phase += (2 * Math.PI * f) / sr;
+        x[i] = 0.5 * Math.sin(phase) * Math.min(1, t / 0.0003, (0.007 - t) / 0.0003);
+    }
+    const m = measureCall(x, sr, { start: 0.004, end: 0.013, freqMin: 15000, freqMax: 120000 });
+    assert.ok(Math.abs(m.charFreq - 44000) < 900 && Math.abs(m.charSlope + 0.5e6) < 0.3e6, JSON.stringify(m));
+    assert.ok(m.maxFreq > 75000 && Math.abs(m.minFreq - 43000) < 800 && m.startFreq > m.endFreq && m.turns === 0, JSON.stringify(m));
+
+    // 4 kHz ± 500 Hz, three times up and down in 0.6 s: five turns inside
+    const y = new Float32Array(48000);
+    phase = 0;
+    for (let i = 9600; i < 38400; i++) { phase += (2 * Math.PI * (4000 - 500 * Math.cos(2 * Math.PI * 5 * (i / 48000 - 0.2)))) / 48000; y[i] = 0.3 * Math.sin(phase); }
+    const w = measureCall(y, 48000, { start: 0.15, end: 0.85, freqMin: 2000, freqMax: 6000 });
+    assert.equal(w.turns, 5);
+    assert.ok(Math.abs(w.minFreq - 3500) < 60 && Math.abs(w.maxFreq - 4500) < 60);
+
+    // no longer than one frame: no course, the other values stay
+    const s = measureCall(y, 48000, { start: 0.3, end: 0.308, freqMin: 2000, freqMax: 6000 });
+    assert.equal(s.charFreq, null);
+    assert.ok(s.peakFreq > 3000);
+});
+
+test('values of version 1 are kept and measured again for the course', () => {
+    const l = { start: 1, end: 2, freqMin: 1000, freqMax: 2000 };
+    const old = { ...l, measure: { v: 1, fftSize: 512, hop: 256, box: measureKey(l), peakFreq: 1500 } };
+    assert.equal(freshMeasure(old).peakFreq, 1500);
+    assert.equal(needsMeasure(old), true);
+    assert.equal(needsMeasure({ ...old, measure: { ...old.measure, v: 2 } }), false);
+    assert.equal(needsMeasure(l), true);
+    assert.equal(freshMeasure({ ...old, measure: { ...old.measure, v: 3 } }), undefined, 'a newer version is unknown');
 });

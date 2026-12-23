@@ -25,7 +25,7 @@ use crate::catalog::CatalogState;
 use crate::jobs::{JobsState, Progress};
 
 /// Versions of the definitions: raise them when values change, then everything is computed again.
-pub const MEASURE_V: i64 = 1;
+pub const MEASURE_V: i64 = 2;
 pub const SOUNDSCAPE_V: i64 = 1;
 
 /// Longer recordings are analysed in passages of this length (s).

@@ -12,9 +12,12 @@
 // Power is sine-referenced dB FS: a full-scale sine reads 0 dB.
 // ═══════════════════════════════════════════════════════════════════════
 
+import { contour as callContour, contourHop, parabola, type CallContour } from './callContour.ts';
 import { iterativeFFT } from './dsp.ts';
 
-export const CALL_MEASUREMENTS_VERSION = 1;
+/** 2: with the course of the call (callContour.ts); the values of version 1 are unchanged. */
+export const CALL_MEASUREMENTS_VERSION = 2;
+const OLDEST_VERSION = 1;
 
 export interface MeasureParams {
     /** FFT/window size in samples (power of two). */
@@ -51,6 +54,14 @@ export interface CallMeasurements {
     aggEntropy: number;   // bits, entropy of S(f)
     avgEntropy: number;   // bits, mean entropy of the frames
     slope: number;        // Hz/s, peak-frequency contour (frames within 20 dB of the loudest)
+    // course of the loudest frequency (callContour.ts); null for calls no longer than one frame
+    startFreq: number | null;
+    endFreq: number | null;
+    minFreq: number | null;
+    maxFreq: number | null;
+    charFreq: number | null;
+    charSlope: number | null;
+    turns: number | null;
     frames: number;
     bins: number;
 }
@@ -216,6 +227,22 @@ export function analyzeCall(
     const den = n * sxx - sx * sx;
     const slope = n >= 2 && den > 0 ? (n * sxy - sx * sy) / den : 0;
 
+    // the course of the call: own frames, closer together in short calls
+    let course: CallContour | null = null;
+    if (s1 - s0 > fftSize) {
+        const step = contourHop(s1 - s0, fftSize), energy: number[] = [], freq: number[] = [];
+        for (let a = s0; a + fftSize <= s1; a += step) {
+            for (let i = 0; i < fftSize; i++) { re[i] = samples[a + i] * w[i]; im[i] = 0; }
+            iterativeFFT(re, im);
+            const p = (k: number) => re[k] * re[k] + im[k] * im[k];
+            let e = 0, best = k0;
+            for (let k = k0; k <= k1; k++) { e += p(k); if (p(k) > p(best)) best = k; }
+            energy.push(e);
+            freq.push((best + (best < fftSize / 2 ? parabola(p(best - 1), p(best), p(best + 1)) : 0)) * hzPerBin);
+        }
+        course = callContour(energy, freq, step / sampleRate, hzPerBin);
+    }
+
     const freq5 = fq(0.05), freq25 = fq(0.25), freq75 = fq(0.75), freq95 = fq(0.95);
     const time5 = tq(0.05), time95 = tq(0.95);
     const curves: MeasureCurves = {
@@ -241,6 +268,8 @@ export function analyzeCall(
         aggEntropy: entropyBits(S, 0, bins),
         avgEntropy,
         slope,
+        startFreq: course?.startFreq ?? null, endFreq: course?.endFreq ?? null, minFreq: course?.minFreq ?? null, maxFreq: course?.maxFreq ?? null,
+        charFreq: course?.charFreq ?? null, charSlope: course?.charSlope ?? null, turns: course?.turns ?? null,
         frames,
         bins,
     };
@@ -258,7 +287,7 @@ export interface MeasureField {
     short: string;
     /** Raven Pro measurement column name (export, Raven table). */
     raven: string;
-    unit: 'Hz' | 's' | 'dB' | 'bits' | 'Hz/s';
+    unit: 'Hz' | 's' | 'dB' | 'bits' | 'Hz/s' | '';
     digits: number;
     /** Time values relative to the file; shown as is. */
     hint: string;
@@ -285,6 +314,13 @@ export const MEASURE_FIELDS: MeasureField[] = [
     { key: 'aggEntropy', label: 'Agg entropy', short: 'Agg H', raven: 'Agg Entropy (bits)', unit: 'bits', digits: 2, hint: 'Entropy of the box spectrum: low = tonal, high = noisy' },
     { key: 'avgEntropy', label: 'Avg entropy', short: 'Avg H', raven: 'Avg Entropy (bits)', unit: 'bits', digits: 2, hint: 'Mean entropy of the frames' },
     { key: 'slope', label: 'Slope', short: 'Slope Hz/s', raven: 'Peak Freq Slope (Hz/s)', unit: 'Hz/s', digits: 0, hint: 'Slope of the peak-frequency contour (loud frames)' },
+    { key: 'minFreq', label: 'Lowest freq', short: 'Fmin Hz', raven: 'PFC Min Freq (Hz)', unit: 'Hz', digits: 0, hint: 'Lowest point of the peak-frequency contour (Fmin of bat calls)' },
+    { key: 'maxFreq', label: 'Highest freq', short: 'Fmax Hz', raven: 'PFC Max Freq (Hz)', unit: 'Hz', digits: 0, hint: 'Highest point of the peak-frequency contour (Fmax of bat calls)' },
+    { key: 'startFreq', label: 'Start freq', short: 'Fstart Hz', raven: 'PFC Start Freq (Hz)', unit: 'Hz', digits: 0, hint: 'Where the peak-frequency contour begins' },
+    { key: 'endFreq', label: 'End freq', short: 'Fend Hz', raven: 'PFC End Freq (Hz)', unit: 'Hz', digits: 0, hint: 'Where the peak-frequency contour ends' },
+    { key: 'charFreq', label: 'Characteristic freq', short: 'Fc Hz', raven: 'Char Freq (Hz)', unit: 'Hz', digits: 0, hint: 'Frequency of the flattest fifth of the call (Fc of bat calls)' },
+    { key: 'charSlope', label: 'Characteristic slope', short: 'Sc Hz/s', raven: 'Char Slope (Hz/s)', unit: 'Hz/s', digits: 0, hint: 'Slope of the flattest fifth of the call' },
+    { key: 'turns', label: 'Turning points', short: 'Turns', raven: 'PFC Num Turns', unit: '', digits: 0, hint: 'How often the contour turns from rising to falling or back, by more than two bins' },
 ];
 
 /** What a label keeps: values (rounded) plus the parameters they were measured with. */
@@ -300,17 +336,18 @@ const round = (x: number, d: number) => Math.round(x * 10 ** d) / 10 ** d;
 
 export function toStoredMeasure(m: CallMeasurements, params: MeasureParams = DEFAULT_MEASURE_PARAMS, box?: string): StoredMeasure {
     const out: StoredMeasure = { v: CALL_MEASUREMENTS_VERSION, fftSize: params.fftSize, hop: params.hop, ...(box ? { box } : {}) };
-    for (const f of MEASURE_FIELDS) if (Number.isFinite(m[f.key])) out[f.key] = round(m[f.key], f.digits);
+    for (const f of MEASURE_FIELDS) { const x = m[f.key]; if (x != null && Number.isFinite(x)) out[f.key] = round(x, f.digits); }
     return out;
 }
 
-/** Clean a stored measure from a file: undefined unless it has the current version and parameters. */
-export function normalizeStoredMeasure(v: unknown): StoredMeasure | undefined {
-    if (!v || typeof v !== 'object' || Array.isArray(v)) return undefined;
-    const src = v as Record<string, unknown>;
+/** Clean a stored measure from a file: undefined unless it has a version whose values still hold. */
+export function normalizeStoredMeasure(raw: unknown): StoredMeasure | undefined {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+    const src = raw as Record<string, unknown>;
     const fftSize = Number(src.fftSize), hop = Number(src.hop);
-    if (Number(src.v) !== CALL_MEASUREMENTS_VERSION || !(fftSize > 0) || !(hop > 0)) return undefined;
-    const out: StoredMeasure = { v: CALL_MEASUREMENTS_VERSION, fftSize, hop, ...(typeof src.box === 'string' ? { box: src.box } : {}) };
+    const v = Number(src.v);
+    if (!(v >= OLDEST_VERSION && v <= CALL_MEASUREMENTS_VERSION) || !(fftSize > 0) || !(hop > 0)) return undefined;
+    const out: StoredMeasure = { v, fftSize, hop, ...(typeof src.box === 'string' ? { box: src.box } : {}) };
     for (const f of MEASURE_FIELDS) {
         const x = src[f.key];
         if (typeof x === 'number' && Number.isFinite(x)) out[f.key] = x;
@@ -332,6 +369,9 @@ export function freshMeasure(l: any): StoredMeasure | undefined {
     const m = normalizeStoredMeasure(l?.measure);
     return m && m.box === measureKey(l) ? m : undefined;
 }
+
+/** Not measured yet, for another box, or by a version that knew fewer values. */
+export const needsMeasure = (l: any): boolean => (freshMeasure(l)?.v ?? 0) < CALL_MEASUREMENTS_VERSION;
 
 // ── Slice time → file time (worker and computer) ─────────────────────
 

@@ -46,6 +46,7 @@ html[data-theme="light"] .ana-btn--main { color: #fff; }
 .ana-chart { flex: 1 1 0; min-height: 110px; padding: 6px 4px 2px; }
 .ana-chart--scatter { flex-grow: 1.4; }
 .ana-plots, .ana-activity { overflow: hidden auto; }
+.ana-plots .ana-bar .ana-select { max-width: 142px; }
 .ana-sum { display: flex; flex-wrap: wrap; gap: 4px 18px; padding: 6px 10px 8px; flex: none; border-top: 1px solid var(--color-border);
   span { display: grid; } small { color: var(--color-text-secondary); font-size: 10.5px; } b { font-weight: 600; font-size: 12px; } }
 
