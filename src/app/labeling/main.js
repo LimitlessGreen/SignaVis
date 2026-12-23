@@ -4374,7 +4374,10 @@ if (isLite()) {
   /** Opening a catalog recording marks it "open" in the review (never undoes "done"). */
   function noteOpened(row, entry) {
     const root = libRoot();
-    if (row?.id && entry) catalogOpen = { entryId: entry.id, rowId: row.id };
+    if (row?.id && entry) {
+      catalogOpen = { entryId: entry.id, rowId: row.id };
+      catalogView?.setCurrentId(row.id);   // N / P go on from this recording, wherever it was opened from
+    }
     refreshEditorPlace();
     if (!root || !row?.id || row.review) return;
     catalogApi.setReview(root, [row.id], 'open', true)

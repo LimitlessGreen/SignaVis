@@ -150,25 +150,26 @@ export function openRunDialog(o: RunDialogOptions): Promise<BirdnetParams | null
         actions.append(ok, cancel);
         dialog.append(actions);
         let done = false;
+        let busy = false;   // the model is being downloaded
         const finish = (v: BirdnetParams | null) => {
             if (done) return;
             done = true;
             manager.close(); manager.dispose(); backdrop.remove();
             resolve(v);
         };
-        const manager = new ModalManager({ backdrop, dialog, onClose: () => finish(null) } as any);
+        const manager = new ModalManager({ backdrop, dialog, onClose: () => { if (!busy) finish(null); } } as any);   // a stray click must not drop the run while the model loads
         cancel.onclick = () => finish(null);
         ok.onclick = async () => {
             const params = parseParams(mc.value, ov.value, geo.checked);
             if (!o.modelPresent) {
-                ok.disabled = true;
+                ok.disabled = busy = true;
                 try {
                     await o.download((file, frac) => {
                         status.textContent = `Downloading ${file}${frac != null ? ` · ${Math.round(frac * 100)} %` : ''}…`;
                     });
                 } catch (e) {
                     status.textContent = `Download failed: ${(e as Error)?.message || e}`;
-                    ok.disabled = false;
+                    ok.disabled = busy = false;
                     return;
                 }
             }

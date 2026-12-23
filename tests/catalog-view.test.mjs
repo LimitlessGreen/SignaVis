@@ -284,3 +284,17 @@ test('a new query does not wait for the page request of the old one', async () =
     await old;
     assert.ok(v.rows.every((r) => r.id % 3 === 1), 'old rows were dropped');
 });
+
+test('a recording opened from elsewhere moves the cursor to its row', async () => {
+    const { api } = fakeApi(30);
+    const v = new CatalogView('/p', api);
+    await v.reload();
+    v.setCurrent(4);
+    const seen = [];
+    v.subscribe((c) => seen.push(c));
+    v.setCurrentId(v.rows[7].id);
+    assert.equal(v.current, 7, 'next / previous go on from the opened recording');
+    assert.deepEqual(seen, ['selection']);
+    v.setCurrentId(999_999);
+    assert.equal(v.current, -1, 'not in the loaded rows: no other recording stays marked');
+});

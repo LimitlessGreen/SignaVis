@@ -288,6 +288,11 @@ export class CatalogView {
         this.#emit('selection');
     }
 
+    /** The recording with this id was opened from elsewhere (Review, search): the cursor goes to its row, or nowhere if it is not loaded. */
+    setCurrentId(id: number) {
+        this.setCurrent(this.rows.findIndex((r) => r.id === id));
+    }
+
     /** Pick exactly these recordings (map lasso, calendar cell, …). */
     pickIds(ids: Iterable<number>) {
         this.picked = new Set(ids);

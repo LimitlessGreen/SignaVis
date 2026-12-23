@@ -100,7 +100,7 @@ $lib-cols: minmax(240px, 3fr) 150px minmax(90px, 1fr) minmax(90px, 1fr) 70px 54p
 }
 .lib-facets .lib-facet {
     position: relative; border-radius: 4px; padding: 2px 4px; margin: 0 -4px;
-    input { accent-color: var(--pill); }
+    input:checked { accent-color: var(--pill); }   // WebKitGTK paints an unchecked box dark for light accent colours, as if checked
     // count bar behind the row (share of the largest value)
     &::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: var(--share, 0); border-radius: 4px;
         background: color-mix(in srgb, var(--pill, var(--color-accent)) 10%, transparent); pointer-events: none; }
