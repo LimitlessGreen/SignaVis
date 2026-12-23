@@ -23,6 +23,10 @@ export interface ReviewApi {
     /** Project folder. */
     root(): string;
     runs(): Promise<ViewRun[]>;
+    /** Start BirdNET on the recordings shown (offered while there is no run). */
+    run?(): void;
+    /** Progress of a run that is going on ("BirdNET 34 / 160"), or null. */
+    running?(): string | null;
     species(runId: number, minScore: number): Promise<SpeciesRow[]>;
     tiles(runId: number, cls: string, band: Band, offset: number, limit: number): Promise<Tile[]>;
     histogram(runId: number, cls: string, bins: number): Promise<number[][]>;
@@ -107,12 +111,20 @@ export class ReviewView {
         const gen = ++this.#gen;
         this.#runs = await this.#api.runs().catch(() => []);
         if (gen !== this.#gen) return;
-        if (!this.#runs.length) { this.#renderEmpty('No BirdNET run covers recordings of this view yet. Start one with “Run BirdNET” in the view bar.'); return; }
+        if (!this.#runs.length) { this.#dropTiles(); this.#renderStart(); return; }
         const run = this.#runs.find((r) => r.id === this.#run?.id) || this.#runs[0];
         if (run.id !== this.#run?.id) this.#dropTiles();
         this.#run = run;
         this.#api.badge?.(this.#run.open);
         await this.#loadSpecies(keepSpecies);
+    }
+
+    /** A run started or went on: the empty space says so. */
+    jobChanged() {
+        if (this.#runs.length || !this.gridEl.querySelector('.rv5-start')) return;
+        const p = this.gridEl.querySelector('.rv5-busy'), busy = this.#api.running?.();
+        if (p && busy) p.textContent = `${busy} · the finds appear when it is done.`;
+        else this.#renderStart();
     }
 
     #viewKey = '';
@@ -243,6 +255,34 @@ export class ReviewView {
     #renderEmpty(text: string) {
         for (const e of [this.speciesEl, this.gridEl, this.checkEl]) e.replaceChildren();
         this.gridEl.appendChild(h('p', 'rv5-empty', text));
+    }
+
+    /** No run yet for the recordings shown: what this space is for, and the way there. */
+    #renderStart() {
+        this.#renderEmpty('');
+        const box = h('div', 'rv5-start');
+        box.append(h('h2', '', 'Nothing to review yet'),
+            h('p', '', 'Let BirdNET look through the recordings shown. What it finds appears here, species by species.'));
+        const steps = h('ol', '');
+        for (const [t, d] of [
+            ['Listen', 'Every find is a tile. Select one and it plays.'],
+            ['Decide', 'A accepts, X rejects, U is for unsure. The next open tile follows.'],
+            ['Settle the rest', 'Check a random sample, then accept everything above a confidence at once.'],
+        ]) {
+            const li = h('li', '');
+            li.append(h('b', '', t), h('span', '', d));
+            steps.append(li);
+        }
+        box.append(steps);
+        const busy = this.#api.running?.();
+        if (busy) box.append(h('p', 'rv5-busy', `${busy} · the finds appear when it is done.`));
+        else if (this.#api.run) {
+            const b = h('button', 'btn btn--primary', 'Run BirdNET…') as HTMLButtonElement;
+            b.type = 'button';
+            b.addEventListener('click', () => this.#api.run!());
+            box.append(b);
+        }
+        this.gridEl.replaceChildren(box);
     }
 
     #renderSpecies() {

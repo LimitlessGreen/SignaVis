@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { templateFields, syncMappings, guessRole, localTime, formatBytes } from '../src/domain/catalog/catalog-types.ts';
+import { templateFields, syncMappings, firstFolderAsSite, guessRole, localTime, formatBytes } from '../src/domain/catalog/catalog-types.ts';
 
 test('templateFields: names in order, time fields flagged, {*} and repeats skipped', () => {
     const f = templateFields([
@@ -152,4 +152,14 @@ test('matchReportText', async () => {
     assert.equal(matchReportText({ candidates: 0, positioned: 0, kept: 0, tooFar: 0 }), 'No recordings in the time span of the track.');
     assert.equal(matchReportText({ candidates: 10, positioned: 7, kept: 2, tooFar: 1 }),
         "7 of 10 recordings in the track's time span got a position; 2 kept their position from the recorder or set by hand; 1 had no track point near enough in time.");
+});
+
+test('firstFolderAsSite: the first folder becomes the site, unless one is read already or there is no plain folder', () => {
+    const p = { name: 'p', patterns: ['Garden/A_{start:%Y%m%d}.wav', 'Forest/A_{start:%Y%m%d}.wav'], mappings: [{ field: 'start', role: 'start' }] };
+    const q = firstFolderAsSite(p);
+    assert.deepEqual(q.patterns, ['{site}/A_{start:%Y%m%d}.wav']);
+    assert.deepEqual(q.mappings.map((m) => m.role), ['site', 'start']);
+    assert.equal(firstFolderAsSite(q), null);
+    assert.equal(firstFolderAsSite({ ...p, patterns: ['A_{start:%Y%m%d}.wav'] }), null);
+    assert.equal(firstFolderAsSite({ ...p, patterns: ['**/A_{start:%Y%m%d}.wav'] }), null);
 });

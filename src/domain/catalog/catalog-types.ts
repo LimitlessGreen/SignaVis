@@ -228,6 +228,17 @@ export function syncMappings(patterns: string[], mappings: MappingSpec[]): Mappi
         ?? { field: name, role: guessRole(name, isTime) });
 }
 
+/**
+ * The profile with the first folder of every path read as the site, or null when a site is read already
+ * or a pattern starts with no plain folder name. (One single folder gives the suggester nothing to compare.)
+ */
+export function firstFolderAsSite(p: ProfileSpec): ProfileSpec | null {
+    if (!p.patterns.length || p.mappings.some((m) => m.role === 'site') || templateFields(p.patterns).some((f) => f.name === 'site')) return null;
+    if (!p.patterns.every((x) => /^[^/{}*]+\//.test(x))) return null;
+    const patterns = [...new Set(p.patterns.map((x) => x.replace(/^[^/]+/, '{site}')))];
+    return { ...p, patterns, mappings: syncMappings(patterns, p.mappings) };
+}
+
 /** Default role from the field name (German and English hints). */
 export function guessRole(name: string, isTime: boolean): FieldRole {
     const n = name.toLowerCase();

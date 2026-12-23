@@ -10,7 +10,7 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import {
-    emptyProfile, fixedClockLabel, formatBytes, profileFromFile, profileFromSuggestions, profileToFile, syncMappings,
+    emptyProfile, firstFolderAsSite, fixedClockLabel, formatBytes, profileFromFile, profileFromSuggestions, profileToFile, syncMappings,
     type BnlDavInput, type BnlDavProbe, type BnlImportReport, type BnlScan, type FieldRole, type ImportResult, type OnlineSource, type Preview, type ProfileSpec, type Suggestion,
 } from '../../../domain/catalog/catalog-types.ts';
 import { catalogApi, pickFolder } from '../../../infrastructure/tauri/catalogApi.ts';
@@ -44,6 +44,8 @@ export function timeZones(): string[] {
 export interface ImportDialogOptions {
     projectRoot: string;
     onImported: (r: ImportResult | BnlImportReport) => void;
+    /** A folder was read in without anything left to look at: show the recordings (with this message). */
+    onDone?: (message: string) => void;
     /** Open "Receive from phones" (Lite as upload destination of the BirdNET Live app). */
     onReceive?: () => void;
     /** Open on the online-folder form instead of the folder form. */
@@ -57,6 +59,10 @@ export class ImportDialog {
     #rootName = '';
     #profile: ProfileSpec = { ...emptyProfile('profile'), utcOffsetMin: -new Date().getTimezoneOffset() };
     #saved: ProfileSpec[] = [];
+    /** "How paths are read" unfolded: by hand, else by itself when files are not recognised. */
+    #detailsOpen: boolean | null = null;
+    /** Profile before "folder names are the sites" was ticked. */
+    #beforeSite: ProfileSpec | null = null;
     #preview: Preview | null = null;
     /** Folder and profile the preview was made for; Import needs a preview of the current ones. */
     #previewFor = '';
@@ -129,6 +135,8 @@ export class ImportDialog {
     /** Scan `p` (a folder or a dropped one): BirdNET Live is recognised, otherwise path patterns are suggested. */
     async useFolder(p: string) {
         this.#touched = true;
+        this.#beforeSite = null;
+        this.#detailsOpen = null;
         this.#source = p;
         this.#previewSeq++;   // a preview of the old folder still running is dropped
         const scan = ++this.#scanSeq;   // so is a scan
@@ -362,6 +370,13 @@ export class ImportDialog {
             case 'name': p.name = t.value.trim() || 'profile'; return;
             case 'rootName': this.#rootName = t.value.trim(); return;
             case 'tables': this.#importTables = (t as HTMLInputElement).checked; return;
+            case 'folderSite': {
+                const on = (t as HTMLInputElement).checked;
+                const next = on ? firstFolderAsSite(p) : this.#beforeSite;
+                this.#beforeSite = on ? p : null;
+                if (next) { this.#profile = next; this.#render(); }
+                break;
+            }
             case 'saved': {
                 const s = this.#saved.find((x) => x.name === t.value);
                 if (s) { this.#profile = structuredClone(s); this.#render(); }
@@ -387,6 +402,7 @@ export class ImportDialog {
                 + (r.unmatched ? `, ${r.unmatched} without pattern match` : '')
                 + (r.detections ? `, ${r.detections.toLocaleString()} BirdNET detections from ${r.tables} tables` : '') + '.';
             this.#o.onImported(r);
+            if (r.inserted && !r.unmatched) this.#o.onDone?.(this.#status);
         } catch (e) {
             this.#status = `Import failed: ${e}`;
         } finally {
@@ -542,9 +558,26 @@ export class ImportDialog {
         if (this.#dav) { this.#renderStatus(); return; }   // the list of connected folders is there
         const pv = this.el.querySelector('.lib-import-preview');
         if (pv) pv.innerHTML = this.#renderPreview();
+        this.#syncDetails();
         const btn = this.el.querySelector<HTMLButtonElement>('[data-act="run-import"]');
+        if (btn) btn.textContent = this.#importLabel();
         if (btn) btn.disabled = !(this.#source && this.#rootName && this.#previewCurrent() && !this.#busy);
         this.#renderStatus();
+    }
+
+    #importLabel(): string {
+        const n = this.#previewCurrent() ? this.#preview!.audioFiles : 0;
+        return n ? `Import ${n.toLocaleString()} recording${n === 1 ? '' : 's'}` : 'Import';
+    }
+
+    /** Unfold the path patterns when they miss files; offer tables only when there are some. */
+    #syncDetails() {
+        const pv = this.#previewCurrent() ? this.#preview : null;
+        const d = this.el.querySelector<HTMLDetailsElement>('.lib-import-how');
+        if (d && this.#detailsOpen == null) d.open = !!this.#source && !this.#status.startsWith('Scanning')
+            && (!this.#profile.patterns.length || (!!pv && pv.unmatched > 0));
+        const tables = this.el.querySelector<HTMLElement>('.lib-import-tables');
+        if (tables) tables.hidden = !pv?.selectionTables;
     }
 
     #renderStatus() {
@@ -572,6 +605,7 @@ export class ImportDialog {
     #renderPreview(): string {
         const pv = this.#preview;
         if (!pv) return this.#source ? '<p class="lib-hint">Enter a pattern to see what it recognises.</p>' : '';
+        const skipped = pv.skippedDirs.filter((d) => !/(^|[\\/])\.signavis$/.test(d));   // the project's own folder is no news
         const matched = pv.perPattern.reduce((a, b) => a + b, 0);
         // Never round up to 100 % while files are missing.
         const pct = pv.audioFiles ? Math.min(Math.round((matched / pv.audioFiles) * 1000) / 10, matched < pv.audioFiles ? 99.9 : 100) : 0;
@@ -581,23 +615,26 @@ export class ImportDialog {
             `<tr><td><code>${esc(g.dir || '.')}</code></td><td class="num">${g.count.toLocaleString()}</td><td><code>${esc(g.example)}</code></td></tr>`).join('');
         const groups = pv.groups.map((g) => `<tr><td>${esc(g.site ?? '—')}</td><td>${esc(g.device ?? '—')}</td>
             <td class="num">${g.files.toLocaleString()}</td><td class="num">${formatBytes(g.bytes)}</td>
-            <td>${esc(g.first?.replace('T', ' ') ?? '—')}</td><td>${esc(g.last?.replace('T', ' ') ?? '—')}</td></tr>`).join('');
-        const samples = pv.samples.slice(0, 40).map((s) => `<tr class="${s.pattern == null ? 'is-unmatched' : ''}">
-            <td><code>${esc(s.path)}</code></td><td>${esc(s.site ?? '')}</td><td>${esc(s.device ?? '')}</td>
-            <td>${esc(s.start?.replace('T', ' ') ?? '')}</td><td>${esc(s.meta.map(([k, v]) => `${k}=${v}`).join(', '))}</td></tr>`).join('');
+            <td class="time">${esc(g.first?.slice(0, 16).replace('T', ' ') ?? '—')}</td><td class="time">${esc(g.last?.slice(0, 16).replace('T', ' ') ?? '—')}</td></tr>`).join('');
+        // Only columns that hold something.
+        const shown = pv.samples.slice(0, 40);
+        const col = { site: shown.some((x) => x.site), device: shown.some((x) => x.device), meta: shown.some((x) => x.meta.length) };
+        const samples = shown.map((s) => `<tr class="${s.pattern == null ? 'is-unmatched' : ''}">
+            <td><code>${esc(s.path)}</code></td>${col.site ? `<td>${esc(s.site ?? '')}</td>` : ''}${col.device ? `<td>${esc(s.device ?? '')}</td>` : ''}
+            <td class="time">${esc(s.start?.replace('T', ' ') ?? '')}</td>${col.meta ? `<td>${esc(s.meta.map(([k, v]) => `${k}=${v}`).join(', '))}</td>` : ''}</tr>`).join('');
         return `
           <div class="lib-summary">
             <span><b>${pv.audioFiles.toLocaleString()}</b> audio files (${formatBytes(pv.audioBytes)})</span>
             <span class="${pct < 100 ? 'is-warn' : 'is-ok'}"><b>${pct}%</b> recognised${pv.perPattern.length > 1 ? ` (${pv.perPattern.map((n, i) => `pattern ${i + 1}: ${n.toLocaleString()}`).join(', ')})` : ''}</span>
             ${pv.selectionTables ? `<span>${pv.selectionTables.toLocaleString()} BirdNET/Raven tables</span>` : ''}
-            ${pv.skippedDirs.length ? `<span title="${esc(pv.skippedDirs.join('\n'))}">${pv.skippedDirs.length} derived folders skipped</span>` : ''}
+            ${skipped.length ? `<span title="${esc(skipped.join('\n'))}">${skipped.length} derived folder${skipped.length === 1 ? '' : 's'} skipped</span>` : ''}
           </div>
           ${issues ? `<h4>Check</h4><ul class="lib-issues">${issues}</ul>` : ''}
           ${unmatched ? `<h4>Not recognised <button class="btn btn--sm btn--ghost" data-act="add-pattern" title="Add a pattern line from the first example">+ pattern</button></h4>
             <table class="lib-table lib-table--compact"><thead><tr><th>Folder</th><th class="num">Files</th><th>Example</th></tr></thead><tbody>${unmatched}</tbody></table>` : ''}
           ${groups ? `<h4>Sites and recorders</h4><table class="lib-table lib-table--compact"><thead><tr><th>Site</th><th>Recorder</th><th class="num">Files</th><th class="num">Size</th><th>First</th><th>Last</th></tr></thead><tbody>${groups}</tbody></table>` : ''}
           <h4>Examples</h4>
-          <table class="lib-table lib-table--compact"><thead><tr><th>Path</th><th>Site</th><th>Recorder</th><th>Start (local)</th><th>Metadata</th></tr></thead><tbody>${samples}</tbody></table>`;
+          <table class="lib-table lib-table--compact"><thead><tr><th>Path</th>${col.site ? '<th>Site</th>' : ''}${col.device ? '<th>Recorder</th>' : ''}<th>Start (local)</th>${col.meta ? '<th>Metadata</th>' : ''}</tr></thead><tbody>${samples}</tbody></table>`;
     }
 
     #render() {
@@ -612,9 +649,23 @@ export class ImportDialog {
               <button class="btn btn--sm" data-act="pick">Choose…</button>
               ${this.#source ? '<button class="btn btn--sm btn--ghost" data-act="rescan" title="Scan the folder again">Rescan</button>' : ''}
               </span></label>
+            <p class="lib-hint">The files stay where they are; the project only references them.</p>
+            <div class="lib-field"><span>Recorder clock</span>
+              <select class="field-select" data-k="clockMode">
+                <option value="fixed"${p.tz ? '' : ' selected'}>Fixed offset, no daylight saving (most recorders)</option>
+                <option value="zone"${p.tz ? ' selected' : ''}>Time zone with daylight saving</option></select>
+              ${p.tz ? `<input class="input" data-k="tz" list="lib-tz-list" value="${esc(p.tz)}" placeholder="Europe/Berlin">
+                <datalist id="lib-tz-list">${timeZones().map((z) => `<option value="${esc(z)}">`).join('')}</datalist>`
+              : `<span class="lib-row"><input class="input" type="number" step="15" data-k="offset" value="${p.utcOffsetMin}"
+                title="Minutes ahead of UTC, e.g. 60 for CET, 0 for recorders set to UTC"><span class="lib-hint">min = ${fixedClockLabel(p.utcOffsetMin)}</span></span>`}
+              <span class="lib-hint">Can be changed per site later in the library.</span></div>
+            ${this.#beforeSite || firstFolderAsSite(p) ? `<label class="lib-check"><input type="checkbox" data-k="folderSite"${this.#beforeSite ? ' checked' : ''}> The folder names are the sites</label>` : ''}
+            <label class="lib-check lib-import-tables" hidden><input type="checkbox" data-k="tables"${this.#importTables ? ' checked' : ''}> Import BirdNET/Raven tables found next to the recordings as a result run</label>
+            <div class="lib-row"><button class="btn btn--primary" data-act="run-import"${canImport ? '' : ' disabled'}>${this.#importLabel()}</button>
+              <span class="lib-import-status">${esc(this.#status)}</span></div>
+            <details class="lib-import-how"${this.#detailsOpen ? ' open' : ''}><summary>How sites and times are read from the paths</summary>
             <label class="lib-field"><span>Source name</span><input class="input" data-k="rootName" value="${esc(this.#rootName)}"
               title="Name of this source in the project. If the folder moves (other drive, other computer), only its location changes."></label>
-            <p class="lib-hint">The files stay where they are; the project only references them.</p>
             ${this.#saved.length ? `<label class="lib-field"><span>Saved profile</span><select class="field-select" data-k="saved">
               ${this.#saved.map((s) => `<option${s.name === p.name ? ' selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>` : ''}
             <label class="lib-field"><span>Profile name</span><span class="lib-row"><input class="input" data-k="name" value="${esc(p.name)}">
@@ -636,23 +687,15 @@ export class ImportDialog {
                 <li>A field used twice (folder and file name) must have the same value.</li>
               </ul></details>
             <div class="lib-field lib-field--wide"><span>What the fields mean</span><div class="lib-map"></div></div>
-            <div class="lib-field"><span>Recorder clock</span>
-              <select class="field-select" data-k="clockMode">
-                <option value="fixed"${p.tz ? '' : ' selected'}>Fixed offset, no daylight saving (most recorders)</option>
-                <option value="zone"${p.tz ? ' selected' : ''}>Time zone with daylight saving</option></select>
-              ${p.tz ? `<input class="input" data-k="tz" list="lib-tz-list" value="${esc(p.tz)}" placeholder="Europe/Berlin">
-                <datalist id="lib-tz-list">${timeZones().map((z) => `<option value="${esc(z)}">`).join('')}</datalist>`
-              : `<span class="lib-row"><input class="input" type="number" step="15" data-k="offset" value="${p.utcOffsetMin}"
-                title="Minutes ahead of UTC, e.g. 60 for CET, 0 for recorders set to UTC"><span class="lib-hint">min = ${fixedClockLabel(p.utcOffsetMin)}</span></span>`}
-              <span class="lib-hint">Can be changed per site later in the library.</span></div>
             <label class="lib-field"><span>Extra folders to skip (regex, comma separated)</span>
               <input class="input" data-k="derived" value="${esc(p.derivedDirs.join(', '))}" placeholder="e.g. backup.*, test"></label>
-            <label class="lib-check"><input type="checkbox" data-k="tables"${this.#importTables ? ' checked' : ''}> Import BirdNET/Raven tables found next to the recordings as a result run</label>
-            <div class="lib-row"><button class="btn btn--primary" data-act="run-import"${canImport ? '' : ' disabled'}>Import</button>
-              <span class="lib-import-status">${esc(this.#status)}</span></div>
+            </details>
           </div>
           <div class="lib-import-preview">${this.#renderPreview()}</div>`;
         this.#renderMappings();
+        this.#syncDetails();
+        const how = this.el.querySelector<HTMLDetailsElement>('.lib-import-how')!;
+        how.querySelector('summary')!.addEventListener('click', () => { this.#detailsOpen = !how.open; });
     }
 }
 

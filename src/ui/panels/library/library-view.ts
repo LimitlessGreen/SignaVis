@@ -25,6 +25,7 @@ import { brushDays, brushHours, dayBars, filterDays, hourBars, isOnlyBar, setPer
 import { calendarBrush, cellAt, cellInView, sunLines, type CalCell } from '../../../domain/catalog/calendar.ts';
 import { catalogApi } from '../../../infrastructure/tauri/catalogApi.ts';
 import { prefs } from '../../../infrastructure/storage/prefs.ts';
+import { showContextMenu } from '../../components/context-menu/context-menu.ts';
 import { ImportDialog, bnlImportSummary, timeZones } from './import-dialog.ts';
 import { EntitiesDialog } from './entities-dialog.ts';
 import { ReceiveDialog } from './receive-dialog.ts';
@@ -94,6 +95,8 @@ export interface LibraryViewOptions {
     clips?: () => Promise<ClipPlayer>;
     /** Split: bring a part's panel to the front (header buttons Map, Statistics). */
     revealPart?: (part: keyof LibraryParts) => void;
+    /** Audio files lying in the project folder (offered while the catalog is empty). */
+    folderFiles?: () => Promise<number>;
 }
 
 /** The library cut into panel-sized pieces (LibraryViewOptions.split). */
@@ -202,6 +205,7 @@ export class LibraryView {
                 <span class="c-path" data-sort="path">Path</span><span class="c-time" data-sort="start">Start (local)</span>
                 <span class="c-site">Site</span><span class="c-dev">Recorder</span><span class="c-size">Size</span><span class="c-lab">Labels</span>
               </div>
+              <div class="lib-empty" hidden></div>
               <div class="lib-grid"><div class="lib-grid-spacer"></div><div class="lib-grid-rows"></div></div>
             </main>
           </div>
@@ -221,6 +225,18 @@ export class LibraryView {
             const calendar = part('calendar', this.el.querySelector('.lib-heat')!);
             const selection = part('selection', this.#side.el);
             this.el.classList.add('lib-part', 'lib-part--recordings');
+            // One toolbar: what the tiles show stands beside Table | Tiles, rare things are under ⋯.
+            this.el.querySelector('.lib-head')!.prepend(this.el.querySelector('.lib-viewswitch')!,
+                this.el.querySelector('.lib-seg')!, this.el.querySelector('.lib-zoom')!);
+            const more = document.createElement('button');
+            more.className = 'btn btn--sm btn--ghost lib-more';
+            more.type = 'button';
+            more.dataset.act = 'more';
+            more.title = 'More: sites & recorders, checksums';
+            more.setAttribute('aria-label', 'More');
+            more.setAttribute('aria-haspopup', 'menu');
+            more.textContent = '⋯';
+            this.el.querySelector('[data-act="open-import"]')!.before(more);
             const map = document.createElement('div');
             map.className = 'lib-part lib-part--map';
             const stats = document.createElement('div');
@@ -293,7 +309,7 @@ export class LibraryView {
         }).then((u) => { if (this.#disposed) u(); else this.#unlistenDrop = u; }).catch(() => {});
         this.#applyView();
         // A shared view that is already loaded is only shown; a new one loads now.
-        if (this.#v.facets || this.#v.loading) { this.#onView('query'); this.#renderRows(); }
+        if (this.#v.facets || this.#v.loading) { this.#onView('query'); this.#renderRows(); if (!this.#v.loading) this.#syncEmpty(); }
         else void this.reload();
         void this.#loadIntegrity();
     }
@@ -312,7 +328,7 @@ export class LibraryView {
         this.el.classList.toggle('lib--tiles', this.#view === 'grid');
         this.#qa<HTMLElement>('.lib-viewswitch [data-act]').forEach((b) =>
             b.setAttribute('aria-pressed', String(b.dataset.act === `view-${this.#view}`)));
-        this.#qa<HTMLElement>('.lib-tilebar [data-act="tile-hz"]').forEach((b) =>
+        this.#qa<HTMLElement>('.lib-seg [data-act="tile-hz"]').forEach((b) =>
             b.setAttribute('aria-pressed', String(Number(b.dataset.v) === this.#tile.maxHz)));
         this.#q<HTMLInputElement>('[data-k="tile-zoom"]')!.value = String(this.#tile.zoom);
     }
@@ -390,6 +406,8 @@ export class LibraryView {
               <button class="btn btn--sm btn--ghost" data-act="hash-stop" title="Stop; finished files are kept and the rest continues next time">Stop</button>`);
         } else if (it && (it.unhashed > 0 || it.noHeader > 0)) {
             parts.push(`<button class="btn btn--sm btn--ghost" data-act="hash-start" title="Reads duration, sample rate and embedded metadata, and a fingerprint (start and end of each file) that recognises renamed or moved files and identical copies. About 2–3 min per 10 000 files on a USB disk.">Read ${Math.max(it.unhashed, it.noHeader).toLocaleString()} unread files</button>`);
+        } else if (it && this.#o.split) {
+            // rarely needed: under ⋯ (#showMore)
         } else if (it && it.fullUnhashed > 0) {
             // ~120 MB/s on a USB hard disk.
             const min = Math.max(1, Math.round(it.bytesWithoutChecksum / 120e6 / 60));
@@ -400,6 +418,32 @@ export class LibraryView {
         if (it?.missing) parts.push(`<button class="btn btn--sm btn--ghost lib-warn" data-act="show-missing" title="Files the catalog knows but that were not found at the last import of their source">${it.missing.toLocaleString()} missing</button>`);
         if (it?.duplicateGroups) parts.push(`<button class="btn btn--sm btn--ghost lib-warn" data-act="show-dups">${it.duplicateGroups.toLocaleString()} identical copies</button>`);
         host.innerHTML = parts.join('');
+    }
+
+    #startHash(full: boolean) {
+        const it = this.#integrity;
+        this.#hash = {
+            projectRoot: this.#o.projectRoot, kind: full && !it?.unhashed ? 'full' : it?.noHeader ? 'header' : 'quick',
+            done: 0, total: (full ? it?.fullUnhashed : it?.unhashed) ?? 0, finished: false, failed: 0,
+        };
+        this.#renderIntegrity();
+        void catalogApi.hashStart(this.#o.projectRoot, full)
+            .catch((err) => { this.#hash = null; this.#setStats(String(err)); })
+            .finally(() => void this.#loadIntegrity());
+    }
+
+    /** Toolbar menu ⋯ (Lite spaces): what is needed now and then. */
+    #showMore(btn: HTMLElement) {
+        const it = this.#integrity;
+        const r = btn.getBoundingClientRect();
+        const n = it?.fullUnhashed ?? 0;
+        showContextMenu({ x: r.left, y: r.bottom + 2, items: [
+            { label: 'Sites & recorders…', hint: 'names, coordinates', action: () => this.#showEntities() },
+            { separator: true },
+            n > 0
+                ? { label: `Checksums for ${n.toLocaleString()} files`, hint: `SHA-256 · reads ${formatBytes(it!.bytesWithoutChecksum)}`, disabled: !!this.#hash, action: () => this.#startHash(true) }
+                : { label: 'Checksums (SHA-256)', hint: it?.fullHashed ? 'all files ✓' : 'no files', disabled: true },
+        ] });
     }
 
     async #showClocks() {
@@ -519,7 +563,7 @@ export class LibraryView {
     /** The shared view changed (this panel or another one changed it). */
     #onView(change: ViewChange) {
         if (change === 'loading') { this.el.dataset.loading = '1'; return; }   // tests and styles: a reload is under way
-        if (change === 'ready') { delete this.el.dataset.loading; return; }
+        if (change === 'ready') { delete this.el.dataset.loading; this.#syncEmpty(); return; }
         if (change === 'rows') { this.#renderRows(); return; }
         if (change === 'selection') { this.#markSelection(); return; }
         // Review state of a few rows changed (Annotate): rows and counts only, the Fields inputs keep unsaved edits.
@@ -558,7 +602,12 @@ export class LibraryView {
     }
 
     /** Summary line (also its tooltip: the panel header may cut it off). */
+    #messageTimer: ReturnType<typeof setTimeout> | null = null;
+    /** A message stays for a while; the reload after an import must not wipe it at once. */
     #setStats(text: string, message = true) {
+        if (!message && this.#messageTimer) return;
+        if (this.#messageTimer) clearTimeout(this.#messageTimer);
+        this.#messageTimer = message ? setTimeout(() => { this.#messageTimer = null; if (!this.#disposed) this.#renderStats(); }, 10_000) : null;
         const el = this.#q<HTMLElement>('.lib-stats');
         if (el) { el.textContent = text; el.title = text; el.classList.toggle('is-message', message); }
     }
@@ -1141,20 +1190,11 @@ export class LibraryView {
         else if (act === 'view-table' || act === 'view-grid') this.#setView(act === 'view-grid' ? 'grid' : 'table');
         else if (act === 'open-import') this.#showImport();
         else if (act === 'open-entities') this.#showEntities();
+        else if (act === 'more') this.#showMore(t.closest<HTMLElement>('[data-act]')!);
         else if (act === 'open-stats') { if (this.parts) this.#o.revealPart?.('stats'); else this.#showStats(); }
         else if (act === 'open-map') { if (this.parts) this.#o.revealPart?.('map'); else this.#showMap(); }
         else if (act === 'clear-area') { this.#v.filter.bbox = null; void this.reload(); }
-        else if (act === 'hash-start' || act === 'hash-full') {
-            const full = act === 'hash-full';
-            this.#hash = {
-                projectRoot: this.#o.projectRoot, kind: full && !this.#integrity?.unhashed ? 'full' : this.#integrity?.noHeader ? 'header' : 'quick',
-                done: 0, total: (full ? this.#integrity?.fullUnhashed : this.#integrity?.unhashed) ?? 0, finished: false, failed: 0,
-            };
-            this.#renderIntegrity();
-            void catalogApi.hashStart(this.#o.projectRoot, full)
-                .catch((err) => { this.#hash = null; this.#setStats(String(err)); })
-                .finally(() => void this.#loadIntegrity());
-        }
+        else if (act === 'hash-start' || act === 'hash-full') this.#startHash(act === 'hash-full');
         else if (act === 'hash-stop') void catalogApi.hashCancel();
         else if (act === 'show-dups') this.#showDuplicates();
         else if (act === 'clocks') void this.#showClocks();
@@ -1251,8 +1291,35 @@ export class LibraryView {
         }
     }
 
+    #empty: AddRecordings | null = null;
+    /** Nothing in the catalog yet: the ways to add recordings take the place of the empty list. */
+    #syncEmpty(rebuild = false) {
+        const empty = !!this.#o.embedded && this.#v.allTotal === 0 && !this.#v.error;
+        if (empty === !!this.#empty && !rebuild) return;
+        this.#empty?.dispose();
+        this.#empty = null;
+        this.el.classList.toggle('lib--empty', empty);
+        const host = this.#q<HTMLElement>('.lib-empty')!;
+        host.hidden = !empty;
+        host.replaceChildren();
+        if (!empty) { this.#renderRows(); return; }   // the list was hidden: lay it out at its real width
+        const show = (files: number) => {
+            this.#empty?.dispose();
+            this.#empty = new AddRecordings({ onPick: (w) => this.#onAddWay(w), here: files ? { path: this.#o.projectRoot, files } : null });
+            const h2 = document.createElement('h2');
+            h2.textContent = 'Add recordings';
+            host.replaceChildren(h2, this.#empty.el);
+        };
+        show(0);
+        void this.#o.folderFiles?.().then((n) => { if (n && this.#empty && !this.#disposed) show(n); }).catch(() => {});
+    }
+
+    /** Offer the recordings of a folder: sites and times it reads from the paths, then Import. */
+    importFolder(path: string) { this.#onAddWay({ kind: 'folder', path }); }
+
     /** "Add recordings": choose the way first (mockup S2). */
     #showImport() {
+        if (this.#empty) { this.#hideImport(); return; }   // it is on the page already
         const add = new AddRecordings({ onPick: (w) => this.#onAddWay(w) });
         this.#showHost('Add recordings', add.el);
         this.#hostDispose = () => add.dispose();
@@ -1273,6 +1340,7 @@ export class LibraryView {
         const dlg = new ImportDialog({
             projectRoot: this.#o.projectRoot,
             onImported: () => this.#afterImport(),
+            onDone: (message) => { this.#hideImport(); this.#setStats(message); },
             onReceive: () => this.#showReceive(),
             start: w.kind === 'webdav' ? 'webdav' : 'folder',
         });
@@ -1382,7 +1450,7 @@ export class LibraryView {
             if (!this.#mapPart) {
                 this.#mapPart = new MapDialog({
                     projectRoot: this.#o.projectRoot, filter: { ...f, bbox: null }, area: f.bbox ?? null,
-                    devices: this.#v.facets?.devices ?? [], panel: true, className: this.#o.className, ...this.#mapActions(() => {}),
+                    devices: this.#v.facets?.devices ?? [], panel: true, className: this.#o.className, onSites: () => this.#showEntities(), ...this.#mapActions(() => {}),
                 });
                 this.parts.map.replaceChildren(this.#mapPart.el);
             } else if (this.#partStale.map) this.#mapPart.setFilter({ ...f, bbox: null }, f.bbox ?? null, this.#v.facets?.devices ?? []);
@@ -1417,6 +1485,7 @@ export class LibraryView {
         host.hidden = true;
         host.innerHTML = '';
         this.#importDialog = null;
+        this.#syncEmpty(true);
         this.el.focus();
     }
 }

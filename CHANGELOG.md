@@ -14,6 +14,12 @@ All notable changes to this project will be documented in this file.
 
 - **Lite: start screen.** With nothing open, Lite shows the ways to begin and what
   was open last (also under Project ▾ › Start screen, or Close project).
+- **Lite: from a folder to its recordings in three clicks.** A new project folder
+  opens in Browse with what was recognised in it and one button to import; it
+  used to end in an empty editor. An empty Browse shows the ways to add
+  recordings, the audio files lying in the project folder first.
+- **Lite: Review is there from the start**, says what it is for and starts
+  BirdNET; the finds appear when the run is done.
 - **Lite: hide the side columns** with the two buttons in the top bar, Ctrl B
   (left) and Ctrl Alt B (right). Columns keep their width, also after a restart.
 
@@ -21,6 +27,12 @@ All notable changes to this project will be documented in this file.
 - **Lite: the spectrogram gets the room.** Annotate opens with one column on the
   right; analysis, similar sounds and display settings are folded away below it.
   Saved panel layouts start over once.
+- **Lite: import form.** Result and Import button first; path patterns, profile and
+  folders to skip are folded away and open by themselves when files are not
+  recognised. "The folder names are the sites" for folders the pattern
+  recognition cannot tell. After the import, the recordings are shown.
+- **Lite: one toolbar in Browse** instead of two; sites & recorders and checksums
+  are under ⋯.
 - **Lite: no second menu bar** on Linux and Windows. Its entries moved to
   Project ▾, ⚙ and ?, the shortcuts stay the same. A folder project no longer
   offers "New session…", which deleted its labels: use Close project.

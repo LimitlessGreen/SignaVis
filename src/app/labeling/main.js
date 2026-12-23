@@ -1785,6 +1785,8 @@ function maybeShowProjectFolderModal() {
   setTimeout(() => document.getElementById('projectFolderChooseBtn').focus(), 60);
 }
 
+/** Lite: project folder just created around existing recordings; Browse offers them right after the reload. */
+const NEW_FOLDER_KEY = 'signavis.lite.new-folder';
 /**
  * Pick a folder; a folder without project gets one (current session or empty). Then reload into it.
  * `preset`: a known folder handle (Lite "Open Recent") instead of the picker.
@@ -1807,9 +1809,9 @@ async function chooseProjectFolder(preset = null) {
     let nFiles = 0;
     try { nFiles = (await store.listAudio()).length; } catch { /* count is only informative */ }
     const found = nFiles
-      ? `“${handle.name}” contains ${nFiles} audio file${nFiles === 1 ? '' : 's'}. They stay where they are — nothing is moved or renamed; they appear in the recordings tree.`
+      ? `“${handle.name}” contains ${nFiles} audio file${nFiles === 1 ? '' : 's'}. They stay where they are: nothing is moved or renamed.${isLite() ? '' : ' They appear in the recordings tree.'}`
       : `“${handle.name}” has no audio files yet.`;
-    const adds = 'The app only adds project.signavis.json (labels) and, for Xeno-canto downloads, an xc/ folder.';
+    const adds = `The app only adds project.signavis.json (labels)${isLite() ? ', a .signavis folder (catalog)' : ''} and, for Xeno-canto downloads, an xc/ folder.`;
     const n = recordingManager.size;
     let takeOver = false;
     if (n > 0) {
@@ -1826,6 +1828,7 @@ async function chooseProjectFolder(preset = null) {
     if (takeOver) snap.entries = await copyEntriesIntoFolder(store, snap.entries);
     try { await store.saveProject(serializeProject({ ...snap, settings: { taxonomyLang: state.taxonomyLang } }, meta)); }
     catch (e) { await appAlert(`Could not write to “${handle.name}”: ${e?.message || e}`, { title: 'Folder error' }); return; }
+    if (isLite() && nFiles && !takeOver) { try { sessionStorage.setItem(NEW_FOLDER_KEY, store.rootPath); } catch { /* the empty Browse offers it as well */ } }
   }
   await rememberFolder(handle);
   await spaces?.flush();
@@ -4181,6 +4184,7 @@ function openCatalogRowId() {
 const viewListHost = document.createElement('div');
 viewListHost.className = 'space-fill';
 let mountViewList = () => {};
+let importProjectFolder = () => {};
 let _embedMapOpened = false;
 /** Store size the hosted map was last loaded for (null: not read yet). */
 let _embedStoreKey = null;
@@ -4352,6 +4356,7 @@ if (isLite()) {
       clips: clipPlayer,
       view: catalogView ?? undefined,
       revealPart: (k) => void spaces?.reveal(`lib-${k}`),
+      folderFiles: async () => (await projectStore?.listAudio?.())?.length ?? 0,
       openRecording: async (path, row) => {
         const entry = await openCatalogRecording(path, () => spaces?.reveal('editor'));
         if (entry) noteOpened(row, entry);
@@ -4368,6 +4373,7 @@ if (isLite()) {
       ensureJobs();
     }
   };
+  importProjectFolder = () => { mountLibraryPanel(); libView?.importFolder(libRoot()); };
   openCatalogRecordingById = async (id) => {
     const entry = await openCatalogRecording(catalogRowPath(libRoot(), id));
     if (entry) noteOpened({ id }, entry);
@@ -4390,7 +4396,7 @@ if (isLite()) {
   mountViewList = async () => {
     if (viewList) return;
     if (!catalogView) {
-      viewListHost.innerHTML = '<p class="lib-hint space-hint">Import recordings into the library (Browse) to go through them here one by one, with done / open state.</p>';
+      viewListHost.innerHTML = '<p class="lib-hint space-hint">No recordings yet. Add them in Browse, then go through them here one by one.</p>';
       return;
     }
     const { ViewList } = await import('../../ui/panels/library/view-list.ts');
@@ -6184,7 +6190,6 @@ async function installLiteSpaces() {
     .filter((p) => p.id !== 'library')   // the library is the Browse space
     .sort((a, b) => dockRank(a.id) - dockRank(b.id));
   const sideIds = sidePanels.map((p) => DOCK_ID[p.id] || p.id);
-  const hasCatalog = !!catalogView;
   let shell;
   try {
     shell = await SpacesShell.create({
@@ -6223,8 +6228,8 @@ async function installLiteSpaces() {
             upload: { ref: 'analyse', dir: 'within' },
           },
           // A catalog project lists its recordings in View; Upload (Xeno-canto) only when asked for.
-          front: [hasCatalog ? 'view-list' : 'files', 'suggestions', 'analyse'],
-          onDemand: hasCatalog ? ['upload'] : [],
+          front: [root ? 'view-list' : 'files', 'suggestions', 'analyse'],
+          onDemand: root ? ['upload'] : [],
         // The lower right group folds to its tabs (B6); a click on a tab opens it.
         collapsible: ['analyse'], startCollapsed: ['analyse'] },
         { id: 'embeddings', title: 'Embeddings', icon: ChartScatter, panels: ['embeddings'], optional: true },
@@ -6332,6 +6337,8 @@ function reviewSpace() {
     _reviewView = new ReviewView({
       root,
       runs: () => invoke('review_runs', { projectRoot: root(), filter: f() }),
+      run: () => void runBirdnetOnView?.(),
+      running: () => _birdnetProgress,
       species: (runId, minScore) => invoke('review_species', { projectRoot: root(), filter: f(), runId, minScore }),
       tiles: (runId, cls, band, offset, limit) => invoke('review_tiles', { projectRoot: root(), filter: f(), runId, class: cls, band, offset, limit }),
       histogram: (runId, cls, bins) => invoke('review_histogram', { projectRoot: root(), filter: f(), runId, class: cls, bins }),
@@ -6352,14 +6359,14 @@ function reviewSpace() {
   return _reviewViewP;
 }
 
-/** The Review tab shows once a run has detections in the project (badge: open ones of the newest run in the view). */
+/** The Review tab shows once the project has recordings (badge: open ones of the newest run in the view). */
 async function checkReviewAvailable() {
   if (!catalogView || !spaces) return;
   try {
     const { invoke } = await import('@tauri-apps/api/core');
     const runs = await invoke('review_runs', { projectRoot: catalogView.projectRoot, filter: catalogView.filter || {} });
+    if (runs.length || catalogView.allTotal > 0) spaces.setAvailable('review');
     if (!runs.length) return;
-    spaces.setAvailable('review');
     const open = runs[0].open;
     spaces.setSpaceBadge?.('review', open ? (open > 999 ? `${Math.round(open / 1000)} k` : String(open)) : '');
   } catch (e) { console.warn('[review] runs', e); }
@@ -6619,6 +6626,7 @@ async function installTopMenus(shell) {
 
 // ── Lite: task queue ("Run BirdNET on view", phase 4) ──
 let runBirdnetOnView = null;
+let _birdnetProgress = null;   // "BirdNET 34 / 160" while a run goes on
 let jobsAnchor = null;       // top-bar button the Tasks chip goes before
 let jobsInstalled = false;
 /** Install the task queue once there is a catalog: at start, or after the first import. */
@@ -6628,7 +6636,7 @@ function ensureJobs() {
   void installJobs(jobsAnchor).catch((e) => { jobsInstalled = false; console.warn('[jobs] not available:', e); });
 }
 async function installJobs(beforeEl) {
-  const [{ JobsChip, openRunDialog }, { endText }, { invoke }, { listen }] = await Promise.all([
+  const [{ JobsChip, openRunDialog }, { chipText, endText }, { invoke }, { listen }] = await Promise.all([
     import('../../ui/components/jobs/jobs-chip.ts'), import('../lite/jobs.ts'),
     import('@tauri-apps/api/core'), import('@tauri-apps/api/event'),
   ]);
@@ -6642,6 +6650,8 @@ async function installJobs(beforeEl) {
   await listen('lite-jobs', ({ payload }) => {
     if (payload.projectRoot !== root()) return;
     chip.update(payload);
+    _birdnetProgress = payload.status === 'queued' ? 'BirdNET is waiting to start' : chipText(payload);
+    _reviewView?.jobChanged();
     const msg = endText(payload);
     if (msg) {
       selectionMeta.textContent = msg;
@@ -6673,6 +6683,7 @@ async function installJobs(beforeEl) {
   // jobs a quit interrupted continue
   invoke('jobs_resume', { projectRoot: root() }).catch(() => {});
   void checkReviewAvailable();
+  catalogView?.subscribe((c) => { if (c === 'ready' && catalogView.allTotal > 0) spaces?.setAvailable('review'); });
 }
 
 // ── Lite: Ctrl K search for species, recordings, actions and panels (Annotate v2, mockup B3) ──
@@ -7729,6 +7740,11 @@ if (_restoredFromProject && !_hasXcParam && !_liteInitialLaunch.length) {
   else recordingManager.setActive(null);
 }
 // Lite: nothing to come back to → start screen instead of an empty editor.
+if (spaces && projectKind === 'folder') {
+  let fresh = null;
+  try { fresh = sessionStorage.getItem(NEW_FOLDER_KEY); sessionStorage.removeItem(NEW_FOLDER_KEY); } catch { /* ignore */ }
+  if (fresh && fresh === projectStore?.rootPath) void spaces.show('browse').then(() => importProjectFolder());
+}
 if (spaces && projectKind !== 'folder' && !recordingManager.getActive() && !recordingManager.getAll().length && !_hasXcParam && !_liteInitialLaunch.length) void openHome();
 // Lite asks for the author details when they are first needed (upload). The phone UI is a viewer: no labeling setup wizard or project-folder prompt there.
 setTimeout(() => { if (mobileApp.isActive || isLite()) return; if (_onboardingAtStart) runOnboarding(); else maybeShowProjectFolderModal(); }, 400);

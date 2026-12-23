@@ -64,13 +64,20 @@
 .lib-part--recordings .lib-head {
   gap: 8px; padding: 4px 10px; white-space: nowrap;
   .lib-stats { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-  .lib-spacer { display: none; }
-  .lib-viewswitch button { white-space: nowrap; }
-  // Map and statistics are panels of their own here.
-  [data-act="open-map"], [data-act="open-stats"] { display: none; }
+  .lib-spacer { flex: 1; }
+  &:has(.lib-stats.is-message) .lib-spacer { display: none; }
+  .lib-viewswitch button, .lib-seg button { white-space: nowrap; padding-inline: 8px; }
+  .lib-seg-label { display: none; }
+  .lib-zoom { display: inline-flex; input { width: 76px; } }
+  // Map and statistics are panels of their own here; sites and checksums are under ⋯.
+  [data-act="open-map"], [data-act="open-stats"], [data-act="open-entities"] { display: none; }
+  .lib-more { min-width: 28px; font-size: 15px; line-height: 1; }
   // The view bar above the spaces shows the count; the line stays for messages (errors, analysis).
   .lib-stats:not(.is-message) { display: none; }
 }
+
+.lib-part--recordings { container-type: inline-size; }
+@container (max-width: 610px) { .lib-part--recordings .lib-head .lib-zoom { display: none; } }   // Table | Tiles, range, ⋯ and Add fit one line
 
 // ── Dock theme: dockview variables on the SignaVis tokens ───────────
 .dockview-theme-signavis {
@@ -161,8 +168,9 @@ body.lite-editor-chrome .daw-shell > .statusbar:not(:has(.statusbar-channel-sele
   button { border: 0; background: none; color: inherit; cursor: pointer; padding: 0 2px; font-size: 14px; }
 }
 .view-bar-save, .view-bar-run { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
-// The recordings panel shows no chips of its own then; in table mode its bar row would be empty.
-.lib-part--recordings:not(.lib--tiles) .lib-tilebar { display: none; }
+// The recordings panel shows no chips of its own then, and its tile settings are in the header line.
+.lib-part--recordings .lib-tilebar { display: none; }
+.lib-part--recordings:not(.lib--tiles) { .lib-seg, .lib-zoom { display: none; } }
 
 // Former sidebar tabs as Annotate panels (Labels, Analyse, Properties, …): fill the panel, scroll inside.
 .space-side { flex: 1; min-width: 0; height: 100%; }
@@ -411,7 +419,7 @@ body.lite-editor-chrome .main-area { container-type: inline-size; }
   &.on { background: rgba(56,189,248,.14); border-color: rgba(56,189,248,.5); color: #7dd3fc; } }
 .rcmp-foot { display: flex; align-items: center; gap: 10px; padding: 0 12px; border-top: 1px solid var(--color-border); background: var(--color-bg-surface); }
 .rcmp-foot-r { margin-left: auto; display: flex; gap: 8px; }
-.spaces-tab-badge { font-style: normal; font-size: 10.5px; font-weight: 700; margin-left: 6px; padding: 1px 6px; border-radius: 8px;
+.spaces-tab-badge { font-style: normal; white-space: nowrap; font-size: 10.5px; font-weight: 700; margin-left: 6px; padding: 1px 6px; border-radius: 8px;
   background: rgba(245,158,11,.18); color: #e7a33a; }
 
 // Checkboxes: WebKitGTK draws an unchecked box as a white square, which reads as checked on dark panels.

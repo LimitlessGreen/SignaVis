@@ -41,6 +41,8 @@ export interface MapDialogOptions {
     onSpecies?: (cls: string, runId: number | null, minScore: number) => void;
     /** Positions changed (track import/delete). */
     onChanged: () => void;
+    /** Open "Sites & recorders" (offered while there are no positions). */
+    onSites?: () => void;
     /** Placed in a panel (Lite spaces): map only, area and tracks behind small buttons on it. */
     panel?: boolean;
     /** Area filter in force, drawn as a dashed rectangle. */
@@ -254,9 +256,17 @@ export class MapDialog {
         const none = !d.sites.length && !d.withOwnPosition;
         let hint = this.el.querySelector<HTMLElement>('.lib-map-empty');
         if (none && !hint) {
-            hint = document.createElement('p');
+            hint = document.createElement('div');
             hint.className = 'lib-map-empty';
-            hint.textContent = 'No positions yet. Enter coordinates under “Sites & recorders…”, or add a GPS track.';
+            hint.innerHTML = '<b>No positions yet</b><span>Give the sites coordinates, or add a GPS track under “Birds & tracks”.</span>';
+            if (this.#o.onSites) {
+                const b = document.createElement('button');
+                b.type = 'button';
+                b.className = 'btn btn--sm';
+                b.textContent = 'Sites & recorders…';
+                b.addEventListener('click', () => this.#o.onSites!());
+                hint.appendChild(b);
+            }
             this.#map.getContainer().parentElement!.appendChild(hint);
         }
         if (hint) hint.hidden = !none;

@@ -14,6 +14,8 @@ export type AddWay = { kind: 'folder'; path?: string } | { kind: 'webdav' } | { 
 
 export interface AddRecordingsOptions {
     onPick: (way: AddWay) => void;
+    /** The project folder itself holds this many audio files that are not in the catalog: offered first. */
+    here?: { path: string; files: number } | null;
 }
 
 export class AddRecordings {
@@ -26,7 +28,13 @@ export class AddRecordings {
         this.#o = o;
         this.el = document.createElement('div');
         this.el.className = 'lib-add';
+        const n = o.here?.files ?? 0;
         this.el.innerHTML = `
+          ${n ? `<button class="lib-add-here" data-act="add-here">
+              <span><b>${n.toLocaleString()} audio file${n === 1 ? '' : 's'} in this project folder</b>
+              <span>Read ${n === 1 ? 'it' : 'them'} in to see spectrograms, run BirdNET and review. ${n === 1 ? 'It stays' : 'They stay'} where ${n === 1 ? 'it is' : 'they are'}.</span></span>
+              <span class="btn btn--primary">Add ${n === 1 ? 'it' : 'them'}…</span></button>
+            <p class="lib-hint">or from somewhere else</p>` : ''}
           <div class="lib-add-ways">
             <button class="lib-add-card" data-way="folder">
               <span class="lib-add-icon" aria-hidden="true">🗀</span>
@@ -68,7 +76,8 @@ export class AddRecordings {
             return;
         }
         const act = t.closest<HTMLElement>('[data-act]')?.dataset.act;
-        if (act === 'add-folder') {
+        if (act === 'add-here') this.#pick({ kind: 'folder', path: this.#o.here!.path });
+        else if (act === 'add-folder') {
             const p = await pickFolder('Folder to import');
             if (p) this.#pick({ kind: 'folder', path: p });
         } else if (act === 'add-zip') {
@@ -86,6 +95,7 @@ export class AddRecordings {
             const zone = this.el.querySelector<HTMLElement>('.lib-add-drop')!;
             const un = await getCurrentWebview().onDragDropEvent((ev) => {
                 if (!this.el.isConnected) { this.dispose(); return; }
+                if (!this.el.offsetParent) return;   // another space is shown: the drop is not meant for this
                 const p = ev.payload;
                 zone.classList.toggle('is-over', p.type === 'over' || p.type === 'enter');
                 if (p.type === 'leave') zone.classList.remove('is-over');

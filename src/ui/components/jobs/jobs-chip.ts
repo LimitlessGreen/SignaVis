@@ -120,9 +120,9 @@ export function openRunDialog(o: RunDialogOptions): Promise<BirdnetParams | null
         const dialog = el('div', 'app-modal app-dialog jobs-run');
         dialog.setAttribute('role', 'dialog');
         backdrop.append(dialog);
-        dialog.append(el('h3', 'modal-title', 'Run BirdNET on the view'));
+        dialog.append(el('h3', 'modal-title', `Run BirdNET on ${o.count.toLocaleString('en-US')} recording${o.count === 1 ? '' : 's'}`));
         dialog.append(el('p', 'app-dialog-text',
-            `${o.count.toLocaleString('en-US')} recording${o.count === 1 ? '' : 's'} (${o.label}). Runs in the background; recordings already analysed with the same settings are skipped.`));
+            `${o.label[0].toUpperCase()}${o.label.slice(1)}. It runs in the background; recordings already analysed with the same settings are skipped.`));
         const form = el('div', 'jobs-run-form');
         const mc = el('input', 'input');
         mc.type = 'number'; mc.min = '0.01'; mc.max = '1'; mc.step = '0.05'; mc.value = String(BIRDNET_DEFAULTS.minConfidence);
