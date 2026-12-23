@@ -6234,6 +6234,12 @@ async function installLiteSpaces() {
     flush: async () => projectAutosaver?.flush(), reveal: (id) => void spaces?.reveal(id), status: (t) => { selectionMeta.textContent = t; }, player, addLabels: addFoundLabels,
     openRow: () => { const id = openCatalogRowId(); return id == null ? null : { id, name: (recordingManager.getActive()?.path || fileLabel.textContent || '').split('/').pop().trim() }; },
     selectedLabel: () => state.labels.find((l) => l.id === player._activeLabelId) || null,
+    openName: () => (recordingManager.activeId ? recordingManager.getActive()?.filename || 'recording' : null),
+    resolve: (name) => {
+      const rec = taxonomy.data && (taxonomy.resolve(name) || taxonomy.byCommonName(name));
+      return rec?.s ? { scientific: rec.s, label: localizeSpeciesName(rec.s, rec.s) } : null;
+    },
+    layer: () => activeLayerId(state.labelSets), writeLabels: writeCatalogLabels, runsChanged: runsChangedInCatalog, alert: (t, title) => appAlert(t, { title }), confirm: (t, title, okLabel) => appConfirm(t, { title, okLabel, danger: true }),
   });
   const pageBar = document.createElement('div');   // the pages, in the middle of the status bar
   pageBar.className = 'page-bar';
@@ -6394,6 +6400,7 @@ function reviewSpace() {
       root,
       runs: () => invoke('review_runs', { projectRoot: root(), filter: f() }),
       run: () => void runBirdnetOnView?.(),
+      deleteRun: (id, label) => void workbench?.deleteRun(id, label),
       running: () => _birdnetProgress,
       species: (runId, minScore) => invoke('review_species', { projectRoot: root(), filter: f(), runId, minScore }),
       tiles: (runId, cls, band, offset, limit) => invoke('review_tiles', { projectRoot: root(), filter: f(), runId, class: cls, band, offset, limit }),
@@ -6477,6 +6484,41 @@ async function decideInReview(logic, invoke, dets, d, note) {
   showUndoToast(`${what} ${n} suggestion${n === 1 ? '' : 's'}`, step.run);
   catalogView?.catalogChanged?.();
   return touched.length;
+}
+
+/** File dialog of the page; several files. */
+function pickFiles(accept, then) {
+  const input = document.createElement('input');
+  input.type = 'file'; input.multiple = true; input.accept = accept;
+  input.onchange = () => void then([...input.files]);
+  input.click();
+}
+
+/** Own labels written straight to the catalog (imported tables), with undo. */
+async function writeCatalogLabels(add, what) {
+  const { invoke } = await import('@tauri-apps/api/core');
+  const root = catalogView?.projectRoot;
+  if (!root) return;
+  await projectAutosaver?.flush();
+  if (projectAutosaver?.hasUnsavedChanges) throw new Error('Changes in the editor could not be saved, so nothing was imported. Solve that first, then try again.');
+  const change = async (rows, remove) => {
+    await invoke('catalog_review_apply', { projectRoot: root, setUid: 'own', setName: 'Mine', remove, add: rows, reviews: [] });
+    await reloadProjectRecordings();
+    catalogView?.catalogChanged();
+    void catalogView?.reload();
+    workbench?.refresh();
+  };
+  await change(add, []);
+  selectionMeta.textContent = what;
+  showUndoToast(what, () => void projectAutosaver?.flush().then(() => change([], add.map(([, r]) => r.uid))));
+}
+
+/** A run came or went: facets, suggestions in the editor, Review and the pages that offer runs. */
+function runsChangedInCatalog() {
+  catalogView?.catalogChanged();
+  void catalogView?.reload();
+  void refreshRunsFromCatalog();
+  void checkReviewAvailable().then(() => _reviewView?.refresh());
 }
 
 /** Project recordings whose labels may have changed in the catalog: take its state into the editor. */
@@ -6675,6 +6717,7 @@ async function installTopMenus(shell) {
     'open-file': () => openFile(), quit: () => void liteMenuAction('quit'),
     recent: (i) => void openLiteRecent(Number(i)),
     'recent-clear': () => { saveRecent(_lsLite, []); liteRecentSync(); },
+    'import-tables': () => pickFiles('.txt,.csv,.tsv', (files) => workbench?.importTables(files)),
     'export:raven': () => ravenExport.download(), 'export:raven-all': () => void ravenExport.writeToFolder(),
     'export:json': () => downloadLabelsJson(), 'export:copy-json': () => void copyLabelsJson(),
     search: () => document.querySelector('.top-search-btn')?.click(),
@@ -6749,11 +6792,7 @@ async function installJobs(beforeEl) {
     if (msg) {
       selectionMeta.textContent = msg;
       if (!makesDetections(payload.kind)) return;
-      // new detections: facets ("Detected …"), suggestions
-      catalogView?.catalogChanged();
-      void catalogView?.reload();
-      void refreshRunsFromCatalog();
-      void checkReviewAvailable().then(() => _reviewView?.refresh());
+      runsChangedInCatalog();
     }
   });
   runBirdnetOnView = async () => {

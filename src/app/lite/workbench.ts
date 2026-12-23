@@ -14,6 +14,7 @@ import type { SoundscapeView } from '../../ui/panels/soundscape/soundscape-view.
 import type { DeliverView } from '../../ui/panels/deliver/deliver-view.ts';
 import type { DetectorPanel } from '../../ui/panels/detector-panel.ts';
 import type { CallSource } from './calls-analysis.ts';
+import type { LabelRow } from '../../domain/project/catalogLabels.ts';
 import type { ClipPlayer } from '../clip-player.ts';
 import type { PanelDef } from './spaces.ts';
 import type { SpaceDef } from './spaces-state.ts';
@@ -36,8 +37,19 @@ export interface WorkbenchApp {
     /** Editor: its player, the open recording in the catalog, the selected label, new own labels. */
     player: any;
     openRow(): { id: number; name: string } | null;
+    /** Name of the recording in the editor. */
+    openName(): string | null;
     selectedLabel(): any | null;
-    addLabels(labels: { start: number; end: number; freqMin: number; freqMax: number; label: string }[], what: string): number;
+    /** Name in a table → species. */
+    resolve(name: string): { scientific: string; label: string } | null;
+    layer(): string;
+    /** Own labels of the catalog changed at once, with undo. */
+    writeLabels(rows: [number, LabelRow][], what: string): Promise<void>;
+    /** A run was added or removed. */
+    runsChanged(): void;
+    alert(text: string, title: string): Promise<unknown>;
+    confirm(text: string, title: string, ok: string): Promise<boolean>;
+    addLabels(labels: { start: number; end: number; freqMin?: number; freqMax?: number; label: string }[], what: string): number;
 }
 
 export class Workbench {
@@ -124,6 +136,7 @@ export class Workbench {
                 activity: (source, top) => catalogApi.analysisActivity(...at(), source, top),
                 measure: (source, floorHz) => this.start('measure', { source, floorHz }),
                 measuring: () => this.#busy('measure'),
+                deleteRun: (id, label) => void this.deleteRun(id, label),
                 name: o.name,
                 open: (c) => { clips.stop(); o.open(c.recordingId, c.t0, c.t1); },
                 save: async (name, text) => { await o.save(name, text, 'text/csv'); },
@@ -190,6 +203,31 @@ export class Workbench {
             });
         })());
     }
+    /** Remove a run after asking. */
+    async deleteRun(id: number, label: string) {
+        const o = this.#o;
+        if (!await o.confirm(`Delete the run “${label}” with all its suggestions and what was decided on them? Labels you accepted stay.`, 'Delete run', 'Delete')) return;
+        try { await catalogApi.deleteRun(this.#view().projectRoot, id); o.runsChanged(); this.refresh(); o.status(`Run “${label}” deleted`); } catch (e) { await o.alert(String((e as Error)?.message || e), 'Delete run'); }
+    }
+
+    /** File › Import › Tables of calls: Raven, Audacity, Kaleidoscope, BirdNET, CSV. */
+    async importTables(files: File[]) {
+        const { importTables } = await import('./table-import.ts');
+        const o = this.#o, root = o.view()?.projectRoot ?? null;
+        try {
+            await importTables(files, {
+                root, openName: root ? null : o.openName(),
+                match: (names) => catalogApi.matchFiles(root!, names),
+                own: async () => { await o.flush(); return (await catalogApi.analysisCalls(root!, {}, { kind: 'labels' }, 0, 10_000_000)).calls; },
+                resolve: o.resolve, layer: o.layer,
+                addLabels: (rows, what) => o.writeLabels(rows, what),
+                addToOpen: (labels, what) => { o.addLabels(labels, `${what} table`); },
+                addRun: async (name, items) => { await catalogApi.importRun(root!, name, items); o.runsChanged(); },
+                say: o.status, alert: (t) => o.alert(t, 'Import'),
+            });
+        } catch (e) { await o.alert(String((e as Error)?.message || e), 'Import'); }
+    }
+
     /** Another recording is open in the editor. */
     recordingChanged() { void this.#detector?.then((v) => v.changed()); }
 
@@ -221,6 +259,9 @@ export class Workbench {
         if (space === 'soundscape') void this.soundscape().then((v) => v.shown());
         if (space === 'deliver') void this.deliver().then((v) => v.shown());
     }
+
+    /** Labels or runs changed outside: the shown page reads again. */
+    refresh() { this.shown(this.#shown); }
 
     #shown = '';
     #key = '';

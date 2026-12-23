@@ -143,6 +143,12 @@ export const catalogApi = {
         call<{ template: Template; matches: TemplateMatch[] }>('template_preview', { projectRoot, file: { recordingId }, t0, t1, f0, f1, minScore }),
     exportPreview: (projectRoot: string, filter: CatalogFilter, what: ExportWhat, name: string) =>
         call<ExportPreview>('export_preview', { projectRoot, filter, what, name }),
+    /** Recordings meant by names or paths in other programs' tables. */
+    matchFiles: (projectRoot: string, files: string[]) => call<(number | null)[]>('catalog_match_files', { projectRoot, files }),
+    deleteRun: (projectRoot: string, runId: number) => call<number>('catalog_delete_run', { projectRoot, runId }),
+    /** Suggestions of another program as a run. */
+    importRun: (projectRoot: string, name: string, items: [number, { t0: number; t1: number; f0: number | null; f1: number | null; class: string; score: number }[]][]) =>
+        call<number>('catalog_import_run', { projectRoot, name, items }),
     recordingDatasets: (projectRoot: string, recordingId: number) => call<Membership[]>('catalog_recording_datasets', { projectRoot, recordingId }),
 };
 

@@ -11,6 +11,7 @@
 import { bands, hitRate, inBand, pct, runLabel, tileTime, tileTop, verdict, type Band, type ReviewDet } from '../../../app/review-logic.ts';
 import type { ClipPlayer } from '../../../app/clip-player.ts';
 import { heatLut, moveIndex, thumbPixels } from '../../../domain/catalog/thumb-grid.ts';
+import { showContextMenu } from '../../components/context-menu/context-menu.ts';
 
 export interface ViewRun { id: number; uid: string; kind: string; model: string; paramsJson: string | null; recordings: number; detections: number; open: number }
 export interface SpeciesRow { class: string; detections: number; recordings: number; open: number; accepted: number; rejected: number; unsure: number; maxScore: number }
@@ -23,6 +24,8 @@ export interface ReviewApi {
     /** Project folder. */
     root(): string;
     runs(): Promise<ViewRun[]>;
+    /** Ask and remove a run. */
+    deleteRun?(id: number, label: string): void;
     /** Start BirdNET on the recordings shown (offered while there is no run). */
     run?(): void;
     /** Progress of a run that is going on ("BirdNET 34 / 160"), or null. */
@@ -304,6 +307,14 @@ export class ReviewView {
             void this.#loadSpecies(true);
         });
         tool.appendChild(sel);
+        const run = this.#run;
+        if (run && this.#api.deleteRun) {
+            const more = h('button', 'rv5-more', '⋯') as HTMLButtonElement;
+            more.type = 'button';
+            more.title = 'This run';
+            more.addEventListener('click', () => { const r = more.getBoundingClientRect(); showContextMenu({ x: r.left, y: r.bottom + 4, items: [{ label: 'Delete this run…', danger: true, action: () => this.#api.deleteRun!(run.id, runLabel(run)) }] }); });
+            tool.appendChild(more);
+        }
         el.appendChild(tool);
         const list = h('div', 'rv5-splist');
         this.#species.forEach((s, i) => {

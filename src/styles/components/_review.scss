@@ -18,6 +18,7 @@
   color: var(--color-text-secondary); flex-wrap: wrap; }
 .rv5-viewn { color: var(--color-text-secondary); }
 .rv5-run { flex: 1; min-width: 0; font-size: 11px; }
+.rv5-more { width: 26px; height: 26px; border: 1px solid var(--color-border); border-radius: 5px; background: none; color: inherit; cursor: pointer; &:hover { border-color: var(--color-text-secondary); } }
 .rv5-splist { flex: 1 1 0; overflow: auto; }
 .rv5-sprow { display: grid; grid-template-columns: 10px 1fr auto; gap: 8px; align-items: center; width: 100%; padding: 6px 10px;
   border: 0; border-bottom: 1px solid var(--color-border); background: none; color: inherit; text-align: left; cursor: pointer; font-size: 12px;

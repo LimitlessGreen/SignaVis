@@ -119,6 +119,19 @@ pub fn store_results(cat: &mut Catalog, run_id: i64, recording_id: i64, dets: &[
     Ok(())
 }
 
+/// Remove a run with its detections, their review states and measurements. Labels that accepted
+/// one of them stay. Returns the number of detections removed.
+pub fn delete_run(cat: &mut Catalog, run_id: i64) -> Result<usize> {
+    let tx = cat.conn.transaction()?;
+    tx.execute("UPDATE label SET detection_id = NULL WHERE detection_id IN (SELECT id FROM detection WHERE run_id = ?1)", [run_id])?;
+    tx.execute("UPDATE label SET run_id = NULL WHERE run_id = ?1", [run_id])?;
+    tx.execute("DELETE FROM call_measure WHERE item IN (SELECT 'd:' || id FROM detection WHERE run_id = ?1)", [run_id])?;
+    let n = tx.execute("DELETE FROM detection WHERE run_id = ?1", [run_id])?;
+    tx.execute("DELETE FROM run WHERE id = ?1", [run_id])?;
+    tx.commit()?;
+    Ok(n)
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunInfo {
@@ -298,5 +311,23 @@ mod fk_tests {
         cat.conn.execute("DELETE FROM run WHERE id = ?1", [run]).unwrap();
         let left: i64 = cat.conn.query_row("SELECT (SELECT COUNT(*) FROM run_coverage) + (SELECT COUNT(*) FROM detection)", [], |r| r.get(0)).unwrap();
         assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn a_deleted_run_leaves_the_labels() {
+        let mut cat = Catalog::open_in_memory().unwrap();
+        let run = ensure_run(&cat, &RunSpec { kind: "detector".into(), model: "m".into(), model_version: None, params_json: "{}".into() }).unwrap();
+        cat.conn.execute("INSERT INTO recording(uid, source) VALUES ('r', 'url')", []).unwrap();
+        let rec = cat.conn.last_insert_rowid();
+        store_results(&mut cat, run, rec, &[Det { t0: 0.0, t1: 3.0, f0: None, f1: None, class: "x".into(), score: 0.5 }]).unwrap();
+        let det: i64 = cat.conn.query_row("SELECT id FROM detection", [], |r| r.get(0)).unwrap();
+        cat.conn.execute("INSERT INTO call_measure(item, box, v) VALUES ('d:' || ?1, 'b', 1), ('l:a', 'b', 1)", [det]).unwrap();
+        cat.conn.execute("INSERT INTO label_set(uid, name, kind, created_at, updated_at) VALUES ('own', 'Mine', 'annotation', 0, 0)", []).unwrap();
+        cat.conn.execute("INSERT INTO label(uid, label_set_id, recording_id, t0, t1, class, polarity, source, run_id, detection_id, created_at, updated_at)
+                          VALUES ('a', last_insert_rowid(), ?1, 0, 3, 'x', 'present', 'accepted', ?2, ?3, 0, 0)", params![rec, run, det]).unwrap();
+        assert_eq!(delete_run(&mut cat, run).unwrap(), 1);
+        let left: (i64, i64, i64, Option<i64>) = cat.conn.query_row("SELECT (SELECT COUNT(*) FROM run), (SELECT COUNT(*) FROM call_measure), (SELECT COUNT(*) FROM label), run_id FROM label",
+            [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap();
+        assert_eq!(left, (0, 1, 1, None));
     }
 }

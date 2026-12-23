@@ -86,6 +86,7 @@ export function menuBar(c: MenuBarContext): BarMenu[] {
         { id: 'project:add-xc', label: 'Xeno-canto recording…', hint: 'number or link' },
         sep,
         { label: 'Import', submenu: [
+            { id: 'import-tables', label: 'Tables of calls…', hint: 'Raven, Kaleidoscope, CSV' },
             { id: 'project:import-labels', label: 'Labels…', hint: 'Annota JSON' },
         ] },
         { label: 'Export', submenu: [

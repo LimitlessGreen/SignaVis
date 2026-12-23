@@ -622,6 +622,33 @@ pub async fn catalog_ids_for_paths(state: tauri::State<'_, CatalogState>, projec
     blocking(move || aw_catalog::recordings_by_paths(&*cat.lock().map_err(err)?, &paths, &machine_name()).map_err(err)).await
 }
 
+/// Recordings meant by file names or paths of another program's table (null: unknown or several).
+#[tauri::command]
+pub async fn catalog_match_files(state: tauri::State<'_, CatalogState>, project_root: String, files: Vec<String>) -> Result<Vec<Option<i64>>, String> {
+    let cat = state.get(&project_root)?;
+    blocking(move || aw_catalog::match_files(&*cat.lock().map_err(err)?, &files).map_err(err)).await
+}
+
+/// Remove a run and its detections (labels stay).
+#[tauri::command]
+pub async fn catalog_delete_run(state: tauri::State<'_, CatalogState>, project_root: String, run_id: i64) -> Result<usize, String> {
+    let cat = state.get(&project_root)?;
+    blocking(move || aw_catalog::runs::delete_run(&mut *cat.lock().map_err(err)?, run_id).map_err(err)).await
+}
+
+/// Detections of another program as a run: replaces what the run has for these recordings.
+#[tauri::command]
+pub async fn catalog_import_run(state: tauri::State<'_, CatalogState>, project_root: String, name: String, items: Vec<(i64, Vec<aw_catalog::runs::Det>)>) -> Result<usize, String> {
+    let cat = state.get(&project_root)?;
+    blocking(move || {
+        let c = &mut *cat.lock().map_err(err)?;
+        let spec = aw_catalog::runs::RunSpec { kind: "imported".into(), model: name, model_version: None, params_json: "{}".into() };
+        let run = aw_catalog::runs::ensure_run(c, &spec).map_err(err)?;
+        for (rec, dets) in &items { aw_catalog::runs::store_results(c, run, *rec, dets).map_err(err)?; }
+        Ok(items.iter().map(|(_, d)| d.len()).sum())
+    }).await
+}
+
 /// Replace the own labels of each given recording (see aw_catalog::labels). Per item: stored or not.
 #[tauri::command]
 pub async fn catalog_labels_put(

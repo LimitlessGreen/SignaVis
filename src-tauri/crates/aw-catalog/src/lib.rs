@@ -397,6 +397,19 @@ mod tests {
     use chrono::TimeZone;
 
     #[test]
+    fn files_of_tables_are_found_by_path_name_or_stem() {
+        let mut cat = Catalog::open_in_memory().unwrap();
+        let root = cat.add_root("birds", "referenced", "m", "/x").unwrap();
+        for p in ["2024/A/x.wav", "2024/B/x.wav", "2024/A/y.WAV", "z.v2.flac"] {
+            cat.conn.execute("INSERT INTO asset(uid, root_id, rel_path, size, mtime) VALUES (?1, ?2, ?1, 1, 0)", params![p, root]).unwrap();
+            cat.conn.execute("INSERT INTO recording(uid, asset_id, source) VALUES (?1, last_insert_rowid(), 'file')", [p]).unwrap();
+        }
+        let id = |p: &str| cat.conn.query_row("SELECT r.id FROM recording r JOIN asset a ON a.id = r.asset_id WHERE a.rel_path = ?1", [p], |r| r.get::<_, i64>(0)).unwrap();
+        let got = match_files(&cat, &["D:\\old\\B\\x.wav", "x.wav", "Y", "y.wav", "z.v2", "z.v2.wav", "q.wav", ""].map(String::from)).unwrap();
+        assert_eq!(got, vec![Some(id("2024/B/x.wav")), None, Some(id("2024/A/y.WAV")), Some(id("2024/A/y.WAV")), Some(id("z.v2.flac")), Some(id("z.v2.flac")), None, None]);
+    }
+
+    #[test]
     fn old_catalog_gets_new_columns() {
         let path = std::env::temp_dir().join(format!("aw-migrate-{}.sqlite", std::process::id()));
         let _ = std::fs::remove_file(&path);
@@ -523,6 +536,34 @@ pub fn recordings_by_paths(cat: &Catalog, paths: &[String], machine: &str) -> Re
         }
     }
     Ok(out)
+}
+
+/// Recordings that tables of other programs mean, by what they say about the file: a path of any
+/// computer, a name, or a name without its ending. Of several recordings with the name the one whose
+/// folders agree from the end on wins; None when unknown or still several.
+pub fn match_files(cat: &Catalog, files: &[String]) -> Result<Vec<Option<i64>>> {
+    let clean = |p: &str| p.replace('\\', "/").to_lowercase();
+    let stem = |n: &str| n.rsplit_once('.').filter(|(s, e)| !s.is_empty() && matches!(*e, "wav" | "wave" | "flac" | "mp3" | "ogg" | "opus" | "m4a" | "aac" | "aif" | "aiff" | "wma" | "webm" | "zc"))
+        .map_or(n.to_string(), |(s, _)| s.to_string());
+    let mut by_stem: HashMap<String, Vec<(String, i64)>> = HashMap::new();
+    let mut st = cat.conn.prepare("SELECT r.id, o.name || '/' || a.rel_path FROM recording r JOIN asset a ON a.id = r.asset_id JOIN root o ON o.id = a.root_id")?;
+    for row in st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))? {
+        let (id, p) = row?;
+        let p = clean(&p);
+        by_stem.entry(stem(p.rsplit('/').next().unwrap_or(&p))).or_default().push((p, id));
+    }
+    Ok(files.iter().map(|f| {
+        let f = clean(f.trim());
+        let name = f.rsplit('/').next().unwrap_or(&f);
+        if name.is_empty() { return None; }
+        let list = by_stem.get(&stem(name)).or_else(|| by_stem.get(name))?;
+        // folders in common, counted from the file on
+        let agree = |p: &str| p.rsplit('/').skip(1).zip(f.rsplit('/').skip(1)).take_while(|(a, b)| a == b).count();
+        let ext = |p: &str| usize::from(p.ends_with(name));
+        let best = list.iter().map(|(p, _)| (agree(p), ext(p))).max()?;
+        let mut hits = list.iter().filter(|(p, _)| (agree(p), ext(p)) == best);
+        match (hits.next(), hits.next()) { (Some((_, id)), None) => Some(*id), _ => None }
+    }).collect())
 }
 
 #[derive(Debug, serde::Serialize)]

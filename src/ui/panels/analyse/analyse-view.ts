@@ -39,6 +39,8 @@ export interface AnalyseApi {
     clips?: Pick<ClipPlayer, 'play' | 'stop' | 'clip'>;
     /** Calls as clips: page Deliver with this source and these species. */
     deliver?(source: CallSource, classes: string[]): void;
+    /** Ask and remove a run. */
+    deleteRun?(id: number, label: string): void;
     prefs: { get(): string | null; set(v: string): void };
 }
 
@@ -216,7 +218,13 @@ export class AnalyseView {
                 this.#framed = null; this.#sort = null;
                 void this.#load();
             });
-        bar.replaceChildren(h('label', 'ana-lab', 'Calls from'), src);
+        const pick = h('div', 'ana-pick');
+        pick.append(src);
+        if (s?.kind === 'run' && this.#api.deleteRun) {
+            const run = this.#runs.find((r) => r.id === s.runId);
+            if (run) pick.append(button('⋯', () => { const r = pick.getBoundingClientRect(); showContextMenu({ x: r.right - 30, y: r.bottom + 4, items: [{ label: 'Delete this run…', danger: true, action: () => this.#api.deleteRun!(run.id, run.label) }] }); }, 'ana-btn ana-more', 'This run'));
+        }
+        bar.replaceChildren(h('label', 'ana-lab', 'Calls from'), pick);
         if (s?.kind === 'run') {
             const row = h('label', 'ana-range'), r = h('input'), v = h('b', '', s.minScore.toFixed(2));
             r.type = 'range'; r.min = '0'; r.max = '0.99'; r.step = '0.01'; r.value = String(s.minScore);

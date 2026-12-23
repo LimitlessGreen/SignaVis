@@ -54,6 +54,7 @@ html[data-theme="light"] .ana-btn--main { color: #fff; }
   b { color: var(--color-text-primary); font-variant-numeric: tabular-nums; } }
 .ana-status { display: grid; gap: 4px; padding: 8px 10px; border-bottom: 1px solid var(--color-border); .ana-note { padding: 0; } }
 .ana-status[hidden] { display: none; }
+.ana-pick { display: flex; gap: 6px; .ana-select { flex: 1; } .ana-more { padding: 0 8px; } }
 .ana-splist { flex: 1 1 0; overflow: auto; }
 .ana-sp { position: relative; display: flex; align-items: center; gap: 8px; width: 100%; min-height: 28px; padding: 3px 10px; border: 0; background: none; color: inherit; font-size: 12px; text-align: left; cursor: pointer;
   &:hover { background: rgba(127,127,127,.08); }
@@ -108,3 +109,19 @@ body.aw-overlays-peek .finds-layer { opacity: 0; }
 .dlv-go { height: 34px; font-size: 13px; }
 .dlv-done { margin: 0; color: var(--color-text-primary); }
 .dlv-warn { color: var(--color-detection); }
+
+// File › Import › Tables of calls
+.app-modal.imp-dialog { width: min(580px, 94vw); max-width: none; }
+.imp-form { display: grid; gap: 10px; margin: 10px 0; }
+.imp-form .jobs-run-row { input, select { max-width: none; width: 100%; } }
+.imp-kind { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 0; padding: 0; border: 0;
+  label { display: flex; gap: 8px; align-items: flex-start; padding: 9px 10px; border: 1px solid var(--color-border); border-radius: 6px; cursor: pointer; }
+  label:has(input:checked) { border-color: var(--color-accent); background: var(--color-accent-faint); }
+  input { margin: 2px 0 0; accent-color: var(--color-accent); }
+  span { display: grid; gap: 2px; } b { font-size: 12.5px; } small { font-size: 11.5px; line-height: 1.4; color: var(--color-text-secondary); } }
+.imp-names { margin: 0 0 12px; padding: 0; list-style: none; max-height: 190px; overflow: auto; border: 1px solid var(--color-border); border-radius: 6px; font-size: 12px;
+  li { display: grid; grid-template-columns: 1fr 1.3fr auto; gap: 10px; padding: 5px 10px; & + li { border-top: 1px solid var(--color-border); } }
+  span, em { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  em { font-style: normal; &.is-plain { color: var(--color-text-secondary); } }
+  b { font-variant-numeric: tabular-nums; font-weight: 600; }
+  .is-none { display: block; color: var(--color-text-secondary); } }
