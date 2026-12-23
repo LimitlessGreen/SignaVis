@@ -444,7 +444,12 @@ export class AnalyseView {
         if (!chart.isConnected) this.#actBody.replaceChildren(chart);
         (this.#actHead.lastElementChild as HTMLElement).hidden = this.#by === 'dayhour';
         const by = this.#by;
-        if (by === 'dayhour') { this.#dayHour.set({ d: dayHour(this.#only(a, [...this.#chosen.keys()]), null), unit: 'calls per recorded hour' }); return; }
+        if (by === 'dayhour') {
+            const d = dayHour(this.#only(a, [...this.#chosen.keys()]), null);
+            if (d.gaps) this.#actNote.textContent += ' · days without recordings left out';
+            this.#dayHour.set({ d, unit: 'calls per recorded hour' });
+            return;
+        }
         const rate = (this.#p.show ?? 'rate') === 'rate';
         // coloured species one by one, else all chosen ones (or everything) together
         const chosen = [...this.#chosen];

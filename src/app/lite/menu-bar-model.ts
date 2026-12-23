@@ -94,6 +94,7 @@ export function menuBar(c: MenuBarContext): BarMenu[] {
             { id: 'export:json', label: 'Labels JSON, this recording', hint: 'Ctrl Shift E', disabled: !rec },
             { id: 'export:copy-json', label: 'Copy labels JSON', disabled: !rec },
         ] },
+        c.project.hasCatalog && { id: 'space:deliver', label: 'Deliver clips, recordings, tables…', hint: 'the view', disabled: !c.viewCount },
         { id: 'project:upload', label: 'Upload to Xeno-canto…', hint: 'U' },
         sep,
         folder && c.project.hasCatalog && { id: 'project:sites', label: 'Sites & recorders…' },

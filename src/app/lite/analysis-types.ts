@@ -29,9 +29,15 @@ export interface TemplateMatch { t0: number; t1: number; score: number }
 
 export type ExportWhat =
     | { kind: 'clips'; source: CallSource; classes: string[]; padS: number }
-    | { kind: 'recordings'; splitS: number };
+    | { kind: 'recordings'; splitS: number }
+    | { kind: 'tables'; source: CallSource; classes: string[]; table: 'raven' | 'audacity' | 'csv'; floorHz?: number };
 export interface ExportJob {
     what: ExportWhat; folder: string; name: string; format: 'pcm16' | 'pcm24' | 'float32';
     sampleRate: number; mono: boolean; lowHz: number | null; highHz: number | null; bandOfCall: boolean; peakDb: number | null; table: boolean;
 }
-export interface ExportPreview { files: number; seconds: number; recordings: number; examples: string[]; classes: [string, number][] }
+export interface ExportPreview {
+    files: number; calls: number; recordings: number; seconds: number;
+    /** Seconds × channels, × sample rate, × both, as recorded. */
+    channelSeconds: number; samplesMono: number; samples: number;
+    examples: string[]; classes: [string, number][];
+}

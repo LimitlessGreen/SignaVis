@@ -6717,7 +6717,7 @@ async function installTopMenus(shell) {
 let runBirdnetOnView = null;
 /** Pages Analyse, Soundscape and Deliver (app/lite/workbench.ts). */
 let workbench = null;
-const WORKBENCH_SPACES = ['analyse', 'soundscape'];
+const WORKBENCH_SPACES = ['analyse', 'soundscape', 'deliver'];
 let _birdnetProgress = null;   // "BirdNET 34 / 160" while a run goes on
 let jobsAnchor = null;       // top-bar button the Tasks chip goes before
 let jobsInstalled = false;

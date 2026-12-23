@@ -19,15 +19,15 @@ export const BIRDNET_DEFAULTS: BirdnetParams = { minConfidence: 0.25, overlap: 0
 const n = (x: number) => x.toLocaleString('en-US').replace(/,/g, ' ');
 
 /** What each kind of task is called, and what it makes. */
-const KINDS: Record<string, { name: string; verb: string; one?: string; many?: string }> = {
+const KINDS: Record<string, { name: string; verb: string; one?: string; many?: string; skipped?: string }> = {
     birdnet: { name: 'BirdNET', verb: 'analysed', one: 'detection', many: 'detections' },
     measure: { name: 'Measurements', verb: 'worked on', one: 'call measured', many: 'calls measured' },
     soundscape: { name: 'Soundscape', verb: 'analysed' },
     detect: { name: 'Detector', verb: 'searched', one: 'signal found', many: 'signals found' },
     template: { name: 'Template', verb: 'searched', one: 'match', many: 'matches' },
-    export: { name: 'Export', verb: 'worked on', one: 'file written', many: 'files written' },
+    export: { name: 'Export', verb: 'worked on', one: 'file written', many: 'files written', skipped: 'without calls' },
 };
-const kindOf = (kind?: string) => KINDS[kind || 'birdnet'] ?? { name: kind!, verb: 'worked on' };
+const kindOf = (kind?: string): (typeof KINDS)[string] => KINDS[kind || 'birdnet'] ?? { name: kind!, verb: 'worked on' };
 export const jobName = (kind?: string) => kindOf(kind).name;
 /** Kinds that add detections to the catalog (Review, facets and suggestions change). */
 export const makesDetections = (kind?: string) => ['birdnet', 'detect', 'template'].includes(kind || 'birdnet');
@@ -43,7 +43,7 @@ export function chipText(e: JobEvent | null): string | null {
 export function jobLine(j: JobRow, live?: JobEvent | null): string {
     const what = `${jobName(j.kind)} on ${j.label || 'view'} (${n(j.total)})`;
     switch (j.status) {
-        case 'running': return live ? `${what} · ${n(live.done)} / ${n(live.total)}${live.skipped ? ` (${n(live.skipped)} already done)` : ''}` : `${what} · running`;
+        case 'running': return live ? `${what} · ${n(live.done)} / ${n(live.total)}${live.skipped ? ` (${n(live.skipped)} ${kindOf(j.kind).skipped ?? 'already done'})` : ''}` : `${what} · running`;
         case 'queued': return `${what} · waiting`;
         case 'done': return `${what} · done${j.errors ? ` · ${j.errors} errors` : ''}`;
         case 'cancelled': return `${what} · cancelled at ${Math.round(j.progress * 100)} %`;
@@ -58,7 +58,7 @@ export function endText(e: JobEvent): string | null {
         const k = kindOf(e.kind);
         return `${k.name}: ${n(fresh)} recording${fresh === 1 ? '' : 's'} ${k.verb}`
             + (k.one ? `, ${n(e.detections)} ${e.detections === 1 ? k.one : k.many}` : '')
-            + (e.skipped ? `, ${n(e.skipped)} already done` : '') + (e.errors ? `, ${e.errors} failed` : '');
+            + (e.skipped ? `, ${n(e.skipped)} ${k.skipped ?? 'already done'}` : '') + (e.errors ? `, ${e.errors} failed` : '');
     }
     if (e.status === 'failed') return `${jobName(e.kind)} stopped: ${e.error || 'unknown error'}`;
     if (e.status === 'cancelled') return `${jobName(e.kind)} cancelled after ${n(e.done)} of ${n(e.total)}`;

@@ -184,7 +184,9 @@ export function activity(a: ActivityData, by: ActivityBy, cls: string | null): A
     });
 }
 
-export interface DayHour { days: string[]; /** [day index, hour, calls per recorded hour, calls, hours] */ cells: [number, number, number, number, number][]; max: number }
+export interface DayHour { days: string[]; /** [day index, hour, calls per recorded hour, calls, hours] */ cells: [number, number, number, number, number][]; max: number;
+    /** Days without recordings are left out. */
+    gaps: boolean }
 
 /** Day × hour picture of one class; hours without recordings are missing, silent ones are 0. */
 export function dayHour(a: ActivityData, cls: string | null): DayHour {
@@ -192,7 +194,10 @@ export function dayHour(a: ActivityData, cls: string | null): DayHour {
     const k = (x: { day: string; hour: number }) => `${x.day}|${x.hour}`;
     for (const c of a.cells) if (cls == null || c.class === cls) calls.set(k(c), (calls.get(k(c)) ?? 0) + c.calls);
     for (const e of a.effort) secs.set(k(e), (secs.get(k(e)) ?? 0) + e.seconds);
-    const days = range(a.effort.map((e) => e.day), 'day');
+    // scattered days over months would become hairlines: then only the days with recordings
+    const all = range(a.effort.map((e) => e.day), 'day'), recorded = new Set(a.effort.map((e) => e.day));
+    const gaps = all.length > 60 && recorded.size < all.length / 2;
+    const days = gaps ? all.filter((d) => recorded.has(d)) : all;
     const at = new Map(days.map((d, i) => [d, i]));
     let max = 0;
     const cells: DayHour['cells'] = [];
@@ -202,7 +207,7 @@ export function dayHour(a: ActivityData, cls: string | null): DayHour {
         max = Math.max(max, rate);
         cells.push([at.get(day)!, Number(hour), rate, n, s / 3600]);
     }
-    return { days, cells, max };
+    return { days, cells, max, gaps };
 }
 
 // ── Tables ────────────────────────────────────────────────────────────

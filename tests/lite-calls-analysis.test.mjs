@@ -65,6 +65,9 @@ test('activity is corrected for the recorded time', () => {
     assert.equal(dh.days.length, 3);
     assert.equal(dh.max, 4);
     assert.ok(dh.cells.some(([d, hr, r]) => d === 0 && hr === 5 && r === 0), 'recorded and silent');
+    const far = { ...act, effort: [...act.effort, { ...act.effort[0], day: '2024-12-24' }] };
+    assert.deepEqual([dh.gaps, dayHour(far, 'Owl').gaps, dayHour(far, 'Owl').days.at(-1)], [false, true, '2024-12-24']);
+    assert.equal(dayHour(far, 'Owl').days.length, new Set(far.effort.map((e) => e.day)).size);
 });
 
 test('CSV: quotes, formulas, only used columns', () => {

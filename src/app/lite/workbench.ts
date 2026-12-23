@@ -7,16 +7,17 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import { AudioWaveform, ChartSpline, PackageOpen } from 'lucide-static';
-import { makesDetections, type JobEvent, chipText } from './jobs.ts';
+import { chipText, endText, makesDetections, type JobEvent } from './jobs.ts';
 import { runLabel } from '../review-logic.ts';
 import type { AnalyseView } from '../../ui/panels/analyse/analyse-view.ts';
 import type { SoundscapeView } from '../../ui/panels/soundscape/soundscape-view.ts';
+import type { DeliverView } from '../../ui/panels/deliver/deliver-view.ts';
 import type { DetectorPanel } from '../../ui/panels/detector-panel.ts';
 import type { CallSource } from './calls-analysis.ts';
 import type { ClipPlayer } from '../clip-player.ts';
 import type { PanelDef } from './spaces.ts';
 import type { SpaceDef } from './spaces-state.ts';
-import { catalogApi } from '../../infrastructure/tauri/catalogApi.ts';
+import { catalogApi, pickFolder } from '../../infrastructure/tauri/catalogApi.ts';
 
 export interface WorkbenchApp {
     /** The view of the catalog, null without one. */
@@ -45,6 +46,7 @@ export class Workbench {
     #analyse: Promise<AnalyseView> | null = null;
     #sound: Promise<SoundscapeView> | null = null;
     #detector: Promise<DetectorPanel> | null = null;
+    #deliver: Promise<DeliverView> | null = null;
 
     constructor(o: WorkbenchApp) { this.#o = o; }
 
@@ -83,6 +85,9 @@ export class Workbench {
                     'snd-table': { ref: 'snd-thirds', dir: 'within' },
                 },
                 front: ['snd-thirds'] },
+            { id: 'deliver', title: 'Deliver', icon: PackageOpen, optional: true,
+                panels: ['dlv-settings', 'dlv-source', 'dlv-files'],
+                arrange: { 'dlv-source': { ref: 'dlv-settings', dir: 'left', size: 260 }, 'dlv-files': { ref: 'dlv-settings', dir: 'right', size: 420 } } },
         ];
     }
 
@@ -93,7 +98,11 @@ export class Workbench {
         const sound = (id: string, title: string, part: 'sourceEl' | 'pictureEl' | 'indexEl' | 'thirdsEl' | 'tableEl'): PanelDef => ({
             id, title, mount: (host) => { void this.soundscape().then((v) => host.appendChild(v[part])).catch((e) => { host.textContent = String(e?.message || e); }); },
         });
+        const deliver = (id: string, title: string, part: 'sourceEl' | 'settingsEl' | 'filesEl'): PanelDef => ({
+            id, title, mount: (host) => { void this.deliver().then((v) => host.appendChild(v[part])).catch((e) => { host.textContent = String(e?.message || e); }); },
+        });
         return [
+            deliver('dlv-settings', 'Settings', 'settingsEl'), deliver('dlv-source', 'Calls', 'sourceEl'), deliver('dlv-files', 'Files', 'filesEl'),
             { id: 'detector', title: 'Detectors', mount: (host) => { void this.detector().then((v) => host.appendChild(v.el)); }, onShow: () => { void this.detector().then((v) => v.changed()); } },
             sound('snd-picture', 'Spectrum over time', 'pictureEl'), sound('snd-source', 'Source', 'sourceEl'), sound('snd-index', 'Index', 'indexEl'),
             sound('snd-thirds', 'Third octaves', 'thirdsEl'), sound('snd-table', 'Pieces', 'tableEl'),
@@ -110,11 +119,7 @@ export class Workbench {
             return new AnalyseView({
                 root: () => this.#view().projectRoot,
                 viewKey: () => JSON.stringify(o.view()?.filter || {}),
-                runs: async () => {
-                    const [projectRoot, filter] = at();
-                    const runs = await o.invoke<{ id: number; model: string; paramsJson: string | null; detections: number }[]>('review_runs', { projectRoot, filter });
-                    return runs.map((r) => ({ id: r.id, label: runLabel(r), detections: r.detections }));
-                },
+                runs: () => this.#runs(),
                 calls: async (source, floorHz, limit) => { await o.flush(); return catalogApi.analysisCalls(...at(), source, floorHz, limit); },
                 activity: (source, top) => catalogApi.analysisActivity(...at(), source, top),
                 measure: (source, floorHz) => this.start('measure', { source, floorHz }),
@@ -123,10 +128,41 @@ export class Workbench {
                 open: (c) => { clips.stop(); o.open(c.recordingId, c.t0, c.t1); },
                 save: async (name, text) => { await o.save(name, text, 'text/csv'); },
                 clips,
+                deliver: (source, classes) => { clips.stop(); void this.deliverCalls(source, classes); },
                 prefs: { get: () => o.prefs.get('signavis.lite.analyse'), set: (v) => o.prefs.set('signavis.lite.analyse', v) },
             });
         })());
     }
+
+    /** From where the page Analyse measures calls without a frequency range (Hz). */
+    #floor(): number { try { return JSON.parse(this.#o.prefs.get('signavis.lite.analyse') || '{}').floor ?? 250; } catch { return 250; } }
+
+    /** Runs of the view with their numbers, newest first. */
+    async #runs() {
+        const v = this.#view();
+        const runs = await this.#o.invoke<{ id: number; model: string; paramsJson: string | null; detections: number }[]>('review_runs', { projectRoot: v.projectRoot, filter: v.filter || {} });
+        return runs.map((r) => ({ id: r.id, label: runLabel(r), detections: r.detections }));
+    }
+
+    deliver(): Promise<DeliverView> {
+        return (this.#deliver ??= (async () => {
+            const { DeliverView } = await import('../../ui/panels/deliver/deliver-view.ts');
+            const o = this.#o;
+            return new DeliverView({
+                viewText: () => { const n = o.view()?.total ?? 0; return `From ${this.#label()} (${n.toLocaleString('en-US').replace(/,/g, ' ')} recording${n === 1 ? '' : 's'}). The filter above sets the view.`; },
+                runs: () => this.#runs(),
+                // tables carry the measurements the page Analyse shows
+                preview: async (what, name) => { await o.flush(); const v = this.#view(); return catalogApi.exportPreview(v.projectRoot, v.filter || {}, what, name); },
+                start: (job) => this.start('export', job.what.kind === 'tables' ? { ...job, what: { ...job.what, floorHz: this.#floor() } } : job),
+                running: () => this.#busy('export'),
+                pickFolder: () => pickFolder('Folder for the files'),
+                name: o.name,
+                prefs: { get: () => o.prefs.get('signavis.lite.deliver'), set: (v) => o.prefs.set('signavis.lite.deliver', v) },
+            });
+        })());
+    }
+    /** These calls on the page Deliver. */
+    async deliverCalls(source: CallSource, classes: string[]) { this.#o.reveal('dlv-settings'); await (await this.deliver()).show(source, classes); }
 
     detector(): Promise<DetectorPanel> {
         return (this.#detector ??= (async () => {
@@ -183,6 +219,7 @@ export class Workbench {
         this.#key = JSON.stringify(this.#o.view()?.filter || {});
         if (space === 'analyse') void this.analyse().then((v) => v.shown());
         if (space === 'soundscape') void this.soundscape().then((v) => v.shown());
+        if (space === 'deliver') void this.deliver().then((v) => v.shown());
     }
 
     #shown = '';
@@ -201,6 +238,7 @@ export class Workbench {
         const ended = ['done', 'failed', 'cancelled'].includes(e.status);
         if (!ended) this.#job = e; else if (this.#job?.jobId === e.jobId) this.#job = null;
         void this.#analyse?.then((v) => v.jobChanged(ended && (e.kind === 'measure' || makesDetections(e.kind))));
+        if (e.kind === 'export') void this.#deliver?.then((v) => v.jobChanged(ended ? endText(e) : null));
         if (e.kind === 'soundscape') void this.#sound?.then((v) => v.jobChanged(ended));
     }
 }

@@ -40,3 +40,8 @@ test('texts name the kind of task', () => {
     assert.equal(endText(ev({ kind: 'template', status: 'failed', error: 'x' })), 'Template stopped: x');
     assert.ok(makesDetections('detect') && !makesDetections('measure'));
 });
+
+test('an export says which recordings had nothing to write', () => {
+    const e = { projectRoot: '/p', jobId: 1, kind: 'export', status: 'done', done: 119, total: 119, skipped: 21, detections: 98, errors: 0, current: null, error: null };
+    assert.equal(endText(e), 'Export: 98 recordings worked on, 98 files written, 21 without calls');
+});
