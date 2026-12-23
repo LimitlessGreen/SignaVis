@@ -17,7 +17,7 @@ import { BoxChart, CategoryChart, DayHourChart, HistogramChart } from '../../cha
 import { Scatter } from '../../charts/scatter.ts';
 import { showContextMenu } from '../../components/context-menu/context-menu.ts';
 import { VirtualTable } from '../../components/virtual-table.ts';
-import { button, select } from './parts.ts';
+import { button, figureItems, figureMenu, select, type Figure, type SaveFile } from './parts.ts';
 
 export interface AnalyseRun { id: number; label: string; detections: number }
 
@@ -35,7 +35,7 @@ export interface AnalyseApi {
     measuring(): string | null;
     name(cls: string): string;
     open(c: Call): void;
-    save(name: string, text: string): Promise<void>;
+    save: SaveFile;
     clips?: Pick<ClipPlayer, 'play' | 'stop' | 'clip'>;
     /** Calls as clips: page Deliver with this source and these species. */
     deliver?(source: CallSource, classes: string[]): void;
@@ -390,6 +390,8 @@ export class AnalyseView {
             { label: 'Calls with all measurements', hint: 'CSV', action: () => this.#api.save('calls.csv', callsCsv(rows, this.#cols)) },
             { label: 'Summary per species', hint: 'CSV', action: () => this.#api.save('calls-summary.csv', summaryCsv(rows, this.#cols, cls, this.#api.name)) },
             { label: 'Activity', hint: 'CSV', disabled: !this.#act, action: () => this.#api.save(`activity-by-${this.#by === 'dayhour' ? 'hour' : this.#by}.csv`, activityCsv(this.#act!, this.#by === 'dayhour' ? 'hour' : this.#by, this.#chosen.size ? [...this.#chosen.keys()] : this.#act!.classes.slice(0, 200).map((c) => c[0]), this.#api.name)) },
+            { separator: true },
+            ...([['Scatter plot', this.#scatterFigure()], ['Distribution', this.#distFigure()], ['Activity chart', this.#actFigure()]] as const).map(([label, f]) => ({ label, submenu: figureItems(f, this.#api.save) })),
             ...(this.#api.deliver ? [{ separator: true }, { label: 'Audio clips…', hint: 'Deliver', action: () => this.#api.deliver!(this.#source!, [...this.#chosen.keys()]) }] : []),
         ] } as any);
     }
@@ -398,6 +400,12 @@ export class AnalyseView {
 
     #numCols(): [string, string][] { return this.#cols.filter((c) => c.num).map((c) => [c.key, c.label + (c.unit ? ` (${c.unit})` : '')]); }
 
+    /** The colours of the scatter plot are explained beside it, in a figure above it. */
+    #scatterFigure = (): Figure => ({ chart: this.#scatter, name: `${this.#p.y}-against-${this.#p.x}`,
+        keys: this.#chosen.size ? [...[...this.#chosen].filter(([, s]) => s).map(([cls, slot]) => ({ slot, name: this.#api.name(cls) })), { slot: 0, name: 'other species' }] : [] });
+    #distFigure = (): Figure => ({ chart: this.#box.el.isConnected ? this.#box : this.#hist, name: `distribution-${this.#p.dist}` });
+    #actFigure = (): Figure => ({ chart: this.#by === 'dayhour' ? this.#dayHour : this.#actChart, name: `activity-by-${this.#by}` });
+
     #buildPlots() {
         const p = this.#p;
         const pick = (label: string, key: 'x' | 'y' | 'dist', def: string) => select('ana-select', label, this.#numCols(), p[key] && this.#col(p[key]!) ? p[key]! : (p[key] = def), (v) => { p[key] = v; this.#keep(); this.#drawPlots(); });
@@ -405,8 +413,9 @@ export class AnalyseView {
         bar.append(pick('Vertical axis', 'y', 'peakFreq'), h('span', 'ana-vs', 'against'), pick('Horizontal axis', 'x', 'dur90'));
         const scat = h('div', 'ana-chart ana-chart--scatter');
         scat.append(this.#scatter.el);
+        bar.append(figureMenu(scat, this.#scatterFigure, this.#api.save));
         const bar2 = h('div', 'ana-bar');
-        bar2.append(h('span', 'ana-vs', 'Distribution of'), pick('Measurement', 'dist', 'peakFreq'));
+        bar2.append(h('span', 'ana-vs', 'Distribution of'), pick('Measurement', 'dist', 'peakFreq'), figureMenu(this.#distBody, this.#distFigure, this.#api.save));
         this.plotsEl.append(bar, scat, this.#note, bar2, this.#distBody, this.#sum);
     }
 
@@ -464,7 +473,7 @@ export class AnalyseView {
         this.#by = p.by ?? 'hour';
         const show = p.show ?? 'rate';
         this.#actHead.append(h('span', 'ana-vs', 'Activity by'), select('ana-select', 'Activity by', BY, this.#by, (v) => { this.#by = p.by = v as ActivityBy | 'dayhour'; this.#keep(); this.#drawActivity(); }),
-            select('ana-select', 'Count', [['rate', 'calls per recorded hour'], ['calls', 'number of calls']], show, (v) => { p.show = v as 'rate' | 'calls'; this.#keep(); this.#drawActivity(); }));
+            select('ana-select', 'Count', [['rate', 'calls per recorded hour'], ['calls', 'number of calls']], show, (v) => { p.show = v as 'rate' | 'calls'; this.#keep(); this.#drawActivity(); }), figureMenu(this.#actBody, this.#actFigure, this.#api.save));
         this.activityEl.append(this.#actHead, this.#actBody, this.#actNote);
     }
 
@@ -475,7 +484,7 @@ export class AnalyseView {
         this.#actNote.textContent = `${num(hours)} h recorded, clock of the recorders${a.noTime ? ` · ${num(a.noTime)} calls without a date left out` : ''}${a.classes.length > 200 ? ' · 200 most frequent species' : ''}`;
         const chart = this.#by === 'dayhour' ? this.#dayHour.el : this.#actChart.el;
         if (!chart.isConnected) this.#actBody.replaceChildren(chart);
-        (this.#actHead.lastElementChild as HTMLElement).hidden = this.#by === 'dayhour';
+        (this.#actHead.children[2] as HTMLElement).hidden = this.#by === 'dayhour';
         const by = this.#by;
         if (by === 'dayhour') {
             const d = dayHour(this.#only(a, [...this.#chosen.keys()]), null);

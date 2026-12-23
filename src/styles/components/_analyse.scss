@@ -31,6 +31,7 @@ html[data-theme="light"] .ana { --viz-1: #257de0; --viz-2: #f47230; --viz-3: #00
 .ana-btn { height: 26px; border: 1px solid var(--color-border); background: transparent; color: inherit; border-radius: 5px; padding: 0 10px; font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap;
   &:hover:not(:disabled) { border-color: var(--color-text-secondary); }
   &:disabled { opacity: .45; cursor: default; }
+  &--fig { margin-left: auto; font-weight: 500; }
   &--main { background: var(--color-accent); border-color: var(--color-accent); color: #062033; }
   &--main:hover:not(:disabled) { background: var(--color-accent-hover); } }
 html[data-theme="light"] .ana-btn--main { color: #fff; }

@@ -36,7 +36,7 @@ export class Scatter extends Chart<ScatterData> {
         yAxis(svg, y, box, d.yTitle);
         xAxis(svg, x, box, d.xTitle);
         const c = h('canvas');
-        const k = window.devicePixelRatio || 1;
+        const k = this.pixels;
         c.width = w * k; c.height = ht * k;
         const g = c.getContext('2d')!;
         g.scale(k, k);

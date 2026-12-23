@@ -7,6 +7,7 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import { niceTicks } from '../../app/lite/calls-analysis.ts';
+import { flatten } from './figure.ts';
 
 export const SVG = 'http://www.w3.org/2000/svg';
 type Attrs = Record<string, string | number | undefined>;
@@ -71,6 +72,48 @@ export abstract class Chart<D> {
         });
     }
 
+    /** Pixels of a canvas per CSS pixel; 0 = as the screen has them. */
+    #sharp = 0;
+    protected get pixels() { return this.#sharp || window.devicePixelRatio || 1; }
+
+    /**
+     * The chart as a drawing on white, as large as on screen (720 × 400 while its page is hidden).
+     * `keys`: series named outside the chart, written above it.
+     */
+    figure(keys: Series[] = []): SVGSVGElement | null {
+        if (!this.data) return null;
+        const el = this.el, seen = el.clientWidth >= 200 && el.clientHeight >= 120;
+        const w = seen ? el.clientWidth : 720;
+        let ht = seen ? el.clientHeight : 400;
+        // drawn beside the page, so nothing flickers and hidden charts can be laid out
+        const stage = h('div'), host = h('div', `${el.className} is-figure`);
+        Object.assign(stage.style, { position: 'fixed', left: '-20000px', top: '0', width: `${w}px` });
+        if (keys.length) {
+            const head = h('div', `${el.className} is-figure`);
+            head.style.height = '24px';
+            head.append(legend(keys, 1));
+            stage.append(head);
+        }
+        stage.append(host);
+        document.body.append(stage);
+        this.#sharp = 4;
+        this.#drawing = host;
+        try {
+            host.style.height = `${ht}px`;
+            host.append(...this.draw(this.data, w, ht));
+            if (host.querySelector('.chart-empty')) return null;
+            // charts with a height of their own (rows) get it: nothing cut off, nothing empty
+            const full = Math.max(0, ...[...host.querySelectorAll('svg')].map((x) => Number(x.getAttribute('height'))));
+            if (full && full !== ht) {
+                ht = full;
+                host.style.height = `${ht}px`;
+                host.replaceChildren(...this.draw(this.data, w, ht));
+            }
+            return flatten(stage, w, ht + (keys.length ? 24 : 0));
+        } finally { this.#sharp = 0; this.#drawing = el; stage.remove(); this.redraw(); }
+    }
+    #drawing: HTMLElement = this.el;
+
     protected abstract draw(data: D, w: number, h: number): Element[];
 
     /** Tooltip next to a point of the chart; the value leads, the name follows. */
@@ -90,7 +133,7 @@ export abstract class Chart<D> {
     protected hideTip() { this.#tip.hidden = true; }
 
     /** Colour of a CSS variable, for canvases. */
-    protected css(name: string) { return getComputedStyle(this.el).getPropertyValue(name).trim() || '#888'; }
+    protected css(name: string) { return getComputedStyle(this.#drawing).getPropertyValue(name).trim() || '#888'; }
 }
 
 export interface Scale { lo: number; hi: number; ticks: number[]; at(v: number): number; back(px: number): number }
@@ -121,8 +164,8 @@ export function xAxis(g: SVGElement, x: Scale, box: Box, title = '', label: (v: 
 export interface Series { slot: number; name: string }
 
 /** Legend of two or more series. */
-export function legend(series: Series[]): HTMLElement {
+export function legend(series: Series[], from = 2): HTMLElement {
     const el = h('div', 'chart-legend');
-    if (series.length > 1) for (const x of series) { const k = h('i'); k.style.background = seriesVar(x.slot); const e = h('span'); e.append(k, x.name); el.append(e); }
+    if (series.length >= from) for (const x of series) { const k = h('i'); k.style.background = seriesVar(x.slot); const e = h('span'); e.append(k, x.name); el.append(e); }
     return el;
 }

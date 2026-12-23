@@ -46,11 +46,11 @@ export interface BoxData { rows: { name: string; s: Summary | null; slot: number
 /** Median, quartiles, whiskers to the last value within 1.5 IQR (here: from the summary, clipped to min / max). */
 export class BoxChart extends Chart<BoxData> {
     constructor() { super('chart-box', 'Distribution per species'); }
-    protected draw(d: BoxData, w: number, ht: number) {
+    protected draw(d: BoxData, w: number) {
         const rows = d.rows.filter((r) => r.s);
         if (!rows.length) return [h('div', 'chart-empty', 'No values yet.')];
         const nameW = Math.min(150, w * 0.32), rowH = 24;
-        const H = Math.max(ht, rows.length * rowH + 44);
+        const H = rows.length * rowH + 44;
         const box = { l: nameW + 8, r: w - 14, t: 8, b: H - 34 };
         const svg = s('svg', { width: w, height: H });
         const x = linear(Math.min(...rows.map((r) => r.s!.min)), Math.max(...rows.map((r) => r.s!.max)), box.l, box.r, (box.r - box.l) / 80);

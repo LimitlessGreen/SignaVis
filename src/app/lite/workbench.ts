@@ -30,7 +30,7 @@ export interface WorkbenchApp {
     clips(): Promise<ClipPlayer>;
     /** Open a passage in Annotate. */
     open(recordingId: number, t0: number, t1: number): void;
-    save(name: string, text: string, mime: string): Promise<unknown>;
+    save(name: string, data: string | Blob, mime: string): Promise<unknown>;
     /** Edits of the open recording go to the catalog first. */
     flush(): Promise<unknown>;
     reveal(panel: string): void;
@@ -142,7 +142,7 @@ export class Workbench {
                 nameCalls: (source, calls, total) => { clips.stop(); void this.#sortCalls('name', source, calls, total); },
                 name: o.name,
                 open: (c) => { clips.stop(); o.open(c.recordingId, c.t0, c.t1); },
-                save: async (name, text) => { await o.save(name, text, 'text/csv'); },
+                save: (name, data, mime = 'text/csv') => o.save(name, data, mime),
                 clips,
                 deliver: (source, classes) => { clips.stop(); void this.deliverCalls(source, classes); },
                 prefs: { get: () => o.prefs.get('signavis.lite.analyse'), set: (v) => o.prefs.set('signavis.lite.analyse', v) },
@@ -275,7 +275,7 @@ export class Workbench {
                 compute: (segmentS) => this.start('soundscape', { segmentS }),
                 computing: () => this.#busy('soundscape'),
                 open: (id, t0, t1) => o.open(id, t0, t1),
-                save: async (name, text) => { await o.save(name, text, 'text/csv'); },
+                save: (name, data, mime = 'text/csv') => o.save(name, data, mime),
                 prefs: { get: () => o.prefs.get('signavis.lite.soundscape'), set: (v) => o.prefs.set('signavis.lite.soundscape', v) },
             });
         })());

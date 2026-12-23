@@ -1,6 +1,8 @@
 // parts.ts — controls the pages Analyse, Soundscape and Deliver share
 
-import { h } from '../../charts/chart.ts';
+import { h, type Chart, type Series } from '../../charts/chart.ts';
+import { svgText, svgToPng } from '../../charts/figure.ts';
+import { showContextMenu } from '../../components/context-menu/context-menu.ts';
 
 export const select = (cls: string, label: string, options: [string, string][], value: string, on: (v: string) => void) => {
     const e = h('select', cls);
@@ -42,3 +44,28 @@ export const check = (label: string, value: boolean, on: (v: boolean) => void, t
     l.append(i, label);
     return l;
 };
+
+/** One drawn chart to save: `keys` are the series named beside it. */
+export interface Figure { chart: Chart<any>; name: string; keys?: Series[] }
+export type SaveFile = (name: string, data: string | Blob, mime?: string) => Promise<unknown>;
+
+export async function saveFigure(f: Figure, as: 'svg' | 'png', save: SaveFile) {
+    const svg = f.chart.figure(f.keys);
+    if (!svg) return;
+    if (as === 'svg') await save(`${f.name}.svg`, svgText(svg), 'image/svg+xml');
+    else await save(`${f.name}.png`, await svgToPng(svg), 'image/png');
+}
+
+/** The entries to save a figure, for a menu. */
+export const figureItems = (f: Figure, save: SaveFile) => [
+    { label: 'Save as picture', hint: 'PNG', action: () => void saveFigure(f, 'png', save) },
+    { label: 'Save as drawing', hint: 'SVG', action: () => void saveFigure(f, 'svg', save) },
+];
+
+/** Button "Figure ▾" and the right button on the chart. */
+export function figureMenu(host: HTMLElement, figure: () => Figure, save: SaveFile): HTMLButtonElement {
+    const open = (x: number, y: number) => showContextMenu({ x, y, items: figureItems(figure(), save) } as any);
+    host.addEventListener('contextmenu', (e) => { e.preventDefault(); open(e.clientX, e.clientY); });
+    const b = button('Figure ▾', () => { const r = b.getBoundingClientRect(); open(r.left, r.bottom + 2); }, 'ana-btn ana-btn--fig');
+    return b;
+}

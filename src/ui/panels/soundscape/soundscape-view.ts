@@ -13,7 +13,7 @@ import { h, num, seriesVar } from '../../charts/chart.ts';
 import { CategoryChart } from '../../charts/plots.ts';
 import { PictureChart } from '../../charts/picture.ts';
 import { VirtualTable } from '../../components/virtual-table.ts';
-import { button, check, field, input, select } from '../analyse/parts.ts';
+import { button, check, field, figureMenu, input, select, type SaveFile } from '../analyse/parts.ts';
 
 export interface SoundscapeApi {
     viewKey(): string;
@@ -23,7 +23,7 @@ export interface SoundscapeApi {
     compute(segmentS: number): Promise<void>;
     computing(): string | null;
     open(recordingId: number, t0: number, t1: number): void;
-    save(name: string, text: string): Promise<void>;
+    save: SaveFile;
     prefs: { get(): string | null; set(v: string): void };
 }
 
@@ -73,17 +73,21 @@ export class SoundscapeView {
             check('Each band against its quiet level', !!p.relative, (v) => { p.relative = v; this.#keep(); this.#draw(); }, 'Takes the 10th percentile of every frequency band off: constant hum and hiss disappear, events stand out'));
         const pic = h('div', 'ana-chart');
         pic.append(this.#chart.el);
+        bar.append(figureMenu(pic, () => ({ chart: this.#chart, name: `spectrum-by-${this.#p.by ?? 'time'}` }), api.save));
         this.#chart.onPick = (i) => this.#openGroup(i);
         this.pictureEl.append(bar, pic, this.#note);
         // index
         const bar2 = h('div', 'ana-bar'), ix = h('div', 'ana-chart');
         bar2.append(select('ana-select', 'Index or level', INDEX_FIELDS.map((f) => [f.key, f.label]), this.#field.key, (v) => { p.index = v; this.#keep(); this.#draw(); }));
         ix.append(this.#index.el);
+        bar2.append(figureMenu(ix, () => ({ chart: this.#index, name: `${this.#field.key}-by-${this.#p.by ?? 'time'}` }), api.save));
         this.#index.onPick = (i) => this.#openGroup(i);
         this.indexEl.append(bar2, ix, this.#indexNote);
         const t = h('div', 'ana-chart');
         t.append(this.#thirds.el);
-        this.thirdsEl.append(t);
+        const bar4 = h('div', 'ana-bar');
+        bar4.append(h('span', 'ana-vs', 'Levels of all pieces shown'), figureMenu(t, () => ({ chart: this.#thirds, name: 'third-octave-levels' }), api.save));
+        this.thirdsEl.append(bar4, t);
         const bar3 = h('div', 'ana-bar');
         bar3.append(this.#count,
             button('Export indices', () => void this.#api.save('soundscape-indices.csv', soundscapeCsv(this.#shown(), this.#cal, false)), 'ana-btn', 'CSV, one line per piece'),
