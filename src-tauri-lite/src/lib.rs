@@ -10,6 +10,8 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 mod agile;
+mod analysis;
+mod export;
 mod catalog;
 mod data_cache;
 mod drop_server;
@@ -186,6 +188,13 @@ pub fn run() {
             jobs::jobs_cancel,
             jobs::jobs_resume,
             jobs::runs_list,
+            analysis::analysis_start,
+            analysis::analysis_calls,
+            analysis::analysis_activity,
+            analysis::soundscape_rows,
+            analysis::detect_preview,
+            analysis::template_preview,
+            export::export_preview,
             catalog::catalog_profiles,
             catalog::catalog_roots,
             catalog::catalog_exists,

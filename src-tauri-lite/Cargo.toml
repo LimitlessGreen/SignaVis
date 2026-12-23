@@ -45,6 +45,7 @@ if-addrs   = "0.13"
 # WebDAV passwords in the OS keychain (Secret Service on Linux, built in: no libdbus needed).
 keyring    = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "vendored", "crypto-rust"] }
 aw-catalog = { path = "../src-tauri/crates/aw-catalog" }
+aw-analysis = { path = "../src-tauri/crates/aw-analysis" }
 aw-birdnet = { path = "../src-tauri/crates/aw-birdnet" }
 symphonia  = { version = "0.5", default-features = false, features = ["wav", "pcm", "flac", "mp3", "ogg", "vorbis", "isomp4", "aac", "adpcm"] }
 
@@ -53,3 +54,11 @@ symphonia  = { version = "0.5", default-features = false, features = ["wav", "pc
 aw-embed = { path = "../src-tauri/crates/aw-embed", features = ["directml"] }
 [target.'cfg(not(windows))'.dependencies]
 aw-embed = { path = "../src-tauri/crates/aw-embed" }
+
+# Spectra must stay fast under `cargo tauri dev` (unoptimised FFT is ~20x slower).
+[profile.dev.package.aw-analysis]
+opt-level = 3
+[profile.dev.package.realfft]
+opt-level = 3
+[profile.dev.package.rustfft]
+opt-level = 3
