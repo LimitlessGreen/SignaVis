@@ -8,7 +8,7 @@
 // - check:    1 · check a random sample per band → estimated hit rate; 2 · decide by band
 // Data and decisions come through `ReviewApi` (main.js: catalog commands, labels, undo).
 
-import { bands, hitRate, inBand, pct, runLabel, tileTime, verdict, type Band, type ReviewDet } from '../../../app/review-logic.ts';
+import { bands, hitRate, inBand, pct, runLabel, tileTime, tileTop, verdict, type Band, type ReviewDet } from '../../../app/review-logic.ts';
 import type { ClipPlayer } from '../../../app/clip-player.ts';
 import { heatLut, moveIndex, thumbPixels } from '../../../domain/catalog/thumb-grid.ts';
 
@@ -32,7 +32,8 @@ export interface ReviewApi {
     histogram(runId: number, cls: string, bins: number): Promise<number[][]>;
     sample(runId: number, cls: string, band: Band, n: number, seed: number): Promise<Tile[]>;
     openIds(runId: number, cls: string, band: Band): Promise<number[]>;
-    images(ids: number[]): Promise<TileImage[]>;
+    /** Spectrograms of tiles from 0 Hz to `maxHz`. */
+    images(ids: number[], maxHz: number): Promise<TileImage[]>;
     /** Store a decision for detections; returns how many changed. Undo is offered by the caller. */
     decide(dets: ReviewDet[], d: Decision, note?: string): Promise<number>;
     /** Take back the last decision; false = none left. */
@@ -53,7 +54,6 @@ export interface ReviewApi {
 
 const PAGE = 120;
 const BINS = 30;
-const TILE_SPEC = { w: 240, h: 80, maxHz: 12_000 };
 const SAMPLE_N = { accept: 50, byHand: 30 };
 const COLORS = ['#5cc98a', '#ee8c3b', '#d9c23f', '#e8618c', '#9b7bf0', '#4cb5e8', '#8892a4', '#e5534b', '#3fb2a5', '#c27bd6'];
 const MARK: Record<string, string> = { accepted: '✓', rejected: '✕', unsure: '?' };
@@ -89,6 +89,8 @@ export class ReviewView {
     #focus: number | null = null;
     #images = new Map<number, ImageData | null>();
     #lut = heatLut();
+    /** Top frequency of the pictures of this species and run (0 = not known yet). */
+    #top = 0;
     #samples: Record<'accept' | 'byHand', SampleState | null> = { accept: null, byHand: null };
     #gen = 0;               // refresh in progress
     #ctx = 0;               // species / run shown: answers for an earlier one are dropped
@@ -164,6 +166,7 @@ export class ReviewView {
 
     /** Another species or run: its tiles must not be decided as the new one's. */
     #dropTiles() {
+        this.#top = 0;
         this.stopSound();
         this.#ctx++;
         this.#tileGen++;
@@ -225,7 +228,7 @@ export class ReviewView {
         if (!missing.length) return;
         for (const id of missing) this.#images.set(id, null);
         try {
-            const res = await this.#api.images(missing);
+            const res = await this.#api.images(missing, this.#top ||= tileTop(this.#tiles));
             missing.forEach((id, i) => {
                 const t = res[i];
                 this.#images.set(id, t && !t.error && t.w ? new ImageData(thumbPixels(t as any, this.#lut), t.w, t.h) : null);

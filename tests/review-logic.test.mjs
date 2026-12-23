@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { bands, inBand, hitRate, verdict, acceptedLabel, absentLabel, labelRow, tileTime } from '../src/app/review-logic.ts';
+import { runLabel, tileTop, bands, inBand, hitRate, verdict, acceptedLabel, absentLabel, labelRow, tileTime } from '../src/app/review-logic.ts';
 import { toRow, detIdOf } from '../src/domain/project/catalogLabels.ts';
 
 test('bands split at the two thresholds, whatever their order', () => {
@@ -58,4 +58,21 @@ test('planDecision: accept replaces an absent copy, reject replaces the accepted
 
     const open = planDecision([det(1, 'rejected')], 'open', existing, { name: 'A' });
     assert.deepEqual([open.remove, open.add.length, open.reviews], [['abs1'], 0, [[1, null]]]);
+});
+
+test('tile pictures end above the boxes, windows without a range at 12 kHz', () => {
+    assert.equal(tileTop([{ f1: null }, { f1: 3000 }]), 12_000);
+    assert.equal(tileTop([{ f1: 2800 }, { f1: 1700 }]), 5000);
+    assert.equal(tileTop([{ f1: 600 }]), 2000);
+    assert.equal(tileTop([{ f1: 60_000 }]), 96_000);
+    assert.equal(tileTop([]), 12_000);
+});
+
+test('runs are named by model and the setting that tells them apart', () => {
+    const l = (model, p) => runLabel({ model, paramsJson: p && JSON.stringify(p) });
+    assert.equal(l('BirdNET+ V3.0 Global 10K', { minConfidence: 0.25 }), 'BirdNET+ V3.0 ≥ 0.25');
+    assert.equal(l('Energy detector: Boat', { params: { snrDb: 6, levelDb: null } }), 'Energy detector: Boat · 6 dB');
+    assert.equal(l('Amplitude detector: Boat', { params: { snrDb: 6, levelDb: -50 } }), 'Amplitude detector: Boat · -50 dB');
+    assert.equal(l('Template: Owl', { minScore: 0.5 }), 'Template: Owl ≥ 0.5');
+    assert.equal(l('X', null), 'X');
 });

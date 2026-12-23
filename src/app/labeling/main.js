@@ -50,7 +50,7 @@ import { openLabelNameEditor } from '../../domain/annotations.ts';
 import { SimilarReview } from '../../ui/components/similar-review/similar-review.ts';
 import { keyScope, setKeyTarget } from '../../shared/keymap.ts';
 import { installOverlayPeekKey } from '../../ui/components/similar-review/overlay-peek.ts';
-import { isOwnSet, normalizeSet, setStatusFromValidation, adoptLabels, labelsToAdopt, adoptedSourceIds, withoutAdopted, labelsInBox, applyPlayerRestore, migrateSessionState, setDisplayName, removeSetLabels, soloHidden, isSoloSet } from '../../app/annotation-sets.ts';
+import { newLabelId, isOwnSet, normalizeSet, setStatusFromValidation, adoptLabels, labelsToAdopt, adoptedSourceIds, withoutAdopted, labelsInBox, applyPlayerRestore, migrateSessionState, setDisplayName, removeSetLabels, soloHidden, isSoloSet } from '../../app/annotation-sets.ts';
 import { OWN_SOURCE_ID, DEFAULT_LAYER_ID, migrateToOwnSource, activeLayerId, asOwnLabel, isOwnLabel, ownLayers, addLayer, renameLayer, setActiveLayer, removeLayer, setLayerAnnotator } from '../../app/label-sources.ts';
 import { XenoCantoPanel, defaultSetInfo, SET_LICENSES } from '../../ui/panels/xc-panel.ts';
 import { AnnotatorProfile, onboardingPending } from '../../app/annotator-profile.ts';
@@ -4295,6 +4295,25 @@ async function markSimilarHits(hits, polarity) {
   return msg + '.';
 }
 
+/** Finds of a detector as own labels of the open recording. */
+function addFoundLabels(finds, origin) {
+  if (!recordingManager.activeId || !finds.length) return 0;
+  const at = new Date().toISOString(), layer = activeLayerId(state.labelSets);
+  const labels = finds.map((f) => ({ ...f, id: newLabelId(), origin: 'manual', setId: OWN_SOURCE_ID, readonly: false, ...(layer ? { layer } : {}), createdAt: at, adoptedFrom: { id: null, setId: null, origin } }));
+  labelStore.add(labels);
+  touchOwnSet(OWN_SOURCE_ID);
+  syncToPlayer();
+  scheduleProjectAutosave();
+  const ids = new Set(labels.map((l) => l.id)), entry = recordingManager.activeId;
+  showUndoToast(`${labels.length} label${labels.length === 1 ? '' : 's'} added`, () => {
+    if (recordingManager.activeId !== entry) return;
+    labelStore.remove((l) => ids.has(l.id));
+    syncToPlayer();
+    scheduleProjectAutosave();
+  });
+  return labels.length;
+}
+
 /** Own label on a hit window (most of the window covered), for the tile badge. */
 function similarMarkOf(hit) {
   const e = recordingManager.getAll().find((x) => x.path === hit.path);
@@ -6212,7 +6231,9 @@ async function installLiteSpaces() {
   workbench = new Workbench({
     view: () => catalogView, invoke, prefs, name: (cls) => localizeSpeciesName(cls, cls) || detectionClassName(cls) || cls, clips: clipPlayer,
     open: (recordingId, t0, t1) => void openFromReview({ recordingId, t0, t1 }), save: (name, text, mime) => saveFile(text, name, mime),
-    flush: async () => projectAutosaver?.flush(), reveal: (id) => void spaces?.reveal(id), status: (t) => { selectionMeta.textContent = t; },
+    flush: async () => projectAutosaver?.flush(), reveal: (id) => void spaces?.reveal(id), status: (t) => { selectionMeta.textContent = t; }, player, addLabels: addFoundLabels,
+    openRow: () => { const id = openCatalogRowId(); return id == null ? null : { id, name: (recordingManager.getActive()?.path || fileLabel.textContent || '').split('/').pop().trim() }; },
+    selectedLabel: () => state.labels.find((l) => l.id === player._activeLabelId) || null,
   });
   const pageBar = document.createElement('div');   // the pages, in the middle of the status bar
   pageBar.className = 'page-bar';
@@ -6237,7 +6258,7 @@ async function installLiteSpaces() {
             'lib-calendar': { ref: 'lib-map', dir: 'below', size: 330 },
           },
           front: ['lib-map'] },
-        { id: 'annotate', title: 'Annotate', icon: PenLine, panels: ['editor', 'view-list', 'suggestions', ...withReference(sideIds)],
+        { id: 'annotate', title: 'Annotate', icon: PenLine, panels: ['editor', 'view-list', 'suggestions', ...withReference(sideIds).flatMap((id) => (id === 'analyse' ? [id, 'detector'] : [id]))],
           // Left: View | Files; right what belongs to the calls (Suggestions | Labels | Reference | Properties),
           // folded below them tools and settings (Analyse | Similar | Species | Display | Audio | Upload).
           arrange: {
@@ -6248,6 +6269,7 @@ async function installLiteSpaces() {
             reference: { ref: 'labels', dir: 'within' },
             properties: { ref: 'labels', dir: 'within' },
             analyse: { ref: 'labels', dir: 'below', size: 300 },
+            detector: { ref: 'analyse', dir: 'within' },
             similar: { ref: 'analyse', dir: 'within' },
             species: { ref: 'analyse', dir: 'within' },
             display: { ref: 'analyse', dir: 'within' },
@@ -6378,7 +6400,7 @@ function reviewSpace() {
       histogram: (runId, cls, bins) => invoke('review_histogram', { projectRoot: root(), filter: f(), runId, class: cls, bins }),
       sample: (runId, cls, band, n, seed) => invoke('review_sample', { projectRoot: root(), filter: f(), runId, class: cls, band, n, seed }),
       openIds: (runId, cls, band) => invoke('review_open_ids', { projectRoot: root(), filter: f(), runId, class: cls, band }),
-      images: (ids) => invoke('review_tile_images', { projectRoot: root(), ids, padS: 0, spec: { w: 240, h: 80, maxHz: 12_000 } }),
+      images: (ids, maxHz) => invoke('review_tile_images', { projectRoot: root(), ids, padS: 0, spec: { w: 240, h: 80, maxHz } }),
       decide: (dets, d, note) => decideInReview(logic, invoke, dets, d, note),
       undo: undoInReview,
       name,
@@ -6662,6 +6684,7 @@ async function installTopMenus(shell) {
     'prev-recording': () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', bubbles: true })),
     'run-birdnet': () => void shell.reveal('analyse').then(() => birdnetPanel.analyze()),
     'birdnet-view': () => void runBirdnetOnView?.(),
+    'find-like': () => void shell.reveal('detector').then(() => workbench.detector()).then((d) => d.fromSelected()),
     'help:shortcuts': showShortcuts, 'help:docs': () => void liteMenuAction('docs'), 'help:tips': () => showDailyTips(),
     'help:demo': () => void shell.reveal('editor').then(() => loadDemoRecording()), 'help:setup': () => void runOnboarding(),
     'help:web': () => void liteMenuAction('web-app'),
@@ -7181,6 +7204,7 @@ async function refreshEditorPlace() {
   // By identity: two files with the same name in different folders are different recordings.
   const { row, index } = v ? rowOfOpen(v.rows, openCatalogRowId()) : { row: null, index: -1 };
   const place = { row, index, total: v?.total ?? 0 };
+  workbench?.recordingChanged();
   viewList?.render();   // Mark done follows the recording in the editor
   editorHead.setName(name);
   editorHead.setPlace(place, !!v);
@@ -7708,7 +7732,7 @@ if (isLite()) player.onLabelOpen = (id) => { void openLabelModal(id); return tru
 
 /** Sidebar id → dock panel id / title, where they differ. */
 const DOCK_ID = { project: 'files', spectrogram: 'display' };
-const DOCK_TITLE = { project: 'Files' };
+const DOCK_TITLE = { project: 'Files', analyse: 'BirdNET' };
 /** Tab order in Annotate (mockup B6); unknown panels last. */
 const DOCK_ORDER = ['project', 'labels', 'properties', 'spectrogram', 'audio', 'analyse', 'similar', 'species', 'upload'];
 const dockRank = (id) => { const i = DOCK_ORDER.indexOf(id); return i < 0 ? DOCK_ORDER.length : i; };

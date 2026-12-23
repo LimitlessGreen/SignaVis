@@ -11,6 +11,7 @@ import { makesDetections, type JobEvent, chipText } from './jobs.ts';
 import { runLabel } from '../review-logic.ts';
 import type { AnalyseView } from '../../ui/panels/analyse/analyse-view.ts';
 import type { SoundscapeView } from '../../ui/panels/soundscape/soundscape-view.ts';
+import type { DetectorPanel } from '../../ui/panels/detector-panel.ts';
 import type { CallSource } from './calls-analysis.ts';
 import type { ClipPlayer } from '../clip-player.ts';
 import type { PanelDef } from './spaces.ts';
@@ -31,6 +32,11 @@ export interface WorkbenchApp {
     flush(): Promise<unknown>;
     reveal(panel: string): void;
     status(text: string): void;
+    /** Editor: its player, the open recording in the catalog, the selected label, new own labels. */
+    player: any;
+    openRow(): { id: number; name: string } | null;
+    selectedLabel(): any | null;
+    addLabels(labels: { start: number; end: number; freqMin: number; freqMax: number; label: string }[], what: string): number;
 }
 
 export class Workbench {
@@ -38,6 +44,7 @@ export class Workbench {
     #job: JobEvent | null = null;
     #analyse: Promise<AnalyseView> | null = null;
     #sound: Promise<SoundscapeView> | null = null;
+    #detector: Promise<DetectorPanel> | null = null;
 
     constructor(o: WorkbenchApp) { this.#o = o; }
 
@@ -87,6 +94,7 @@ export class Workbench {
             id, title, mount: (host) => { void this.soundscape().then((v) => host.appendChild(v[part])).catch((e) => { host.textContent = String(e?.message || e); }); },
         });
         return [
+            { id: 'detector', title: 'Detectors', mount: (host) => { void this.detector().then((v) => host.appendChild(v.el)); }, onShow: () => { void this.detector().then((v) => v.changed()); } },
             sound('snd-picture', 'Spectrum over time', 'pictureEl'), sound('snd-source', 'Source', 'sourceEl'), sound('snd-index', 'Index', 'indexEl'),
             sound('snd-thirds', 'Third octaves', 'thirdsEl'), sound('snd-table', 'Pieces', 'tableEl'),
             analyse('ana-table', 'Calls', 'tableEl'), analyse('ana-source', 'Source', 'sourceEl'),
@@ -119,6 +127,35 @@ export class Workbench {
             });
         })());
     }
+
+    detector(): Promise<DetectorPanel> {
+        return (this.#detector ??= (async () => {
+            const [{ DetectorPanel }, { FindsOverlay }] = await Promise.all([import('../../ui/panels/detector-panel.ts'), import('../../ui/components/finds-overlay.ts')]);
+            const o = this.#o, overlay = new FindsOverlay(o.player);
+            const root = () => this.#view().projectRoot;
+            return new DetectorPanel({
+                recording: async () => { this.#view(); return o.openRow(); },
+                call: () => {
+                    const l = o.selectedLabel();
+                    if (!l || !(l.end > l.start)) return null;
+                    const box = Number(l.freqMax) > 0 && !l.freqUnset;
+                    return { name: l.label || l.scientificName || '', start: l.start, end: l.end, freqMin: box ? Number(l.freqMin) || 0 : null, freqMax: box ? Number(l.freqMax) : null };
+                },
+                detect: (id, p) => catalogApi.detectPreview(root(), id, p),
+                template: (id, c, min) => catalogApi.templatePreview(root(), id, c.start, c.end, c.freqMin, c.freqMax, min),
+                show: (finds) => overlay.show(finds),
+                goTo: (f) => { const pad = Math.max(1, (f.t1 - f.t0) * 2); o.player.zoomToTimeRange?.(Math.max(0, f.t0 - pad), f.t1 + pad); o.player.seekTo?.(f.t0); },
+                count: () => o.view()?.total ?? 0,
+                run: (d) => (d.kind === 'template'
+                    ? this.start('template', { name: d.name, minScore: d.minScore, template: { f0: d.template!.f0, f1: d.template!.f1, seconds: d.template!.seconds, step: d.template!.step, bands: d.template!.bands, data: d.template!.data } })
+                    : this.start('detect', { name: d.name, params: d.params })),
+                label: (finds, name) => o.addLabels(finds.map((f) => ({ start: f.t0, end: f.t1, freqMin: f.f0, freqMax: f.f1, label: name })), 'Detector'),
+                prefs: { get: () => o.prefs.get('signavis.lite.detectors'), set: (v) => o.prefs.set('signavis.lite.detectors', v) },
+            });
+        })());
+    }
+    /** Another recording is open in the editor. */
+    recordingChanged() { void this.#detector?.then((v) => v.changed()); }
 
     soundscape(): Promise<SoundscapeView> {
         return (this.#sound ??= (async () => {

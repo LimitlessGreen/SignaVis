@@ -137,11 +137,10 @@ export const catalogApi = {
         call<ActivityData>('analysis_activity', { projectRoot, filter, source, top }),
     soundscapeRows: (projectRoot: string, filter: CatalogFilter, segmentS: number) =>
         call<{ rows: SoundscapeRow[]; total: number }>('soundscape_rows', { projectRoot, filter, segmentS }),
-    /** `path`: absolute path of a recording in the catalog. */
-    detectPreview: (projectRoot: string, path: string, params: DetectParams) =>
-        call<Signal[]>('detect_preview', { projectRoot, file: { path }, params }),
-    templatePreview: (projectRoot: string, path: string, t0: number, t1: number, f0: number | null, f1: number | null, minScore: number) =>
-        call<{ template: Template; matches: TemplateMatch[] }>('template_preview', { projectRoot, file: { path }, t0, t1, f0, f1, minScore }),
+    detectPreview: (projectRoot: string, recordingId: number, params: DetectParams) =>
+        call<Signal[]>('detect_preview', { projectRoot, file: { recordingId }, params }),
+    templatePreview: (projectRoot: string, recordingId: number, t0: number, t1: number, f0: number | null, f1: number | null, minScore: number) =>
+        call<{ template: Template; matches: TemplateMatch[] }>('template_preview', { projectRoot, file: { recordingId }, t0, t1, f0, f1, minScore }),
     exportPreview: (projectRoot: string, filter: CatalogFilter, what: ExportWhat, name: string) =>
         call<ExportPreview>('export_preview', { projectRoot, filter, what, name }),
     recordingDatasets: (projectRoot: string, recordingId: number) => call<Membership[]>('catalog_recording_datasets', { projectRoot, recordingId }),

@@ -66,3 +66,20 @@ html[data-theme="light"] .ana-btn--main { color: #fff; }
   > span:first-child { flex: 0 0 var(--ana-field-w, 86px); }
   .ana-select { flex: 1 1 0; width: 0; color: var(--color-text-primary); } }
 .ana-check { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; cursor: pointer; input { accent-color: var(--color-accent); margin: 0; } }
+
+// Panel "Detectors" and its finds over the spectrogram
+.det { overflow: hidden; --ana-field-w: 104px; }
+.det-form { flex: 1 1 0; min-height: 0; overflow: hidden auto; align-content: start; }
+.det-form, .det-result { display: grid; gap: 8px; padding: 8px 10px; .ana-note { padding: 0; } }
+.det-result { border-top: 1px solid var(--color-border); }
+.det.is-busy .det-result { opacity: .6; }
+.det-seg { display: flex; border: 1px solid var(--color-border); border-radius: 6px; overflow: hidden; }
+.det-kind { flex: 1; height: 26px; border: 0; background: none; color: var(--color-text-secondary); font-size: 12px; font-weight: 600; cursor: pointer;
+  &:hover { color: var(--color-text-primary); }
+  &.is-on { background: var(--color-accent-faint); color: var(--color-accent); } }
+.det-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.det-here { flex: 1; }
+.det-more { font-size: 12px; summary { cursor: pointer; color: var(--color-text-secondary); } > * + * { margin-top: 8px; } }
+.finds-layer { position: absolute; left: 0; top: 0; width: 0; height: 0; pointer-events: none; z-index: 4;
+  i { position: absolute; box-sizing: border-box; border: 1.5px dashed #7CFFB2; border-radius: 2px; background: rgba(124,255,178,.08); } }
+body.aw-overlays-peek .finds-layer { opacity: 0; }

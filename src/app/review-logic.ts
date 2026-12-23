@@ -164,6 +164,13 @@ export function planDecision(
     return plan;
 }
 
+/** Highest frequency of the tile pictures: 12 kHz for windows without a range, else some room above the boxes (owls low, bats high). */
+export function tileTop(tiles: { f1: number | null }[]): number {
+    const top = Math.max(0, ...tiles.map((t) => t.f1 ?? 0));
+    if (!top || tiles.some((t) => t.f1 == null)) return Math.max(12_000, top);
+    return Math.max(2000, Math.ceil((top * 1.6) / 1000) * 1000);
+}
+
 /** Name of a run in lists: model and the setting that tells runs of one model apart. */
 export function runLabel(r: { model: string; paramsJson: string | null }): string {
     let p: any = {};
