@@ -83,7 +83,7 @@ import {
 } from '../../app/analysis-backend-config.ts';
 import { createProjectRepositoryRuntime } from '../../infrastructure/tauri/project-repository-runtime.ts';
 import { getDesktopRuntimeInfo } from '../../infrastructure/tauri/desktop-runtime-info.ts';
-import { Tags, Bird, Globe, CircleHelp, SlidersHorizontal, Info, Volume2, FolderOpen, AudioLines, ListChecks, Library, LayoutGrid, PenLine, ChartScatter } from 'lucide-static';
+import { Tags, Bird, Globe, CircleHelp, SlidersHorizontal, Info, Volume2, FolderOpen, AudioLines, ListChecks, Library, LayoutGrid, PenLine, ChartScatter, PanelLeft, PanelRight } from 'lucide-static';
 import { SpeciesListStore, speciesFilterSet } from '../../domain/species-lists.ts';
 import { SpeciesListsPanel } from '../../ui/panels/species-lists-panel.ts';
 import { SimilarPanel } from '../../ui/panels/similar-panel.ts';
@@ -205,7 +205,8 @@ const ULTRASOUND_PROMPT_KEY = 'signavis.labeling.ultrasound-prompt.v1';
 const BIRDNET_SHOW_LABELS_KEY = 'signavis.labeling.birdnet-show-labels.v1';
 const readFlag = (key, fallback) => prefs.flag(key, fallback);
 const writeFlag = (key, on) => prefs.setFlag(key, on);
-const showMainWaveform = prefs.get(SHOW_WAVEFORM_KEY) !== '0';
+// Lite: off unless switched on, the strip below the spectrogram shows the waveform already.
+const showMainWaveform = isLite() ? prefs.get(SHOW_WAVEFORM_KEY) === '1' : prefs.get(SHOW_WAVEFORM_KEY) !== '0';
 const player = new BirdNETPlayer(document.getElementById('playerRoot'), {
   showFileOpen: false,
   enableProgressiveSpectrogram: true,
@@ -6179,19 +6180,20 @@ async function installLiteSpaces() {
           },
           front: ['lib-map'] },
         { id: 'annotate', title: 'Annotate', icon: PenLine, panels: ['editor', 'view-list', 'suggestions', ...withReference(sideIds)],
-          // Left: View | Files; right: Labels | Properties | Display | Audio, below them Analyse | Similar | Species | Upload.
+          // Left: View | Files; right what belongs to the calls (Suggestions | Labels | Reference | Properties),
+          // folded below them tools and settings (Analyse | Similar | Species | Display | Audio | Upload).
           arrange: {
-            'view-list': { ref: 'editor', dir: 'left', size: 290 },
+            'view-list': { ref: 'editor', dir: 'left', size: 260 },
             files: { ref: 'view-list', dir: 'within' },
-            suggestions: { ref: 'editor', dir: 'right', size: 400 },
+            suggestions: { ref: 'editor', dir: 'right', size: 360 },
             labels: { ref: 'suggestions', dir: 'within' },
             reference: { ref: 'labels', dir: 'within' },
             properties: { ref: 'labels', dir: 'within' },
-            display: { ref: 'labels', dir: 'within' },
-            audio: { ref: 'labels', dir: 'within' },
             analyse: { ref: 'labels', dir: 'below', size: 300 },
             similar: { ref: 'analyse', dir: 'within' },
             species: { ref: 'analyse', dir: 'within' },
+            display: { ref: 'analyse', dir: 'within' },
+            audio: { ref: 'analyse', dir: 'within' },
             upload: { ref: 'analyse', dir: 'within' },
           },
           // A catalog project lists its recordings in View; Upload (Xeno-canto) only when asked for.
@@ -6253,7 +6255,9 @@ async function installLiteSpaces() {
           : id === 'browse' ? (e) => { if (e.target === document.body) browseKey(e); } : () => {});
         if (id === 'annotate') requestAnimationFrame(() => player?.resize?.());
         else if (player?.isPlaying) player.pause();
+        syncSideButtons();
       },
+      onSidesChanged: () => syncSideButtons(),
     });
   } catch (e) {
     // The page is as before (SpacesShell.create undoes itself); the sidebars come back too.
@@ -6448,6 +6452,18 @@ function installReceiverPill(before) {
   document.addEventListener('signavis:receiver-changed', () => void update());
 }
 
+/** Top bar: hide / show the columns beside the main panel of the space. */
+const sideButtons = {};
+function syncSideButtons(shell = spaces) {
+  if (!shell) return;
+  const st = shell.sides();
+  for (const [side, b] of Object.entries(sideButtons)) {
+    b.hidden = !st[side].any;
+    b.setAttribute('aria-pressed', String(st[side].shown));
+    b.title = `${st[side].shown ? 'Hide' : 'Show'} the ${side} panels (Ctrl ${side === 'left' ? 'B' : 'Alt B'})`;
+    b.setAttribute('aria-label', b.title);
+  }
+}
 async function installTopMenus(shell) {
   const { projectMenu, settingsMenu } = await import('../lite/top-menus.ts');
   const tabs = document.querySelector('.spaces-tabs');
@@ -6472,6 +6488,22 @@ async function installTopMenus(shell) {
   settingsBtn.innerHTML = document.querySelector('.topbar-settings-btn svg')?.outerHTML || '⚙';
   document.getElementById('helpMenuBtn')?.before(settingsBtn);
   installReceiverPill(settingsBtn);
+  for (const side of ['left', 'right']) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'tb-btn top-side-btn';
+    b.dataset.side = side;
+    b.innerHTML = side === 'left' ? PanelLeft : PanelRight;
+    b.addEventListener('click', () => shell.toggleSide(side));
+    settingsBtn.before(b);
+    sideButtons[side] = b;
+  }
+  syncSideButtons(shell);
+  document.addEventListener('keydown', (e) => {   // in every space, also while a field has the focus
+    if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.key.toLowerCase() !== 'b' || _home?.isOpen) return;
+    e.preventDefault();
+    shell.toggleSide(e.altKey ? 'right' : 'left');
+  });
   document.body.classList.add('lite-top-menus');   // hides language, key and theme inline in the top bar
 
   const below = (btn) => { const r = btn.getBoundingClientRect(); return { x: r.left, y: r.bottom + 2 }; };
@@ -7009,8 +7041,22 @@ function watchEditorView(view) {
   _editorViewUnsub = view ? view.subscribe(() => refreshEditorPlace()) : null;
   refreshEditorPlace();
 }
+/** A recording opened otherwise (reopened at start, Files): find its catalog row, so head and list know its place. */
+let _rowLookup = null;
+async function lookUpOpenRow() {
+  const entry = recordingManager.getActive();
+  const root = catalogView && projectKind === 'folder' ? projectStore?.rootPath : null;
+  if (!root || !entry?.path || openCatalogRowId() != null || _rowLookup === entry.id) return;
+  _rowLookup = entry.id;
+  const [id] = await catalogApi.idsForPaths(root, [`${root.replace(/[\\/]+$/, '')}/${entry.path}`]).catch(() => []);
+  if (id == null || recordingManager.getActive()?.id !== entry.id || openCatalogRowId() != null) return;
+  catalogOpen = { entryId: entry.id, rowId: id };
+  catalogView.setCurrentId(id);
+  void refreshEditorPlace();
+}
 async function refreshEditorPlace() {
   if (!editorHead) return;
+  void lookUpOpenRow();
   const { rowOfOpen } = await import('../../ui/panels/editor-chrome.ts');
   const text = fileLabel.textContent?.trim() || '';
   const name = text === 'No file loaded' ? '' : text;
@@ -7547,7 +7593,12 @@ const DOCK_TITLE = { project: 'Files' };
 const DOCK_ORDER = ['project', 'labels', 'properties', 'spectrogram', 'audio', 'analyse', 'similar', 'species', 'upload'];
 const dockRank = (id) => { const i = DOCK_ORDER.indexOf(id); return i < 0 ? DOCK_ORDER.length : i; };
 /** The Reference panel comes right after Labels (mockup R1); placed by its arrange entry once Labels is. */
-const withReference = (ids) => { const i = ids.indexOf('labels'); return i < 0 ? [...ids, 'reference'] : [...ids.slice(0, i + 1), 'reference', ...ids.slice(i + 1)]; };
+const withReference = (ids) => {
+  const i = ids.indexOf('labels');
+  const all = i < 0 ? [...ids, 'reference'] : [...ids.slice(0, i + 1), 'reference', ...ids.slice(i + 1)];
+  // settings after the tools they share a group with (placed in this order)
+  return [...all.filter((id) => id !== 'display' && id !== 'audio'), ...all.filter((id) => id === 'display' || id === 'audio')];
+};
 /** Badges set while the spaces are being built (spaces not assigned yet). */
 const pendingBadges = new Map();
 /** What a docked sidebar forwards to: its tabs are panels of the spaces now. */

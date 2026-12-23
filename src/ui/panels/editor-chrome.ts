@@ -10,7 +10,7 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import type { CatalogRow } from '../../domain/catalog/catalog-types.ts';
-import { positionText, reviewText } from './library/view-list.ts';
+import { positionText, reviewLabel, reviewText } from './library/view-list.ts';
 import { crossing, dayOfYear, daysInYear, SUN_ALT } from '../../../packages/sun-charts/src/sun.ts';
 
 export interface SunHint { text: string; night: boolean }
@@ -191,7 +191,7 @@ export class EditorHead {
         this.#meta.textContent = row ? headMeta(row) : '';
         const state = row ? reviewText(row) : null;
         this.#state.hidden = !state;
-        this.#state.textContent = state ?? '';
+        this.#state.textContent = state ? reviewLabel(state) : '';
         this.#state.className = `eh-state${state ? ` vl-state vl-state--${state}` : ''}`;
         // Position and ‹ › only when there is a view to walk through.
         this.el.querySelector<HTMLElement>('.eh-nav')!.hidden = !inView;

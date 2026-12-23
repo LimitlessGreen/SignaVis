@@ -632,6 +632,10 @@ export class ViewportManager extends EventTarget {
         const compact = (e - s) * cw < OVERVIEW_COMPACT_PX;
         placeOverviewWindow(d.overviewWindow, s, e, 0, 1, cw);
         d.overviewWindow?.classList.toggle('compact', compact);
+        // the label tracks below share this time axis: they mark the same range (overview.scss)
+        const tracks = d.overviewLabelTracks?.parentElement;
+        tracks?.style.setProperty('--view-from', `${(s * 100).toFixed(3)}%`);
+        tracks?.style.setProperty('--view-to', `${(e * 100).toFixed(3)}%`);
         this._updateLens(compact, cw);
     }
 

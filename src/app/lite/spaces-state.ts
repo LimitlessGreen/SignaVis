@@ -49,10 +49,19 @@ export interface StoredSpace {
     available?: boolean;
     /** Panels of folded groups (dockview stores sizes, not the fold, so it is kept here). */
     collapsed?: string[];
+    /** Side columns hidden by the user: dock group id → side. */
+    hidden?: Record<string, 'left' | 'right'>;
 }
+
+/**
+ * Generation of the standard layouts. A stored layout of an older generation is dropped, so a
+ * reworked arrangement reaches existing projects; which optional spaces exist is kept.
+ */
+export const LAYOUT_REV = 2;
 
 export interface SpacesState {
     version: 1;
+    layoutRev: number;
     active: string;
     spaces: Record<string, StoredSpace>;
 }
@@ -60,7 +69,7 @@ export interface SpacesState {
 export const SPACES_FILE = '.signavis/spaces.json';
 
 export function emptyState(active: string): SpacesState {
-    return { version: 1, active, spaces: {} };
+    return { version: 1, layoutRev: LAYOUT_REV, active, spaces: {} };
 }
 
 /** Parse stored text; anything unreadable gives the empty state (never throws). */
@@ -71,14 +80,18 @@ export function parseSpacesState(text: string | null | undefined, defs: readonly
     try { raw = JSON.parse(text); } catch { return state; }
     if (!raw || typeof raw !== 'object' || raw.version !== 1) return state;
     const ids = new Set(defs.map((d) => d.id));
+    const current = raw.layoutRev === LAYOUT_REV;
     if (raw.spaces && typeof raw.spaces === 'object') {
         for (const [id, s] of Object.entries<any>(raw.spaces)) {
             if (!ids.has(id) || !s || typeof s !== 'object') continue;
-            const collapsed = Array.isArray(s.collapsed) ? s.collapsed.filter((x: unknown) => typeof x === 'string') : [];
+            const collapsed = current && Array.isArray(s.collapsed) ? s.collapsed.filter((x: unknown) => typeof x === 'string') : [];
+            const hidden = current && s.hidden && typeof s.hidden === 'object'
+                ? Object.fromEntries(Object.entries(s.hidden).filter(([, v]) => v === 'left' || v === 'right')) as Record<string, 'left' | 'right'> : {};
             state.spaces[id] = {
-                layout: isLayout(s.layout) ? s.layout : null,
+                layout: current && isLayout(s.layout) ? s.layout : null,
                 ...(s.available === true ? { available: true } : {}),
                 ...(collapsed.length ? { collapsed } : {}),
+                ...(Object.keys(hidden).length ? { hidden } : {}),
             };
         }
     }
@@ -122,4 +135,14 @@ export function layoutUsable(layout: unknown, own: ReadonlySet<string>, onDemand
 
 export function isVisible(def: SpaceDef, state: SpacesState): boolean {
     return !def.optional || state.spaces[def.id]?.available === true;
+}
+
+/**
+ * Widths of the side columns after the space got `total` px wide: the columns keep what they had, the
+ * main panel takes the rest. When it would fall below `minMain` (share), the columns shrink evenly.
+ */
+export function sideWidths(widths: readonly number[], total: number, minMain = 0.45): number[] {
+    const sum = widths.reduce((a, b) => a + b, 0);
+    const room = total * (1 - minMain);
+    return sum <= room || !sum ? [...widths] : widths.map((w) => Math.round((w * room) / sum));
 }

@@ -136,6 +136,14 @@
   &.is-loading .view-bar-count { opacity: .6; }
   svg { width: 14px; height: 14px; flex: none; }
 }
+// Annotate: the room belongs to the spectrogram; the bar only shows when a filter narrows the list.
+.spaces-host[data-space="annotate"] > .view-bar:not(.is-filtered) { display: none; }
+// Columns left / right of the main panel on and off (top bar).
+.top-side-btn { padding: 4px 6px; svg { width: 16px; height: 16px; }
+  &[aria-pressed="false"] { color: var(--color-text-secondary); opacity: .7; }
+  &[hidden] { display: none; } }
+// File name, length and sample rate are in the editor head and in Properties; the row stays for the channel choice.
+body.lite-editor-chrome .daw-shell > .statusbar:not(:has(.statusbar-channel-select:not([hidden]))) { display: none; }
 .view-bar-title { display: inline-flex; align-items: center; gap: 6px; color: var(--color-text-secondary); font-weight: 600; }
 .view-bar-chips { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .view-chip-field { color: var(--color-text-secondary); margin-right: 2px; }

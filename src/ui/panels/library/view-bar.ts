@@ -72,6 +72,7 @@ export class ViewBar {
         const chips = viewChips(v.filter, v.facets, v.datasets, valueColor, this.#o.className);
         // No catalog yet (nothing imported) and nothing filtered: no bar.
         this.el.hidden = !chips.length && (v.allTotal ?? 0) === 0 && !v.error;
+        this.el.classList.toggle('is-filtered', chips.length > 0 || !!v.error);
         this.el.querySelector('.view-bar-chips')!.innerHTML =
             chips.map((c) => `<span class="lib-chip view-chip" data-k="${c.kind}"${c.id != null ? ` data-id="${c.id}"` : ''}${c.color ? ` style="--pill:${c.color}"` : ''}>
                 <span class="view-chip-field">${esc(c.field)}</span>${esc(c.label)}

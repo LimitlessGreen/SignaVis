@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import { dockviewCss, vendoredFile, VENDORED_CSS } from '../scripts/vendor-dockview-css.mjs';
 
 import {
-    isVisible, layoutPanelIds, layoutUsable, parseSpacesState, stringifySpacesState,
+    LAYOUT_REV, isVisible, layoutPanelIds, layoutUsable, parseSpacesState, sideWidths, stringifySpacesState,
 } from '../src/app/lite/spaces-state.ts';
 
 const DEFS = [
@@ -16,13 +16,13 @@ const layout = (...ids) => ({ grid: { root: {}, width: 1, height: 1, orientation
 
 test('parseSpacesState: missing, broken or foreign text gives the empty state', () => {
     for (const text of [null, '', '{', '[]', '{"version":2,"active":"browse"}']) {
-        assert.deepEqual(parseSpacesState(text, DEFS, 'annotate'), { version: 1, active: 'annotate', spaces: {} });
+        assert.deepEqual(parseSpacesState(text, DEFS, 'annotate'), { version: 1, layoutRev: LAYOUT_REV, active: 'annotate', spaces: {} });
     }
 });
 
 test('parseSpacesState: keeps known spaces, valid layouts and availability; drops the rest', () => {
     const text = JSON.stringify({
-        version: 1, active: 'embeddings',
+        version: 1, layoutRev: LAYOUT_REV, active: 'embeddings',
         spaces: {
             browse: { layout: layout('library') },
             embeddings: { layout: 'nonsense', available: true },
@@ -42,7 +42,7 @@ test('parseSpacesState: an unknown active space falls back', () => {
 });
 
 test('stringify → parse round trip', () => {
-    const s = { version: 1, active: 'browse', spaces: { browse: { layout: layout('library') }, embeddings: { layout: null, available: true } } };
+    const s = { version: 1, layoutRev: LAYOUT_REV, active: 'browse', spaces: { browse: { layout: layout('library'), hidden: { 2: 'left' } }, embeddings: { layout: null, available: true } } };
     assert.deepEqual(parseSpacesState(stringifySpacesState(s), DEFS, 'annotate'), s);
 });
 
@@ -91,11 +91,26 @@ test('layoutUsable: on-demand panels may be missing from a stored layout', () =>
 });
 
 test('parseSpacesState: keeps the folded panels of a space, drops anything else', () => {
-    const text = JSON.stringify({ version: 1, active: 'browse', spaces: {
+    const text = JSON.stringify({ version: 1, layoutRev: LAYOUT_REV, active: 'browse', spaces: {
         browse: { layout: null, collapsed: ['analyse', 3, null, 'species'] },
         library: { layout: null, collapsed: 'analyse' },
     } });
     const st = parseSpacesState(text, DEFS, 'browse');
     assert.deepEqual(st.spaces.browse.collapsed, ['analyse', 'species']);
     assert.equal(st.spaces.library?.collapsed, undefined);
+});
+
+test('parseSpacesState: a layout of an older generation gives way to the new standard one, the spaces stay', () => {
+    const text = JSON.stringify({ version: 1, active: 'browse', spaces: { browse: { layout: layout('library'), collapsed: ['x'], hidden: { 1: 'left' } }, embeddings: { layout: null, available: true } } });
+    const s = parseSpacesState(text, DEFS, 'annotate');
+    assert.deepEqual(s.spaces, { browse: { layout: null }, embeddings: { layout: null, available: true } });
+    assert.equal(s.active, 'browse');
+});
+
+test('sideWidths: side columns keep their width while the main panel has 45 %, then shrink evenly', () => {
+    assert.deepEqual(sideWidths([260, 360], 1920), [260, 360]);
+    assert.deepEqual(sideWidths([260, 360], 1366), [260, 360]);
+    const [a, b] = sideWidths([260, 360], 900);
+    assert.ok(a + b <= 496 && Math.abs(a / b - 260 / 360) < 0.01, `${a} ${b}`);
+    assert.deepEqual(sideWidths([], 900), []);
 });
