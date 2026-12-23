@@ -21,9 +21,10 @@
 
 import { TAG_PRESETS } from './label-table.ts';
 import { formatMeasure, freshMeasure } from '../../domain/callMeasurements.ts';
-import { ANNOTA_FIELDS, PROP_FIELDS, cycleYN, formatAnnotaValue, isoDay, toYN, type AnnotaField, type PropField } from '../../domain/labelFields.ts';
+import { ANNOTA_FIELDS, PROP_FIELDS, cycleYN, formatAnnotaValue, isoDay, ownFieldKeys, toYN, type AnnotaField, type PropField } from '../../domain/labelFields.ts';
 import { showContextMenu } from '../components/context-menu/context-menu.ts';
 import { LABEL_EXPORT_FORMATS, type LabelExportColumn, type LabelExportFormat } from '../../infrastructure/export/labelTableFormats.ts';
+import { appPrompt } from '../components/modal/dialogs.ts';
 import { createEditableSelect } from '../components/editable-select/editable-select.ts';
 import { OWN_SOURCE_ID } from '../../app/label-sources.ts';
 import { prefs } from '../../infrastructure/storage/prefs.ts';
@@ -173,6 +174,14 @@ function annotaCol(f: AnnotaField): Column {
   };
 }
 
+/** A field of the user's own (free tag). */
+function ownCol(key: string): Column {
+  return {
+    key: `own:${key}`, title: key, width: 110, edit: 'text', tagKey: key, tip: 'Own field',
+    text: (l) => String(l.tags?.[key] ?? ''), sort: (l) => String(l.tags?.[key] ?? '').toLowerCase(),
+  };
+}
+
 const COLUMNS: Column[] = [
   { key: 'src', title: 'Src', width: 38, edit: null, tip: 'Source',
     csv: () => [{ title: 'Source', value: (l) => SOURCE_DEFS.find((s) => s.key === sourceOf(l))!.title }],
@@ -245,8 +254,10 @@ export class LabelGrid {
   private storeKey: string;
   private labels: Lbl[] = [];
   private rows: Lbl[] = [];
+  /** The table's columns: the given ones, then the user's own fields. */
+  private cols: Column[] = COLUMNS;
   private byId = new Map<string, Lbl>();
-  private prefs: { sortKey: string; sortDir: 1 | -1; sources: SourceKey[]; inView: boolean; follow: boolean; vis: Record<string, boolean>; widths: Record<string, number> };
+  private prefs: { sortKey: string; sortDir: 1 | -1; sources: SourceKey[]; inView: boolean; follow: boolean; vis: Record<string, boolean>; widths: Record<string, number>; own: string[] };
   private query = '';
   private viewRange: { start: number; end: number } | null = null;
 
@@ -282,13 +293,14 @@ export class LabelGrid {
     this.storeKey = opts.storageKey || STORE_KEY;
     const p = loadPrefs(this.storeKey);
     this.prefs = {
-      sortKey: COLUMNS.some((c) => c.key === p.sortKey) ? p.sortKey : 'start',
+      sortKey: COLUMNS.some((c) => c.key === p.sortKey) || String(p.sortKey).startsWith('own:') ? p.sortKey : 'start',
       sortDir: p.sortDir === -1 ? -1 : 1,
       sources: Array.isArray(p.sources) ? p.sources : SOURCE_DEFS.map((s) => s.key),
       inView: !!p.inView,
       follow: p.follow !== false,
       vis: p.vis && typeof p.vis === 'object' ? p.vis : {},
       widths: p.widths && typeof p.widths === 'object' ? p.widths : {},
+      own: Array.isArray(p.own) ? p.own.filter((k: unknown) => typeof k === 'string' && k) : [],
     };
 
     this.root = document.createElement('div');
@@ -343,6 +355,7 @@ export class LabelGrid {
     for (const id of [...this.multi]) if (!this.byId.has(id)) this.multi.delete(id);
     if (this.selectedId && !this.byId.has(this.selectedId)) this.selectedId = null;
     if (this.editing && !this.byId.has(this.editing.id)) this.cancelEdit();
+    this.syncOwnColumns();
     this.recompute();
   }
 
@@ -352,6 +365,7 @@ export class LabelGrid {
     const i = this.labels.findIndex((l) => l.id === lbl.id);
     if (i >= 0) this.labels[i] = lbl;
     this.byId.set(lbl.id, lbl);
+    this.syncOwnColumns();
     this.recompute();
   }
 
@@ -566,7 +580,7 @@ export class LabelGrid {
     const items: any[] = [];
     if (many) items.push({ heading: `${n} labels${locked ? ` (${locked} read-only)` : ''}` });
 
-    const c = col >= 0 ? COLUMNS[col] : null;
+    const c = col >= 0 ? this.cols[col] : null;
     if (c?.edit && editable.length) {
       const scope = editable.length > 1 ? ` for ${editable.length}` : '';
       items.push({ label: `Edit ${c.title}${scope}…`, hint: 'Enter', action: () => this.startEdit(editable.includes(id) ? id : editable[0], col) });
@@ -586,11 +600,11 @@ export class LabelGrid {
     }
     // Set one of the tag fields (shown or not) to a value from its list
     if (editable.length) {
-      const tagCols = COLUMNS.filter((tc) => tc.edit === 'tag' && tc !== c);
+      const tagCols = this.cols.filter((tc) => tc.edit === 'tag' && tc !== c);
       if (tagCols.length) {
         if (items.length) items.push({ separator: true });
         for (const tc of tagCols) {
-          const ci = COLUMNS.indexOf(tc);
+          const ci = this.cols.indexOf(tc);
           items.push({ label: `Set ${tc.title}…`, action: () => this.editTagFor(editable, ci, x, y) });
         }
       }
@@ -616,7 +630,7 @@ export class LabelGrid {
    * add / rename / remove), for the given rows — at the cell when shown, else at the menu.
    */
   private editTagFor(ids: string[], col: number, x: number, y: number) {
-    const c = COLUMNS[col];
+    const c = this.cols[col];
     const first = ids[0];
     if (!c || !first) return;
     if (this.isColVisible(c) && this.cellEl(first, col)) { this.startEdit(first, col); return; }
@@ -692,13 +706,45 @@ export class LabelGrid {
 
   // ── Columns: visibility + widths ────────────────────────────────────
 
-  /** Indices (into COLUMNS) of the visible columns. */
+  /** Indices (into `cols`) of the visible columns. */
   private visCols: number[] = [];
 
   private colWidth(c: Column) { return Math.max(30, Math.round(this.prefs.widths[c.key] || c.width)); }
 
+  /** Own fields: those added here and those the labels have. A column stays while the table is open. */
+  private syncOwnColumns() {
+    const have = this.cols.slice(COLUMNS.length).map((c) => c.tagKey!);
+    const want = ownFieldKeys(this.labels.filter((l) => !this.opts.isLocked(l)), this.prefs.own);
+    const fresh = want.filter((k) => !have.includes(k));
+    if (!fresh.length) return;
+    this.cols = [...this.cols, ...fresh.map(ownCol)];   // at the end: open edits keep their column number
+    this.applyColumns();
+  }
+
+  private async addOwnField() {
+    const key = (await appPrompt('Name of the field, e.g. “Behaviour” or “Quality note”. It gets a column here, a row in Properties and a column in exported tables.', '', { title: 'Add a field', okLabel: 'Add' }))?.trim();
+    if (!key) return;
+    if (!ownFieldKeys([], [key]).length || this.cols.some((c) => c.title.toLowerCase() === key.toLowerCase())) { this.opts.onNotice?.(`There is a column “${key}” already`); return; }
+    this.prefs.own = [...this.prefs.own, key];
+    savePrefs(this.prefs, this.storeKey);
+    this.syncOwnColumns();
+    this.scroller.scrollLeft = this.scroller.scrollWidth;
+  }
+
+  /** Forget an own field that no label uses. */
+  private removeOwnField(key: string) {
+    this.prefs.own = this.prefs.own.filter((k) => k !== key);
+    savePrefs(this.prefs, this.storeKey);
+    if (this.prefs.sortKey === `own:${key}`) this.prefs.sortKey = 'start';
+    this.cancelEdit();
+    this.cursor = null;
+    this.cols = COLUMNS;
+    this.syncOwnColumns();
+    this.applyColumns();
+  }
+
   private applyColumns() {
-    this.visCols = COLUMNS.map((_, i) => i).filter((i) => this.isColVisible(COLUMNS[i]));
+    this.visCols = this.cols.map((_, i) => i).filter((i) => this.isColVisible(this.cols[i]));
     this.syncColWidths();
     this.buildHead();
     this.syncHead();
@@ -714,8 +760,8 @@ export class LabelGrid {
   }
 
   private syncColWidths() {
-    this.root.style.setProperty('--lgrid-pin1', `${this.colWidth(COLUMNS[0])}px`);
-    const cols = this.visCols.map((i) => `${this.colWidth(COLUMNS[i])}px`).join(' ') + ' minmax(0,1fr)';
+    this.root.style.setProperty('--lgrid-pin1', `${this.colWidth(this.cols[0])}px`);
+    const cols = this.visCols.map((i) => `${this.colWidth(this.cols[i])}px`).join(' ') + ' minmax(0,1fr)';
     this.root.style.setProperty('--lgrid-cols', cols);
   }
 
@@ -727,7 +773,7 @@ export class LabelGrid {
   }
 
   private toggleColumn(key: string) {
-    const c = COLUMNS.find((x) => x.key === key);
+    const c = this.cols.find((x) => x.key === key);
     if (!c) return;
     this.prefs.vis[key] = !this.isColVisible(c);
     savePrefs(this.prefs, this.storeKey);
@@ -750,13 +796,13 @@ export class LabelGrid {
       icon: this.isColVisible(c) ? check : '',
       action: () => this.toggleColumn(c.key),
     });
-    const groups = [...new Set(COLUMNS.map((c) => c.group?.title).filter((t): t is string => !!t))];
+    const groups = [...new Set(this.cols.map((c) => c.group?.title).filter((t): t is string => !!t))];
     showContextMenu({
       x, y,
       items: [
-        ...COLUMNS.filter((c) => !c.fixed && !c.group).map(item),
+        ...this.cols.filter((c) => !c.fixed && !c.group).map(item),
         ...groups.map((g) => {
-          const cols = COLUMNS.filter((c) => c.group?.title === g);
+          const cols = this.cols.filter((c) => c.group?.title === g);
           const shown = cols.filter((c) => this.isColVisible(c)).length;
           return {
             label: `${g} (${shown}/${cols.length})`,
@@ -771,6 +817,8 @@ export class LabelGrid {
           };
         }),
         { separator: true },
+        { label: 'Add a field…', hint: 'own column', action: () => void this.addOwnField() },
+        ...this.prefs.own.filter((k) => !this.labels.some((l) => l.tags?.[k])).map((k) => ({ label: `Remove the field “${k}”`, action: () => this.removeOwnField(k) })),
         { label: 'Reset columns', action: () => { this.prefs.vis = {}; this.prefs.widths = {}; savePrefs(this.prefs, this.storeKey); this.applyColumns(); } },
       ],
     });
@@ -802,7 +850,7 @@ export class LabelGrid {
   /** Visible columns as raw export columns (CSV). */
   exportColumns(): LabelExportColumn[] {
     return this.visCols.flatMap((i) => {
-      const c = COLUMNS[i];
+      const c = this.cols[i];
       return c.csv ? c.csv(this) : [{ title: c.title, value: (l: Lbl) => c.text(l, this) }];
     });
   }
@@ -812,7 +860,7 @@ export class LabelGrid {
   private buildHead() {
     this.head.innerHTML = '';
     this.visCols.forEach((ci) => {
-      const c = COLUMNS[ci];
+      const c = this.cols[ci];
       const h = document.createElement('div');
       h.className = `lgrid-cell lgrid-h${c.align ? ' r' : ''}`;
       h.dataset.key = c.key;
@@ -851,7 +899,7 @@ export class LabelGrid {
     const src = new Set(this.prefs.sources);
     const q = this.query;
     const vr = this.prefs.inView ? this.viewRange : null;
-    const col = COLUMNS.find((c) => c.key === this.prefs.sortKey) || COLUMNS[2];
+    const col = this.cols.find((c) => c.key === this.prefs.sortKey) || this.cols[2];
     const dir = this.prefs.sortDir;
     const rows = this.labels.filter((l) => {
       if (!src.has(sourceOf(l))) return false;
@@ -922,7 +970,7 @@ export class LabelGrid {
     r.style.top = `${i * ROW_H}px`;
     const locked = this.opts.isLocked(l);
     this.visCols.forEach((ci) => {
-      const c = COLUMNS[ci];
+      const c = this.cols[ci];
       const cell = document.createElement('div');
       cell.className = `lgrid-cell${c.align ? ' r' : ''}${c.edit && !locked ? ' editable' : ''}`;
       cell.dataset.col = String(ci);
@@ -1149,7 +1197,7 @@ export class LabelGrid {
     }
     if (k === 'Backspace') { e.preventDefault(); return; }
     // Typing a printable character starts editing with that character.
-    if (k === ' ' && COLUMNS[this.cursor.col]?.edit === 'yn') {
+    if (k === ' ' && this.cols[this.cursor.col]?.edit === 'yn') {
       e.preventDefault();
       e.stopPropagation();
       this.startEdit(this.cursor.id, this.cursor.col);
@@ -1165,11 +1213,11 @@ export class LabelGrid {
 
   /** Backspace: reset optional fields (tags, Annota fields, annotator, frequency) to empty. */
   private isClearable(col: number) {
-    return ['tag', 'text', 'yn', 'date', 'freq'].includes(String(COLUMNS[col]?.edit));
+    return ['tag', 'text', 'yn', 'date', 'freq'].includes(String(this.cols[col]?.edit));
   }
 
   private clearCell(id: string, col: number) {
-    const c = COLUMNS[col];
+    const c = this.cols[col];
     const l = this.byId.get(id);
     if (!c || !l || !this.isClearable(col)) return;
     if (this.opts.isLocked(l)) { this.opts.onNotice?.('This label is read-only — adopt it to edit.'); return; }
@@ -1189,7 +1237,7 @@ export class LabelGrid {
   }
 
   private startEdit(id: string, col: number, initial?: string) {
-    const c = COLUMNS[col];
+    const c = this.cols[col];
     const l = this.byId.get(id);
     if (!c || !l) return;
     if (!c.edit) return;
@@ -1229,6 +1277,14 @@ export class LabelGrid {
     const isNum = c.edit === 'time' || c.edit === 'dur' || c.edit === 'freq';
     input.value = initial ?? (c.tagKey ? String(l.tags?.[c.tagKey] ?? '') : c.text(l, this));
     if (isNum) input.inputMode = 'decimal';
+    if (c.key.startsWith('own:')) {   // values used before
+      const list = document.createElement('datalist');
+      list.id = 'lgrid-own-values';
+      for (const v of new Set(this.labels.map((x) => String(x.tags?.[c.tagKey!] ?? '')))) if (v) list.append(new Option(v, v));
+      document.getElementById(list.id)?.remove();
+      this.root.append(list);
+      input.setAttribute('list', list.id);
+    }
     if (c.edit === 'date') {
       input.placeholder = 'YYYY-MM-DD';
     } else if (c.key === 'species') {

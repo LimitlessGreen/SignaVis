@@ -55,6 +55,19 @@ export const ANNOTA_FIELDS: AnnotaField[] = [
 
 export const ANNOTA_FIELD_KEYS = new Set(ANNOTA_FIELDS.map((f) => f.key));
 
+/** Tag keys that are no fields of the user's own: the presets, Annota fields and names other code writes. */
+const FIXED_TAGS = new Set(['sex', 'lifeStage', 'soundType', 'sound_type', 'annotator', ...ANNOTA_FIELD_KEYS]);
+
+/**
+ * The user's own fields (free tags: added in the table, in Properties, or read from another
+ * program's table) that these labels have, by name. At most 40.
+ */
+export function ownFieldKeys(labels: readonly any[], more: readonly string[] = []): string[] {
+    const keys = new Set(more);
+    for (const l of labels) if (l?.tags) for (const k of Object.keys(l.tags)) if (!FIXED_TAGS.has(k) && String(l.tags[k] ?? '') !== '') keys.add(k);
+    return [...keys].filter((k) => k && !FIXED_TAGS.has(k)).sort((a, b) => a.localeCompare(b)).slice(0, 40);
+}
+
 /** Normalise a y/n value: true/yes/ja/1 → 'y', false/no/nein/0 → 'n', anything else → ''. */
 export function toYN(v: unknown): 'y' | 'n' | '' {
     if (v === true) return 'y';

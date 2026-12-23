@@ -17,6 +17,8 @@ export interface Call {
     class: string; score: number | null; site: string | null; path: string | null;
     startMs: number | null; localOffsetMin: number | null;
     measured: boolean; values: Partial<Record<MeasureKey | 'snrDb', number>> | null;
+    /** Fields of an own label. */
+    tags?: Record<string, string>;
 }
 
 export interface Column {
@@ -41,7 +43,16 @@ export const fileName = (path: string | null) => (path || '').split(/[\\/]/).pop
 
 const TIMES: string[] = ['peakTime', 'centerTime', 'time5', 'time95'];
 
-export function columns(name: (cls: string) => string): Column[] {
+/** Fields the labels have, the common ones first. */
+export function tagKeys(calls: Call[]): string[] {
+    const keys = new Set<string>();
+    for (const c of calls) if (c.tags) for (const k of Object.keys(c.tags)) if (c.tags[k]) keys.add(k);
+    const first = Object.keys(TAG_LABELS);
+    return [...keys].sort((a, b) => ((first.indexOf(a) + 1 || 99) - (first.indexOf(b) + 1 || 99)) || a.localeCompare(b));
+}
+const TAG_LABELS: Record<string, string> = { soundType: 'Sound type', sex: 'Sex', lifeStage: 'Age', remarks: 'Remarks' };
+
+export function columns(name: (cls: string) => string, tags: string[] = []): Column[] {
     const text = (key: string, label: string, get: Column['get'], hint = '', standard = true): Column => ({ key, label, short: label, unit: '', digits: 0, hint, num: false, get, standard });
     const num = (key: string, label: string, short: string, unit: string, digits: number, get: Column['get'], hint = '', standard = false): Column => ({ key, label, short, unit, digits, hint, num: true, get, standard });
     return [
@@ -56,6 +67,7 @@ export function columns(name: (cls: string) => string): Column[] {
         num('bandwidth', 'Bandwidth', 'BW Hz', 'Hz', 0, (c) => (c.f0 != null && c.f1 != null ? c.f1 - c.f0 : null), 'Height of the box'),
         num('score', 'Score', 'Score', '', 2, (c) => c.score, 'Score of the detection'),
         { ...num('snrDb', 'SNR', 'SNR dB', 'dB', 1, (c) => c.values?.snrDb ?? null, 'Loudest frame above the quiet part around the call, in the same band', true), measured: true },
+        ...tags.map((k) => text(`tag:${k}`, TAG_LABELS[k] ?? k, (c) => c.tags?.[k] || null, 'Field of the label', false)),
         ...MEASURE_FIELDS.map((f): Column => ({
             // times count from the begin of the call here: comparable between calls
             key: f.key, label: f.label, short: f.short, unit: f.unit, digits: f.unit === 's' ? 3 : f.digits, num: true, measured: true, standard: !!f.standard,

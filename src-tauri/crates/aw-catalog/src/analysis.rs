@@ -34,6 +34,9 @@ pub struct Call {
     /// Measured and still for this box; `values` is None then when there was nothing to measure.
     pub measured: bool,
     pub values: Option<serde_json::Value>,
+    /// Fields of an own label (sound type, sex, remarks, the user's own).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tags: Option<serde_json::Map<String, serde_json::Value>>,
 }
 
 /// What a measurement belongs to; changes with the box.
@@ -69,7 +72,8 @@ pub fn calls(cat: &Catalog, f: &Filter, source: &Source, v: i64, floor: f64, lim
     let total = cat.conn.query_row(&format!("SELECT COUNT(*) FROM ({sql}) c WHERE c.recording_id IN ({view})"), params_from_iter(p.iter()), |r| r.get(0))?;
     let mut st = cat.conn.prepare(&format!(
         "SELECT c.item, c.recording_id, c.t0, c.t1, c.f0, c.f1, c.class, c.score, (SELECT name FROM site s WHERE s.id = r.site_id),
-                (SELECT rel_path FROM asset a WHERE a.id = r.asset_id), r.start_ms, r.local_offset_min, m.box, m.v, m.values_json
+                (SELECT rel_path FROM asset a WHERE a.id = r.asset_id), r.start_ms, r.local_offset_min, m.box, m.v, m.values_json,
+                CASE WHEN c.item LIKE 'l:%' THEN (SELECT json_extract(extra_json, '$.tags') FROM label l WHERE l.uid = substr(c.item, 3) AND json_valid(extra_json)) END
          FROM ({sql}) c JOIN recording r ON r.id = c.recording_id LEFT JOIN call_measure m ON m.item = c.item
          WHERE c.recording_id IN ({view}) ORDER BY r.start_ms, c.recording_id, c.t0 LIMIT {limit}"))?;
     let rows = st.query_map(params_from_iter(p.iter()), |r| {
@@ -77,8 +81,10 @@ pub fn calls(cat: &Catalog, f: &Filter, source: &Source, v: i64, floor: f64, lim
         let key: Option<String> = r.get(12)?;
         let measured = key.as_deref() == Some(&box_key(t0, t1, low_edge(f0, f1, floor), f1)) && r.get::<_, Option<i64>>(13)? == Some(v);
         let json: Option<String> = if measured { r.get(14)? } else { None };
+        let tags: Option<serde_json::Map<String, serde_json::Value>> = r.get::<_, Option<String>>(15)?.and_then(|j| serde_json::from_str(&j).ok());
         Ok(Call { item: r.get(0)?, recording_id: r.get(1)?, t0, t1, f0, f1, class: r.get(6)?, score: r.get(7)?, site: r.get(8)?, path: r.get(9)?,
-            start_ms: r.get(10)?, local_offset_min: r.get(11)?, measured, values: json.and_then(|j| serde_json::from_str(&j).ok()) })
+            start_ms: r.get(10)?, local_offset_min: r.get(11)?, measured, values: json.and_then(|j| serde_json::from_str(&j).ok()),
+            tags: tags.filter(|t| !t.is_empty()) })
     })?.collect::<std::result::Result<Vec<_>, _>>()?;
     Ok((rows, total))
 }
@@ -248,6 +254,19 @@ mod tests {
         cat.conn.execute("DELETE FROM label WHERE uid = 'a'", []).unwrap();
         put_measures(&mut cat, 1, &[]).unwrap();
         assert_eq!(cat.conn.query_row("SELECT COUNT(*) FROM call_measure", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    }
+
+    #[test]
+    fn labels_bring_their_fields() {
+        let cat = Catalog::open_in_memory().unwrap();
+        cat.conn.execute("INSERT INTO recording(id, uid, source) VALUES (1, 'r', 'url')", []).unwrap();
+        for (u, x) in [("a", Some(r#"{"tags":{"Behaviour":"duet"}}"#)), ("b", Some("{}")), ("c", Some("not json")), ("d", None)] {
+            label(&cat, u, 1, 0.0, 1.0, "Owl", "present");
+            cat.conn.execute("UPDATE label SET extra_json = ?2 WHERE uid = ?1", params![u, x]).unwrap();
+        }
+        let got = calls(&cat, &Filter::default(), &Source::Labels, 1, 0.0, 10).unwrap().0;
+        assert_eq!(got.len(), 4);
+        assert!(got.iter().all(|c| c.tags.as_ref().map(|t| t["Behaviour"] == "duet") == (c.item == "l:a").then_some(true)));
     }
 
     #[test]

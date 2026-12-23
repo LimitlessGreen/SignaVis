@@ -23,6 +23,11 @@ test('raven table: header, sorting, frequencies, tags', () => {
     assert.equal(second.length, RAVEN_COLUMNS.length);
 });
 
+test('raven table: own fields are columns before the measurements', () => {
+    const t = buildRavenSelectionTable([{ start: 0, end: 1, label: 'x', tags: { Behaviour: 'duet\tpair', sex: 'male', Species: 'no' } }, { start: 2, end: 3, label: 'y' }]).replace(/\n$/, '').split('\n').map((l) => l.split('\t'));
+    assert.deepEqual(t.map((r) => r.slice(RAVEN_COLUMNS.length)), [['Behaviour'], ['duet pair'], ['']]);
+});
+
 test('raven table: no sample rate leaves high freq empty for time-only labels', () => {
     const row = buildRavenSelectionTable([{ start: 0, end: 1, freqMax: 500, freqUnset: true }]).split('\n')[1].split('\t');
     assert.equal(row[5], '0');

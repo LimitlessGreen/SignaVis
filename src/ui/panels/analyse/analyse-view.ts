@@ -8,7 +8,7 @@
 // Up to three species get a colour each when chosen; with none chosen all calls are shown.
 
 import {
-    activity, activityCsv, callClock, callsCsv, classCounts, columns, dayHour, fileName, format, histogram, perClass, sorted, summary, summaryCsv,
+    activity, activityCsv, callClock, callsCsv, classCounts, columns, dayHour, fileName, format, histogram, perClass, sorted, summary, summaryCsv, tagKeys,
     type ActivityBy, type ActivityData, type Call, type CallSource, type Column,
 } from '../../../app/lite/calls-analysis.ts';
 import type { ClipPlayer } from '../../../app/clip-player.ts';
@@ -157,6 +157,7 @@ export class AnalyseView {
             const [got, act] = await Promise.all([this.#api.calls(src, this.#floor, LIMIT), this.#api.activity(src, 200)]);
             if (gen !== this.#gen) return;
             this.#calls = got.calls; this.#total = got.total; this.#act = act;
+            this.#cols = columns(this.#api.name, tagKeys(got.calls));
             this.#error = '';
         } catch (e) {
             if (gen !== this.#gen) return;

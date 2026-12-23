@@ -11,7 +11,7 @@
 // Tables with absent labels (species checked and not there) get a Presence column.
 // ═══════════════════════════════════════════════════════════════════════
 
-import { ravenFieldValue } from '../../domain/labelFields.ts';
+import { ownFieldKeys, ravenFieldValue } from '../../domain/labelFields.ts';
 import { RAVEN_CLOCK_COLUMNS, ravenClock, type RecordingStart } from '../../domain/recordingTime.ts';
 import { MEASURE_FIELDS, formatMeasure, freshMeasure } from '../../domain/callMeasurements.ts';
 
@@ -46,6 +46,8 @@ export function buildRavenSelectionTable(labels: any[], opts: RavenOptions = {})
     const presence = (labels || []).some((l) => l?.polarity === 'absent');
     // Measurement columns (Raven names) only when some label has current measurements.
     const measured = (labels || []).some((l) => freshMeasure(l));
+    // the user's own fields; Raven takes unknown columns as annotation columns
+    const own = ownFieldKeys(labels || []).filter((k) => !RAVEN_COLUMNS.includes(k) && !RAVEN_CLOCK_COLUMNS.includes(k) && !/[\t\r\n]/.test(k));
     const rows = [...(labels || [])]
         .filter((l) => Number.isFinite(Number(l?.start)) && Number.isFinite(Number(l?.end)))
         .sort((a, b) => Number(a.start) - Number(b.start) || Number(a.end) - Number(b.end))
@@ -63,10 +65,11 @@ export function buildRavenSelectionTable(labels: any[], opts: RavenOptions = {})
                 clean(tags.remarks), clean(l.id),
                 ...(start ? ravenClock(start, Number(l.start), Number(l.end)) : []),
                 ...(presence ? [ravenFieldValue('Presence', l) ?? 'present'] : []),
+                ...own.map((k) => clean(tags[k])),
                 ...(measured ? MEASURE_FIELDS.map((f) => formatMeasure(f, freshMeasure(l)?.[f.key])) : []),
             ].join('\t');
         });
-    const header = [...RAVEN_COLUMNS, ...(start ? RAVEN_CLOCK_COLUMNS : []), ...(presence ? RAVEN_OPTIONAL_COLUMNS : []), ...(measured ? MEASURE_FIELDS.map((f) => f.raven) : [])];
+    const header = [...RAVEN_COLUMNS, ...(start ? RAVEN_CLOCK_COLUMNS : []), ...(presence ? RAVEN_OPTIONAL_COLUMNS : []), ...own, ...(measured ? MEASURE_FIELDS.map((f) => f.raven) : [])];
     return [header.join('\t'), ...rows].join('\n') + '\n';
 }
 

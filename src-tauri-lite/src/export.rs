@@ -314,7 +314,7 @@ fn clock(r: &Rec, t: f64) -> Option<(String, String)> {
 }
 
 /// The calls of one recording as table lines without header.
-fn table_text(table: Table, r: &Rec, file: &str, path: &str, nyquist: Option<f64>, calls: &[&store::Call], measured: bool) -> String {
+fn table_text(table: Table, r: &Rec, file: &str, path: &str, nyquist: Option<f64>, calls: &[&store::Call], fields: &[String], measured: bool) -> String {
     let mut out = String::new();
     for (i, c) in calls.iter().enumerate() {
         let class = line(&c.class);
@@ -332,6 +332,10 @@ fn table_text(table: Table, r: &Rec, file: &str, path: &str, nyquist: Option<f64
         } else {
             vec![csv(file), csv(r.site.as_deref().unwrap_or_default()), date, begin, csv(&c.class), score, format!("{:.4}", c.t0), format!("{:.4}", c.t1), hz(c.f0), hz(c.f1)]
         };
+        cells.extend(fields.iter().map(|k| {
+            let v = c.tags.as_ref().and_then(|t| t.get(k)).map_or(String::new(), |v| v.as_str().map_or(v.to_string(), str::to_string));
+            if table == Table::Raven { line(&v) } else { csv(&v) }
+        }));
         if measured { cells.extend(MEASURES.iter().map(|(k, _, d)| c.values.as_ref().and_then(|v| v[*k].as_f64()).map_or(String::new(), |v| format!("{v:.d$}")))); }
         out += &cells.join(if table == Table::Raven { "\t" } else { "," });
         out.push('\n');
@@ -339,14 +343,15 @@ fn table_text(table: Table, r: &Rec, file: &str, path: &str, nyquist: Option<f64
     out
 }
 
-fn table_head(table: Table, measured: bool) -> String {
+fn table_head(table: Table, fields: &[String], measured: bool) -> String {
     let (cells, sep): (&[&str], &str) = match table {
         Table::Audacity => return String::new(),
         Table::Raven => (&["Selection", "View", "Channel", "Begin Time (s)", "End Time (s)", "Low Freq (Hz)", "High Freq (Hz)", "Species", "Confidence", "Begin File", "Begin Path",
             "File Offset (s)", "Begin Date", "Begin Clock Time"], "\t"),
         Table::Csv => (&["recording", "site", "date", "time", "species", "score", "start_s", "end_s", "low_hz", "high_hz"], ","),
     };
-    cells.iter().map(|s| s.to_string()).chain(MEASURES.iter().filter(|_| measured).map(|(_, n, _)| n.to_string())).collect::<Vec<_>>().join(sep) + "\n"
+    let field = |k: &String| match k.as_str() { "soundType" => "Sound Type".into(), "sex" => "Sex".into(), "lifeStage" => "Life Stage".into(), "remarks" => "Remarks".into(), k if table == Table::Csv => csv(k), k => line(k) };
+    cells.iter().map(|s| s.to_string()).chain(fields.iter().map(field)).chain(MEASURES.iter().filter(|_| measured).map(|(_, n, _)| n.to_string())).collect::<Vec<_>>().join(sep) + "\n"
 }
 
 /// Write the calls as tables; needs no audio, so recordings on another computer are fine.
@@ -356,6 +361,9 @@ fn tables(j: &ExportJob, table: Table, cat: &Arc<Mutex<Catalog>>, todo: &[i64], 
     // one CSV has the same columns for every recording
     let measured = |l: &[Item]| l.iter().any(|i| i.call.as_ref().is_some_and(|c| c.values.is_some()));
     let any = by_rec.values().any(|l| measured(l));
+    // fields of the labels, the same columns in every table
+    let fields: Vec<String> = by_rec.values().flatten().filter_map(|i| i.call.as_ref()?.tags.as_ref()).flat_map(|t| t.iter().filter(|(_, v)| v.as_str() != Some("")).map(|(k, _)| k.clone()))
+        .collect::<std::collections::BTreeSet<_>>().into_iter().collect();
     let machine = aw_catalog::machine_name();
     let mut one = String::new();
     for &id in todo {
@@ -371,17 +379,17 @@ fn tables(j: &ExportJob, table: Table, cat: &Arc<Mutex<Catalog>>, todo: &[i64], 
         let file = calls.first().and_then(|c| c.path.as_deref()).map_or(r.stem.clone(), |x| x.rsplit(['/', '\\']).next().unwrap_or(x).to_string());
         let full = path.map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
         let with = if table == Table::Csv { any } else { measured(&by_rec[&id]) };
-        let text = table_text(table, r, &file, &full, nyquist, &calls, with);
+        let text = table_text(table, r, &file, &full, nyquist, &calls, &fields, with);
         if table == Table::Csv { one += &text; } else {
             // {start} and so on have no meaning for a table of a whole recording
             let target = names.free(&dir, &file_name(&j.name, r, &Item { t0: 0.0, t1: 0.0, call: None, n: 1 }), table.ext());
-            write_new(&target, &(table_head(table, with) + &text))?;
+            write_new(&target, &(table_head(table, &fields, with) + &text))?;
             p.found(1);
         }
         p.step(&*cat.lock().map_err(err)?, Some(file))?;
     }
     if table == Table::Csv && !one.is_empty() {
-        write_new(&names.free(&dir, &one_name(&j.name), table.ext()), &(table_head(table, any) + &one))?;
+        write_new(&names.free(&dir, &one_name(&j.name), table.ext()), &(table_head(table, &fields, any) + &one))?;
         p.found(1);
     }
     Ok(true)
