@@ -1,0 +1,20 @@
+[package]
+name = "signavis-worker"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Computes SignaVis jobs (BirdNET) for a coordinator"
+
+[dependencies]
+signavis-protocol.workspace = true
+aw-catalog.workspace = true
+aw-birdnet.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "blocking", "json"] }
+signal-hook = "0.3"
+tempfile = "3"

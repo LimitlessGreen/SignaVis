@@ -1,0 +1,39 @@
+# ADR 003 – Coordinator und Worker
+
+Stand: 2026-12-23 · Phase 2 und Anfang von Phase 3 des Plattformplans. Baut auf ADR 001
+(Postgres + pgvector, Rust) und ADR 002 (Schema des Katalogs) auf. Code: `server/`.
+
+## Entscheidungen
+
+| Thema | Entscheidung |
+|---|---|
+| Aufbau | ein Coordinator (axum), beliebig viele Worker, die sich Arbeit holen; Worker brauchen nur ausgehendes HTTP |
+| Warteschlange | in Postgres (`FOR UPDATE SKIP LOCKED`), kein Redis: Ergebnis und Aufgabenstand in einer Transaktion |
+| Verteilung | Job → Aufgaben (bis 50 Aufnahmen oder 2 h Audio), befristet verliehen (Lease, 120 s, wird durch jede Lieferung und einen Herzschlag verlängert) |
+| Lieferung | je Aufnahme, zusammen mit `run_coverage`; doppelte Lieferungen ändern nichts |
+| Lease verloren | Antwort 409, der Worker lässt die Aufgabe fallen; Abbrechen funktioniert genauso |
+| Absturz | verdächtig ist die Aufnahme, die gerade dran war; nach 3 verlorenen Leases wird sie als Fehler notiert, nach 3 solchen in Folge scheitert die Aufgabe |
+| Störung drumherum | NAS oder Netz weg: Aufgabe zurück, eine Minute später wieder; kein Fehler der Aufnahme |
+| Lauf | Schlüssel wie in Lite (`BirdnetParams::spec`, `RunSpec::key`); der erste Worker legt das Modell des Jobs fest |
+| Audio | bleibt im Datenordner, nur gelesen; Worker lesen direkt oder über HTTP |
+| Zugang | Tokens mit Rolle (admin / user / worker), gespeichert als SHA-256; Konten und Projektrollen kommen mit dem Team-Workflow |
+
+Damit sind die ADRs 002 und 003 in `platform/adr` (Keycloak, Redis) und das Node-Gerüst in `platform/`
+abgelöst. Es hat Jobs nur simuliert.
+
+## Befunde
+
+- **Deadlock beim Fertigwerden:** Ändert eine Transaktion eine `task`-Zeile zweimal, prüft Postgres den
+  Fremdschlüssel erneut und sperrt den Job mit `KEY SHARE`. Zwei Aufgaben, die gleichzeitig enden, warten dann
+  aufeinander, wenn beide `FOR UPDATE` wollen. Jobs werden deshalb mit `FOR NO KEY UPDATE` gesperrt.
+- **Lange Aufnahmen:** Worker dekodieren und resampeln stückweise (`aw_birdnet::stream`). Die Fenster sind
+  Abtastwert für Abtastwert gleich wie aus der ganzen Datei; 90 min FLAC brauchen 0,4 GB samt Modell.
+- **Gleiche Ergebnisse** wie `birdnet-cli` (ohne Geo-Filter): 20 kurze Aufnahmen mit 24 Detektionen identisch; eine
+  Aufnahme von 90 min mit 2492 Detektionen gleich, Scores bis auf 1,3 · 10⁻⁶.
+
+## Offen
+
+- Verschobene Dateien wiedererkennen (`quick_hash` ist gespeichert; Lite kann es schon), Uhr-Perioden,
+  Importprofil nachträglich ändern.
+- BirdNET auf der GPU, Perch-Embeddings und Suche mit pgvector.
+- Verbindung aus Lite, Labels auf dem Server, Projektmitglieder.

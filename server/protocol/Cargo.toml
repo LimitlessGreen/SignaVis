@@ -1,0 +1,11 @@
+[package]
+name = "signavis-protocol"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Messages between the SignaVis coordinator and its workers"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true

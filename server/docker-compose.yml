@@ -1,0 +1,42 @@
+# See README.md. Settings come from server/.env (copy .env.example).
+name: signavis
+services:
+  db:
+    # Postgres with pgvector: the similarity search over embeddings will need it.
+    image: pgvector/pgvector:pg18
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: signavis
+      POSTGRES_DB: signavis
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set it in .env}
+    volumes: ["db:/var/lib/postgresql"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U signavis -d signavis"]
+      interval: 5s
+      retries: 20
+
+  coordinator:
+    build: { context: .., dockerfile: server/Dockerfile, target: coordinator }
+    restart: unless-stopped
+    depends_on: { db: { condition: service_healthy } }
+    environment:
+      DATABASE_URL: postgres://signavis:${POSTGRES_PASSWORD}@db/signavis
+    volumes: ["${SIGNAVIS_DATA:?folder with the recordings}:/data:ro"]
+    ports: ["${SIGNAVIS_PORT:-127.0.0.1:8790}:8790"]
+
+  worker:
+    build: { context: .., dockerfile: server/Dockerfile, target: worker }
+    restart: unless-stopped
+    profiles: [worker]   # needs a token first
+    depends_on: [coordinator]
+    # finish the current windows and give the task back
+    stop_grace_period: 30s
+    environment:
+      SIGNAVIS_SERVER: http://coordinator:8790
+      SIGNAVIS_TOKEN: ${SIGNAVIS_WORKER_TOKEN:-}
+      SIGNAVIS_DATA_DIR: /data
+    volumes: ["${SIGNAVIS_DATA}:/data:ro", "models:/models"]
+
+volumes:
+  db:
+  models:
