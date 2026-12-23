@@ -24,7 +24,6 @@ import { formatMeasure, freshMeasure } from '../../domain/callMeasurements.ts';
 import { ANNOTA_FIELDS, PROP_FIELDS, cycleYN, formatAnnotaValue, isoDay, ownFieldKeys, toYN, type AnnotaField, type PropField } from '../../domain/labelFields.ts';
 import { showContextMenu } from '../components/context-menu/context-menu.ts';
 import { LABEL_EXPORT_FORMATS, type LabelExportColumn, type LabelExportFormat } from '../../infrastructure/export/labelTableFormats.ts';
-import { appPrompt } from '../components/modal/dialogs.ts';
 import { createEditableSelect } from '../components/editable-select/editable-select.ts';
 import { OWN_SOURCE_ID } from '../../app/label-sources.ts';
 import { prefs } from '../../infrastructure/storage/prefs.ts';
@@ -722,6 +721,7 @@ export class LabelGrid {
   }
 
   private async addOwnField() {
+    const { appPrompt } = await import('../components/modal/dialogs.ts');
     const key = (await appPrompt('Name of the field, e.g. “Behaviour” or “Quality note”. It gets a column here, a row in Properties and a column in exported tables.', '', { title: 'Add a field', okLabel: 'Add' }))?.trim();
     if (!key) return;
     if (!ownFieldKeys([], [key]).length || this.cols.some((c) => c.title.toLowerCase() === key.toLowerCase())) { this.opts.onNotice?.(`There is a column “${key}” already`); return; }
