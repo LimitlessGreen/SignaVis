@@ -42,6 +42,8 @@ export interface AnalyseApi {
     /** Group these calls by what they look like / name them by the own labels (asks for settings). */
     group?(source: CallSource, calls: Call[], total: number): void;
     nameCalls?(source: CallSource, calls: Call[], total: number): void;
+    /** The recordings a run searched without finding anything (from a score on). */
+    showEmpty?(runId: number, minScore: number): void;
     /** Ask and remove a run. */
     deleteRun?(id: number, label: string): void;
     prefs: { get(): string | null; set(v: string): void };
@@ -241,7 +243,7 @@ export class AnalyseView {
         pick.append(src);
         if (s?.kind === 'run' && this.#api.deleteRun) {
             const run = this.#runs.find((r) => r.id === s.runId);
-            if (run) pick.append(button('⋯', () => { const r = pick.getBoundingClientRect(); showContextMenu({ x: r.right - 30, y: r.bottom + 4, items: [{ label: 'Delete this run…', danger: true, action: () => this.#api.deleteRun!(run.id, run.label) }] }); }, 'ana-btn ana-more', 'This run'));
+            if (run) pick.append(button('⋯', () => { const r = pick.getBoundingClientRect(); showContextMenu({ x: r.right - 30, y: r.bottom + 4, items: [...(this.#api.showEmpty ? [{ label: 'Recordings without a find', hint: 'Browse', action: () => this.#api.showEmpty!(run.id, s.minScore) }, { separator: true }] : []), { label: 'Delete this run…', danger: true, action: () => this.#api.deleteRun!(run.id, run.label) }] }); }, 'ana-btn ana-more', 'This run'));
         }
         bar.replaceChildren(h('label', 'ana-lab', 'Calls from'), pick);
         if (s?.kind === 'run') {

@@ -365,6 +365,8 @@ $lib-cols: minmax(240px, 3fr) 150px minmax(90px, 1fr) minmax(90px, 1fr) 70px 54p
 }
 .lib-ds-actions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
 .lib-sun-ref { margin-top: 4px; font-size: 12px; .field-select { flex: 1; min-width: 0; } .input { width: 64px; flex: none; } }
+.lib-finds { .field-select + .field-select { margin-top: 4px; } }
+.lib-finds-min { display: flex; align-items: center; gap: 8px; margin-top: 4px; font-size: 12px; color: var(--color-text-secondary); .input { width: 64px; margin-left: auto; } }
 .lib-side .lib-tag { --pill: var(--color-accent); border-left: 3px solid var(--pill); }
 
 // ── Dataset dialog ───────────────────────────────────────────────────────

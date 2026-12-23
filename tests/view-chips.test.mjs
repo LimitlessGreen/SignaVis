@@ -53,6 +53,15 @@ test('viewChips: a detection filter is a removable chip (score shown only above 
     assert.equal(named[0].label, 'Amsel');
 });
 
+test('viewChips: recordings with or without finds of a run', () => {
+    const f = { ...facets, runs: [{ id: 7, model: 'BirdNET+ V3.0 Global 11K', paramsJson: '{}' }] };
+    const label = (finds) => viewChips({ finds }, f, datasets, () => '').map((c) => `${c.kind} ${c.field}: ${c.label}`)[0];
+    assert.equal(label({ runId: 7, minScore: 0.5, some: false }), 'finds Finds: none (BirdNET+ V3.0 ≥ 0.50)');
+    assert.equal(label({ runId: null, minScore: 0, some: true }), 'finds Finds: some');
+    assert.equal(label({ runId: 9, minScore: 0, some: false }), 'finds Finds: none (one run)', 'the run was deleted');
+    assert.equal(withoutChip({ finds: { minScore: 0, some: false } }, null, null, 'finds').filter.finds, null);
+});
+
 test('unknown start time is a removable chip; removing it keeps the other filters', () => {
     const chips = viewChips({ noStart: true, hourFrom: 18, hourTo: 6 }, facets, datasets);
     assert.ok(chips.some((c) => c.kind === 'nostart'));

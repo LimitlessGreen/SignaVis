@@ -12,6 +12,18 @@ pub struct DetectionFilter {
     pub min_score: f64,
 }
 
+/// Recordings a run found something in, or searched and found nothing (to sort out empty ones).
+/// Finds rejected in Review do not count: what was looked through and thrown out is empty.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct FindsFilter {
+    /// None: any run.
+    pub run_id: Option<i64>,
+    pub min_score: f64,
+    /// true: with finds, false: searched, but empty.
+    pub some: bool,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Filter {
@@ -40,6 +52,7 @@ pub struct Filter {
     pub path_contains: Option<String>,
     pub has_labels: Option<bool>,
     pub detection: Option<DetectionFilter>,
+    pub finds: Option<FindsFilter>,
     pub no_start: bool,
     /// Asset status: ok / missing / changed.
     pub status: Option<String>,
@@ -156,6 +169,23 @@ fn where_depth(cat: &Catalog, f: &Filter, skip: Skip, depth: usize) -> Result<(S
         if let Some(run) = d.run_id { cond += " AND d.run_id = ?"; vals.push(Box::new(run)); }
         cond += ")";
         push(cond, vals, &mut p);
+    }
+    if let Some(x) = &f.finds {
+        let run = if x.run_id.is_some() { " AND run_id = ?" } else { "" };
+        let of = || x.run_id.map(|id| Box::new(id) as Box<dyn ToSql>);
+        let mut vals: Vec<Box<dyn ToSql>> = Vec::new();
+        let found = format!("EXISTS (SELECT 1 FROM detection d WHERE d.recording_id = r.id AND d.score >= ? AND d.review IS NOT 'rejected'{run})");
+        if x.some {
+            vals.push(Box::new(x.min_score));
+            vals.extend(of());
+            push(found, vals, &mut p);
+        } else {
+            // a recording no run has listened to is unknown, not empty
+            vals.extend(of());
+            vals.push(Box::new(x.min_score));
+            vals.extend(of());
+            push(format!("EXISTS (SELECT 1 FROM run_coverage c WHERE c.recording_id = r.id{run}) AND NOT {found}"), vals, &mut p);
+        }
     }
     if f.no_start { push("r.start_ms IS NULL".into(), vec![], &mut p); }
     if let Some(st) = &f.status { push("a.status = ?".into(), vec![Box::new(st.clone())], &mut p); }
@@ -298,7 +328,13 @@ pub struct Facets {
     pub sources: Vec<SourceFacet>,
     /// Newest import batch in the whole catalog (for the "Last import" entry).
     pub last_import: Option<LastImport>,
+    /// Runs of the whole catalog that have searched recordings, newest first (for the filter "finds").
+    pub runs: Vec<RunFacet>,
 }
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunFacet { pub id: i64, pub model: String, pub params_json: Option<String> }
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -386,7 +422,9 @@ pub fn facets(cat: &Catalog, f: &Filter) -> Result<Facets> {
             .collect::<std::result::Result<Vec<_>, _>>()?
     };
     let last_import = last_import(cat)?;
-    Ok(Facets { total, bytes, seconds, first_ms, last_ms, no_start, review_open, review_done, sites, devices, tags, days, hours, center, sources, last_import })
+    let runs = cat.conn.prepare("SELECT id, model, params_json FROM run WHERE EXISTS (SELECT 1 FROM run_coverage c WHERE c.run_id = run.id) ORDER BY created_at DESC, id DESC")?
+        .query_map([], |r| Ok(RunFacet { id: r.get(0)?, model: r.get(1)?, params_json: r.get(2)? }))?.collect::<std::result::Result<Vec<_>, _>>()?;
+    Ok(Facets { total, bytes, seconds, first_ms, last_ms, no_start, review_open, review_done, sites, devices, tags, days, hours, center, sources, last_import, runs })
 }
 
 /// Newest import that brought recordings (new, or seen again from another source): the newest such
@@ -588,6 +626,29 @@ mod tests {
             s.dedup();
             assert_eq!((seen.len(), s.len()), (49, 49));
         }
+    }
+
+    #[test]
+    fn finds_filter_tells_empty_from_not_searched() {
+        use crate::runs::{ensure_run, store_results, Det, RunSpec};
+        let mut cat = fixture();
+        let run = |cat: &Catalog, m: &str| ensure_run(cat, &RunSpec { kind: "inference".into(), model: m.into(), model_version: None, params_json: "{}".into() }).unwrap();
+        let (a, b) = (run(&cat, "a"), run(&cat, "b"));
+        let det = |class: &str, score| Det { t0: 0.0, t1: 3.0, f0: None, f1: None, class: class.into(), score };
+        store_results(&mut cat, a, 1, &[det("Owl", 0.9)]).unwrap();
+        store_results(&mut cat, a, 2, &[det("Owl", 0.2)]).unwrap();
+        store_results(&mut cat, a, 3, &[]).unwrap();
+        store_results(&mut cat, b, 3, &[det("Jay", 0.8)]).unwrap();
+        let n = |cat: &Catalog, run_id: Option<i64>, min_score: f64, some: bool| {
+            let f = Filter { finds: Some(FindsFilter { run_id, min_score, some }), ..Default::default() };
+            facets(cat, &f).unwrap().total
+        };
+        assert_eq!((n(&cat, Some(a), 0.5, true), n(&cat, Some(a), 0.5, false)), (1, 2));
+        assert_eq!((n(&cat, Some(a), 0.0, true), n(&cat, Some(a), 0.0, false)), (2, 1));
+        assert_eq!((n(&cat, None, 0.5, true), n(&cat, None, 0.5, false)), (2, 1), "any run");
+        cat.conn.execute("UPDATE detection SET review = 'rejected' WHERE recording_id = 1", []).unwrap();
+        assert_eq!((n(&cat, Some(a), 0.5, true), n(&cat, Some(a), 0.5, false)), (0, 3), "rejected finds do not count");
+        assert_eq!(facets(&cat, &Filter::default()).unwrap().runs.len(), 2);
     }
 
     #[test]

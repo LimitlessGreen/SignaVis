@@ -23,7 +23,7 @@ import { catalogApi, pickFolder } from '../../infrastructure/tauri/catalogApi.ts
 
 export interface WorkbenchApp {
     /** The view of the catalog, null without one. */
-    view(): { projectRoot: string; filter: any; total: number; active: { name: string } | null } | null;
+    view(): { projectRoot: string; filter: any; setFilter(f: any): Promise<void>; total: number; active: { name: string } | null } | null;
     invoke: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
     prefs: { get(k: string): string | null; set(k: string, v: string): void };
     name(cls: string): string;
@@ -137,6 +137,7 @@ export class Workbench {
                 activity: (source, top) => catalogApi.analysisActivity(...at(), source, top),
                 measure: (source, floorHz) => this.start('measure', { source, floorHz }),
                 measuring: () => this.#busy('measure'),
+                showEmpty: (runId, minScore) => { clips.stop(); const v = this.#view(); void v.setFilter({ ...v.filter, finds: { runId, minScore, some: false } }); o.reveal('lib-recordings'); },
                 deleteRun: (id, label) => void this.deleteRun(id, label),
                 group: (source, calls, total) => { clips.stop(); void this.#sortCalls('group', source, calls, total); },
                 nameCalls: (source, calls, total) => { clips.stop(); void this.#sortCalls('name', source, calls, total); },

@@ -132,6 +132,8 @@ export interface CatalogFilter {
     pathContains?: string | null;
     hasLabels?: boolean | null;
     detection?: { runId?: number | null; class: string; minScore: number } | null;
+    /** Recordings with finds of a run (null = any), or searched by it and empty; rejected finds do not count. */
+    finds?: { runId?: number | null; minScore: number; some: boolean } | null;
     noStart?: boolean;
     status?: 'ok' | 'missing' | 'changed' | null;
     /** Only recordings in this dataset (static: members; dynamic: its saved filter). */
@@ -168,6 +170,8 @@ export interface Facets {
     sources?: SourceFacet[];
     /** Newest import batch in the catalog. */
     lastImport?: LastImport | null;
+    /** Runs that have searched recordings, newest first. */
+    runs?: { id: number; model: string; paramsJson: string | null }[];
 }
 export interface SourceFacet { id: number; name: string; kind: SourceInfo['kind']; count: number }
 export interface LastImport { ids: number[]; createdMs: number; recordings: number; sourceId: number | null }
@@ -545,6 +549,10 @@ export function normalizeFilter(f: CatalogFilter): CatalogFilter {
     if (out.detection) {
         const d = out.detection as NonNullable<CatalogFilter['detection']>;
         out.detection = { class: d.class, minScore: d.minScore, runId: d.runId ?? null };   // fixed field order
+    }
+    if (out.finds) {
+        const x = out.finds as NonNullable<CatalogFilter['finds']>;
+        out.finds = { some: x.some, minScore: x.minScore, runId: x.runId ?? null };
     }
     return out as CatalogFilter;
 }
