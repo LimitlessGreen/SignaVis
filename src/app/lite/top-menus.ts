@@ -46,6 +46,7 @@ export function projectMenu(c: ProjectMenuContext): MenuEntry[] {
         { heading: 'Project' },
         { id: 'open-folder', label: 'Open folder…' },
         { id: 'open-recent', label: 'Open recent', more: true, disabled: c.recentCount === 0 },
+        { id: 'home', label: 'Start screen' },
         ...(folder && c.hasCatalog ? [{ id: 'sites', label: 'Sites & recorders…' }] : []),
         ...(folder ? [
             { id: 'xc-to-folder', label: 'Save XC downloads in folder', checked: c.xcToFolder },

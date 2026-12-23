@@ -106,7 +106,6 @@ import { createXcUpload } from './features/xc-upload.ts';
 import { dedupeLabels } from './dedupe-labels.ts';
 import { initSponsorCard } from './sponsor-card.ts';
 import { initCommunityHint, COMMUNITY_URL } from './community-hint.ts';
-import { initWipNotice } from './wip-notice.ts';
 import { SIGNAVIS_VERSION } from '../../version.ts';
 import { initHelpMenu, HELP_ICONS } from './help-menu.ts';
 import { formatMinSec } from '../../shared/utils.ts';
@@ -225,9 +224,9 @@ if (player._state) {
   player._state.ultrasoundPrompt = readFlag(ULTRASOUND_PROMPT_KEY, true);
 }
 
-// Initialize daily tips (shows one tip per day unless disabled) — not on first run: the onboarding comes first
+// Initialize daily tips (shows one tip per day unless disabled; Lite: only from the start screen and Help) — not on first run: the onboarding comes first
 const _onboardingAtStart = onboardingPending();
-if (!_onboardingAtStart) { try { initDailyTips({ host: player.root }); } catch (e) { /* ignore */ } }
+if (!_onboardingAtStart && !isLite()) { try { initDailyTips({ host: player.root }); } catch (e) { /* ignore */ } }
 
 /** Show the daily tips now (Help panel, help menu). */
 function showDailyTips() {
@@ -707,16 +706,9 @@ initHelpMenu({
 // Telegram community: one non-modal hint from the second start on (help menu + About keep the link).
 // Started here, not after project loading, so a slow restore does not hold it back; the veto is read
 // lazily and waits while the phone viewer or the onboarding is up (or not yet initialised).
-try {
+if (!isLite()) try {
   initCommunityHint({ suppress: () => { try { return mobileApp.isActive || _onboardingOpen; } catch { return true; } } });
 } catch { /* ignore */ }
-
-// Desktop app (Lite): "work in progress" notice with feedback links, until dismissed for this version.
-if (isLite()) {
-  try {
-    initWipNotice({ version: SIGNAVIS_VERSION, suppress: () => { try { return mobileApp.isActive || _onboardingOpen || (_onboardingAtStart && !annotatorProfile.onboardingDone); } catch { return true; } } });
-  } catch { /* ignore */ }
-}
 
 // About panel simplified to a GitHub link (no extra runtime handlers)
 
@@ -801,7 +793,7 @@ keyScope('app').addEventListener('keydown', (e) => {
     birdnetPanel.analyze();
   } else if (k === 'u') {
     e.preventDefault();
-    sidebar.setActive('upload');
+    void openUpload();
   } else if (k === 'f') {
     const shown = propsPanel.displayedLabel;
     // A suggestion removed meanwhile (review closed) still leads to the label it was found from
@@ -2487,6 +2479,7 @@ setActiveSet(OWN_SOURCE_ID);
  */
 async function activateRecordingEntry(entry) {
   _activations++;
+  closeHome();
   closeSimilarReview();
   try { groupReview.close(); } catch { /* before the overview exists */ }
   // 1. Save current labels into the leaving entry (guarded helper avoids
@@ -4441,7 +4434,7 @@ if (isLite()) {
       if (!rel) audio = { audioUrl: URL.createObjectURL(file), isBlobUrl: true };
     }
     if (seq !== _catalogOpenSeq) return;
-    liteRecentAdd({ kind: 'file', path });
+    // not into "Open recent": it belongs to its project, which is listed there itself
     // pinned false: kept in the project only once it has labels (workspaceProject.keepRecording)
     if (!entry) {
       entry = recordingManager.add(rel ? folderFileEntry(rel, { pinned: false })
@@ -4852,6 +4845,12 @@ async function runOnboarding() {
     if (res.storage === 'browser') lsSet(PROJECT_FOLDER_HINT_KEY, '1');
     if (res.storage === 'folder') { if (recentFolderHandle) reopenRecentFolder(); else chooseProjectFolder(); }
   }
+}
+
+/** Upload tab; Lite asks for the author details here, when they are needed, instead of at the first start. */
+async function openUpload() {
+  if (isLite() && onboardingPending()) await runOnboarding();
+  sidebar.setActive('upload');
 }
 
 // ── XC no-key modal ───────────────────────────────────────────────
@@ -6023,6 +6022,11 @@ async function checkLiteUpdate({ quiet = false } = {}) {
       if (!quiet) await appAlert(`SignaVis Lite ${window.__SIGNAVIS_LITE__?.version || ''} is up to date.`, { title: 'Check for updates' });
       return;
     }
+    if (quiet) {   // no dialog over the start: a button in the top bar, and the next start looks again
+      lsSet(LITE_UPDATE_CHECK_KEY, '0');
+      showUpdateChip(info.version);
+      return;
+    }
     const notes = info.notes ? `\n\n${info.notes.slice(0, 600)}${info.notes.length > 600 ? '…' : ''}` : '';
     if (!await appConfirm(`SignaVis Lite ${info.version} is available (installed: ${info.current}). Install it now? The app saves the project and restarts.${notes}`,
       { title: 'Update available', okLabel: 'Install and restart' })) return;
@@ -6046,6 +6050,18 @@ async function checkLiteUpdate({ quiet = false } = {}) {
   } finally {
     _liteUpdating = false;
   }
+}
+function showUpdateChip(version) {
+  let b = document.querySelector('.top-update-btn');
+  if (!b) {
+    b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'tb-btn top-update-btn';
+    b.addEventListener('click', () => void checkLiteUpdate());
+    (document.querySelector('.top-settings-btn') || document.getElementById('helpMenuBtn'))?.before(b);
+  }
+  b.textContent = `Update ${version}`;
+  b.title = 'A new version is available: see what changed and install it';
 }
 function maybeCheckLiteUpdate() {
   if (window.__SIGNAVIS_LITE__?.store) return; // the Microsoft Store updates the app
@@ -6080,6 +6096,41 @@ AGPL-3.0 · github.com/LimitlessGreen/SignaVis`, { title: 'About SignaVis Lite' 
   } else {
     liteRecentSync();
   }
+}
+
+// ── Lite: start screen (nothing open yet, or Project ▾ › Start screen) ──
+let _home = null;
+async function openHome({ closable = false } = {}) {
+  if (!spaces) return;
+  if (!_home) {
+    const { HomeScreen } = await import('../lite/home.ts');
+    const act = {
+      'open-folder': () => void chooseProjectFolder(),
+      'add-file': () => void openFile(),
+      'add-xc': () => { closeHome(); void spaces.reveal('files').then(() => document.getElementById('xcIdInput')?.focus()); },
+      setup: () => void runOnboarding(),
+      tips: () => showDailyTips(),
+      report: () => window.open(ISSUES_URL, '_blank', 'noopener'),
+      community: () => window.open(COMMUNITY_URL, '_blank', 'noopener'),
+    };
+    _home = new HomeScreen({
+      version: window.__SIGNAVIS_LITE__?.version || SIGNAVIS_VERSION,
+      recent: () => loadRecent(_lsLite),
+      openRecent: (i) => void openLiteRecent(i),
+      act: (id) => act[id]?.(),
+      onClose: closeHome,
+    });
+    spaces.el.appendChild(_home.el);
+  }
+  document.body.classList.add('lite-home');
+  setKeyTarget(() => {});
+  _home.show({ closable });
+}
+function closeHome() {
+  if (!_home?.isOpen) return;
+  _home.hide();
+  document.body.classList.remove('lite-home');
+  void spaces?.show(spaces.active);   // keys and size of the space below
 }
 
 // ── Lite: spaces (Browse | Annotate | Embeddings) ───────────────────
@@ -6458,7 +6509,8 @@ async function installTopMenus(shell) {
     rescan: () => scanProjectFolder(),
     'import-labels': () => document.getElementById('importSetBtn')?.click(),
     'export-labels': (at) => showExportMenu(at.x, at.y),
-    upload: () => sidebar.setActive('upload'),
+    upload: () => void openUpload(),
+    home: () => void openHome({ closable: true }),
     'new-session': () => document.getElementById('newSessionBtn')?.click(),
     'migrate-birdnet': () => void migrateBirdnetSets(),
   };
@@ -7595,8 +7647,10 @@ if (_restoredFromProject && !_hasXcParam && !_liteInitialLaunch.length) {
   if (_last && (_last.xcId || _last.audioUrl || _last.path || _last.filePath)) activateRecordingEntry(_last);
   else recordingManager.setActive(null);
 }
-// The phone UI is a viewer: no labeling setup wizard or project-folder prompt there.
-setTimeout(() => { if (mobileApp.isActive) return; if (_onboardingAtStart) runOnboarding(); else maybeShowProjectFolderModal(); }, 400);
+// Lite: nothing to come back to → start screen instead of an empty editor.
+if (spaces && projectKind !== 'folder' && !recordingManager.getActive() && !recordingManager.getAll().length && !_hasXcParam && !_liteInitialLaunch.length) void openHome();
+// Lite asks for the author details when they are first needed (upload). The phone UI is a viewer: no labeling setup wizard or project-folder prompt there.
+setTimeout(() => { if (mobileApp.isActive || isLite()) return; if (_onboardingAtStart) runOnboarding(); else maybeShowProjectFolderModal(); }, 400);
 // Start the XC download right away — the 7 MB taxonomy loads in parallel and
 // re-localizes any labels imported before it finished.
 autoLoadFromParams();

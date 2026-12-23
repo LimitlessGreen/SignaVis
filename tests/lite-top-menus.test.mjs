@@ -9,7 +9,7 @@ const base = { kind: 'folder', hasCatalog: true, canRecord: true, xcToFolder: fa
 test('projectMenu: folder project with catalog has every entry of mockup B3', () => {
     assert.deepEqual(ids(projectMenu(base)), [
         'add-file', 'record', 'add-xc', 'catalog-import',
-        'open-folder', 'open-recent', 'sites', 'xc-to-folder', 'rescan',
+        'open-folder', 'open-recent', 'home', 'sites', 'xc-to-folder', 'rescan',
         'import-labels', 'export-labels', 'upload', 'new-session',
     ]);
     const toggle = projectMenu({ ...base, xcToFolder: true }).find((e) => e.id === 'xc-to-folder');

@@ -12,7 +12,14 @@ All notable changes to this project will be documented in this file.
 - **Lite: listen in Browse.** Space opens a recording large and plays it, a click
   on the spectrogram plays from there, a picked range plays on its own.
 
+- **Lite: start screen.** With nothing open, Lite shows the ways to begin and what
+  was open last (also under Project ▾ › Start screen).
+
 ### Changed
+- **Lite: a quiet start.** No setup wizard, tip of the day, beta notice or update
+  dialog over the window any more: author details are asked for before the first
+  upload, an update shows as a button in the top bar, the rest is on the start
+  screen. Lite starts in the dark theme unless you chose one.
 - **Lite: shortcuts belong to the space shown.** In Browse and Review, Space and
   the other editor keys no longer act on the hidden editor.
 - **Lite: files are read without being asked** when an import was interrupted;
