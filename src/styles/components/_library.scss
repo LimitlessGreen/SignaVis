@@ -177,7 +177,7 @@ $lib-cols: minmax(240px, 3fr) 150px minmax(90px, 1fr) minmax(90px, 1fr) 70px 54p
 .lib-expand-body { display: grid; grid-template-columns: 36px minmax(0, 1fr) 36px 300px; align-items: center; min-height: 0; }
 .lib-expand-body figure {
     margin: 16px 6px; min-width: 0;
-    canvas { display: block; width: 100%; height: auto; aspect-ratio: 4 / 1; border-radius: 8px; background: #08081a;
+    canvas { display: block; width: 100%; height: clamp(180px, 40vh, 460px); border-radius: 8px; background: #08081a;
         &.is-empty { background: linear-gradient(100deg, #0c0c22 30%, #17173a 50%, #0c0c22 70%) 0 0 / 300% 100%; animation: lib-shimmer 1.4s linear infinite; }
         &.is-failed { background: repeating-linear-gradient(135deg, #14101e 0 6px, #1b1428 6px 12px); } }
     figcaption { display: flex; justify-content: space-between; padding-top: 6px; font-size: 11px; color: var(--color-text-secondary); font-variant-numeric: tabular-nums; }
@@ -379,6 +379,7 @@ $lib-cols: minmax(240px, 3fr) 150px minmax(90px, 1fr) minmax(90px, 1fr) 70px 54p
 
 // ── Time ranges in the large view ────────────────────────────────────────
 .lib-x-spec { position: relative; cursor: crosshair; user-select: none; touch-action: none; }
+.lib-x-playhead { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: #fff; box-shadow: 0 0 4px rgba(0, 0, 0, .8); pointer-events: none; }
 .lib-x-bands { position: absolute; inset: 0; pointer-events: none; }
 .lib-x-band { position: absolute; top: 0; bottom: 0; --pill: var(--color-accent);
     background: color-mix(in srgb, var(--pill) 18%, transparent);

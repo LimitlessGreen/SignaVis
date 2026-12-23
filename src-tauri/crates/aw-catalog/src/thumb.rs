@@ -146,17 +146,13 @@ pub fn render(path: &Path, spec: ThumbSpec) -> std::io::Result<(Vec<u8>, f64)> {
     image(&cols, sr, spec)
 }
 
-/// Spectrogram of the window `start_s..end_s` of a file (e.g. a similarity hit): every column keeps the
-/// loudest value per bin of its time span; same scaling as the recording thumbnails. Not cached.
-pub fn render_window(path: &Path, start_s: f64, end_s: f64, spec: ThumbSpec) -> std::io::Result<(Vec<u8>, f64)> {
-    let spec = spec.clamp();
+/// Mono samples of the window `start_s..end_s` of a file (shorter at the end of the file) and its sample rate.
+pub(crate) fn read_window(path: &Path, start_s: f64, end_s: f64) -> std::io::Result<(Vec<f32>, u32)> {
     let mut src = Source::open(path)?;
     let sr = src.sample_rate as f64;
     let from = (start_s.max(0.0) * sr) as u64;
     let want = (((end_s - start_s).max(0.05)) * sr) as usize;
     let mut at = src.seek_accurate(from)?;
-    let window: Vec<f32> = (0..NFFT).map(|i| 0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / NFFT as f32).cos()).collect();
-    let mut fft = Fft::new(NFFT);
     let mut buf: Vec<f32> = Vec::with_capacity(want);
     while buf.len() < want {
         let Some(chunk) = src.next_samples()? else { break };
@@ -166,6 +162,17 @@ pub fn render_window(path: &Path, start_s: f64, end_s: f64, spec: ThumbSpec) -> 
         buf.extend_from_slice(&chunk[skip..]);
     }
     buf.truncate(want);
+    Ok((buf, src.sample_rate))
+}
+
+/// Spectrogram of the window `start_s..end_s` of a file (e.g. a similarity hit): every column keeps the
+/// loudest value per bin of its time span; same scaling as the recording thumbnails. Not cached.
+pub fn render_window(path: &Path, start_s: f64, end_s: f64, spec: ThumbSpec) -> std::io::Result<(Vec<u8>, f64)> {
+    let spec = spec.clamp();
+    let (mut buf, rate) = read_window(path, start_s, end_s)?;
+    let sr = rate as f64;
+    let window: Vec<f32> = (0..NFFT).map(|i| 0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / NFFT as f32).cos()).collect();
+    let mut fft = Fft::new(NFFT);
     // Half-overlapping frames: a 5 s window at 48 kHz gives ~940 spectra.
     let hop = NFFT / 2;
     let mut frames = Vec::new();
@@ -368,11 +375,11 @@ impl Fft {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// 16-bit mono WAV: `tone(t)` gives the frequency (Hz) at second t, or None for silence.
-    fn wav(path: &Path, sr: u32, secs: f64, tone: impl Fn(f64) -> Option<f64>) {
+    pub(crate) fn wav(path: &Path, sr: u32, secs: f64, tone: impl Fn(f64) -> Option<f64>) {
         let n = (sr as f64 * secs) as u32;
         let mut b = Vec::new();
         b.extend(b"RIFF"); b.extend((36 + n * 2).to_le_bytes()); b.extend(b"WAVEfmt ");
@@ -395,9 +402,9 @@ mod tests {
     }
 
     /// Temp folder removed when the test ends (also when an assertion fails).
-    struct TempDir(std::path::PathBuf);
+    pub(crate) struct TempDir(pub(crate) std::path::PathBuf);
     impl TempDir {
-        fn new(tag: &str) -> Self {
+        pub(crate) fn new(tag: &str) -> Self {
             let d = std::env::temp_dir().join(format!("aw-thumb-{tag}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&d);
             std::fs::create_dir_all(&d).unwrap();

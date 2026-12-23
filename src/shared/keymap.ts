@@ -15,6 +15,9 @@
 //   3. 'player'          — transport (Space, arrows, J/L, Home/End)
 //   4. 'app'             — app-wide (next recording, BirdNET, sound type keys …)
 //
+// Lite spaces: while another space than Annotate is shown, the editor is hidden and must not react.
+// The shown space takes the keys instead (setKeyTarget); steps 0 and "claims" apply to it as well.
+//
 // A handler claims the key by calling e.preventDefault(); later handlers then don't run.
 // Within a scope, handlers run in registration order.
 
@@ -67,10 +70,14 @@ function isModalOpen(): boolean {
 }
 
 const handlers: KeyHandler[] = [];
+let target: ((e: KeyboardEvent) => void) | null = null;
+
+/** Send the shortcuts to `run` instead of the scopes (a space without the editor); null = back to the scopes. */
+export function setKeyTarget(run: ((e: KeyboardEvent) => void) | null) { target = run; }
 
 function onKeyDown(e: KeyboardEvent) {
     if (skipReason(e, isModalOpen)) return;
-    dispatchKey(e, handlers);
+    if (target) target(e); else dispatchKey(e, handlers);
 }
 
 /** Register a shortcut handler; returns the unregister function. */

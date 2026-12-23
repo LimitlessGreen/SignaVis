@@ -3,6 +3,7 @@
 //! import, BirdNET selection tables as runs.
 
 pub mod birdnet_live;
+pub mod clip;
 pub mod clock;
 pub mod datasets;
 pub mod detections;

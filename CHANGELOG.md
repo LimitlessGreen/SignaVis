@@ -4,6 +4,20 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **Lite: hear what you decide.** Selecting a tile in Review plays it, Space plays
+  or stops, and A / X / U go straight on to the next open one, which plays too.
+  Decisions can be typed faster than they are stored; Ctrl Z takes them back one
+  by one. "Play on select" switches the automatic part off.
+- **Lite: listen in Browse.** Space opens a recording large and plays it, a click
+  on the spectrogram plays from there, a picked range plays on its own.
+
+### Changed
+- **Lite: shortcuts belong to the space shown.** In Browse and Review, Space and
+  the other editor keys no longer act on the hidden editor.
+- **Lite: files are read without being asked** when an import was interrupted;
+  durations appear as soon as they are known.
+
 ### Fixed
 - **Project saved over and over**: with a recording open, every save marked the
   project as changed again, so it was written about once a second and showed

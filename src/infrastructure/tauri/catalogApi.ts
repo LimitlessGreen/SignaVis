@@ -110,6 +110,8 @@ export const catalogApi = {
     clearThumbs: (projectRoot: string) => call<number>('catalog_thumbs_clear', { projectRoot }),
     recordingPath: (projectRoot: string, recordingId: number) =>
         call<string | null>('catalog_recording_path', { projectRoot, recordingId }),
+    /** Excerpt of a recording as WAV bytes (at most 60 s). */
+    clip: (projectRoot: string, recordingId: number, t0: number, t1: number) => call<ArrayBuffer>('catalog_clip', { projectRoot, recordingId, t0, t1 }),
     idsForPaths: (projectRoot: string, paths: string[]) => call<number[]>('catalog_ids_for_paths', { projectRoot, paths }),
     datasets: (projectRoot: string) => call<DatasetInfo[]>('catalog_datasets', { projectRoot }),
     createDataset: (projectRoot: string, kind: 'static' | 'filter', dataset: DatasetEdit) =>

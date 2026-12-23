@@ -7,6 +7,7 @@
 // a recording in the editor. "Import folder…" opens the import dialog.
 // ═══════════════════════════════════════════════════════════════════════
 
+import type { ClipPlayer } from '../../../app/clip-player.ts';
 import {
     bboxLabel, copyName, safeColor, datasetCountText, fixedClockLabel, formatBytes, isEmptyFilter, localTime, normalizeFilter,
     periodsWithShift, sameSunWindow, sunWindowLabel, SUN_EVENTS, SUN_PRESETS,
@@ -69,6 +70,9 @@ const TIME_PRESETS: { label: string; from: number | null; to: number | null }[] 
     { label: 'Day 07–18', from: 7, to: 18 },
 ];
 
+/** Projects whose unread files were started on by themselves in this session. */
+const autoRead = new Set<string>();
+
 export interface LibraryViewOptions {
     projectRoot: string;
     /** Open a recording (absolute path) in the editor. */
@@ -86,6 +90,8 @@ export interface LibraryViewOptions {
      * in its own panel; `el` is then the recordings part (head, chips, table/tiles). Needs `embedded`.
      */
     split?: boolean;
+    /** Sound of recordings (large view); without it there is no play button. */
+    clips?: () => Promise<ClipPlayer>;
     /** Split: bring a part's panel to the front (header buttons Map, Statistics). */
     revealPart?: (part: keyof LibraryParts) => void;
 }
@@ -118,6 +124,8 @@ export class LibraryView {
     #devices: DeviceInfo[] = [];
     #shifts: ClockShift[] = [];
     #hash: HashProgress | null = null;
+    /** Files whose header is unread at the last look: when the reading ends, rows and statistics change. */
+    #headersPending = false;
     #unlisten: (() => void) | null = null;
     #unlistenDrop: (() => void) | null = null;
     #side: SelectionPanel;
@@ -222,6 +230,7 @@ export class LibraryView {
         }
         this.#expand = new ExpandedView({
             projectRoot: o.projectRoot,
+            clips: o.clips,
             rowAt: (i) => this.#v.rowAt(i),
             total: () => this.#v.total,
             open: (i) => void this.#open(i),
@@ -267,8 +276,11 @@ export class LibraryView {
         void catalogApi.onHashProgress((p) => {
             if (p.projectRoot !== this.#o.projectRoot) return;
             this.#hash = p.finished ? null : p;
-            if (p.error) this.#setStats(`Analysing files stopped: ${p.error} (start it again to continue)`);
-            if (p.finished) void this.#loadIntegrity(); else this.#renderIntegrity();
+            if (p.error) this.#setStats(`Reading files stopped: ${p.error} (start it again to continue)`);
+            if (!p.finished) { this.#renderIntegrity(); return; }
+            void this.#loadIntegrity();
+            // durations and embedded metadata are there now: table, statistics and fields show them
+            if (this.#headersPending) { this.#v.catalogChanged(); void this.reload({ keepPicks: true }); }
         }).then((u) => { if (this.#disposed) u(); else this.#unlisten = u; }).catch(() => {});
         // Sessions from phones or a connected online folder were imported in the background.
         void catalogApi.onDropImported((p) => {
@@ -357,8 +369,15 @@ export class LibraryView {
 
     async #loadIntegrity() {
         try { this.#integrity = await catalogApi.integrity(this.#o.projectRoot); } catch { this.#integrity = null; }
-        if (this.#integrity && !this.#integrity.hashing) this.#hash = null;
+        const it = this.#integrity;
+        if (it && !it.hashing) this.#hash = null;
         this.#renderIntegrity();
+        // Unread files (import interrupted, drive was away): read them without being asked, once per project
+        // and session, so "Stop" is respected and unreadable files are not tried over and over.
+        this.#headersPending = !!it?.noHeader;
+        if (!it || this.#disposed || it.hashing || !(it.noHeader || it.unhashed) || autoRead.has(this.#o.projectRoot)) return;
+        autoRead.add(this.#o.projectRoot);
+        await catalogApi.hashStart(this.#o.projectRoot).catch(() => {});
     }
 
     #renderIntegrity() {
@@ -366,11 +385,11 @@ export class LibraryView {
         const it = this.#integrity;
         const parts: string[] = [];
         if (this.#hash) {
-            const what = { header: 'Reading headers', quick: 'Fingerprints', full: 'SHA-256 checksums' }[this.#hash.kind];
+            const what = { header: 'Reading files', quick: 'Fingerprints', full: 'SHA-256 checksums' }[this.#hash.kind];
             parts.push(`<span>${what} ${this.#hash.done.toLocaleString()} / ${this.#hash.total.toLocaleString()}</span>
               <button class="btn btn--sm btn--ghost" data-act="hash-stop" title="Stop; finished files are kept and the rest continues next time">Stop</button>`);
         } else if (it && (it.unhashed > 0 || it.noHeader > 0)) {
-            parts.push(`<button class="btn btn--sm btn--ghost" data-act="hash-start" title="Reads duration, sample rate and embedded metadata, and a fingerprint (start and end of each file) that recognises renamed or moved files and identical copies. About 2–3 min per 10 000 files on a USB disk.">Analyse ${Math.max(it.unhashed, it.noHeader).toLocaleString()} files</button>`);
+            parts.push(`<button class="btn btn--sm btn--ghost" data-act="hash-start" title="Reads duration, sample rate and embedded metadata, and a fingerprint (start and end of each file) that recognises renamed or moved files and identical copies. About 2–3 min per 10 000 files on a USB disk.">Read ${Math.max(it.unhashed, it.noHeader).toLocaleString()} unread files</button>`);
         } else if (it && it.fullUnhashed > 0) {
             // ~120 MB/s on a USB hard disk.
             const min = Math.max(1, Math.round(it.bytesWithoutChecksum / 120e6 / 60));
@@ -1208,6 +1227,9 @@ export class LibraryView {
         }, 300);
     }
 
+    /** Shortcuts while nothing in the space has the focus. */
+    onSpaceKey(e: KeyboardEvent) { if (e.key !== 'Escape' || this.#expand.isOpen) this.#onKey(e); }
+
     #onKey(e: KeyboardEvent) {
         if ((e.target as HTMLElement).closest('input, textarea, select')) return;
         if (this.#expand.onKey(e)) return;
@@ -1225,7 +1247,7 @@ export class LibraryView {
             void this.#open(this.#v.current);
         } else if (e.key === ' ' && this.#v.current >= 0) {
             e.preventDefault();
-            void this.#expand.show(this.#v.current);   // large view also from the table
+            void this.#expand.show(this.#v.current, { play: true });   // listen: large view with sound, also from the table
         }
     }
 

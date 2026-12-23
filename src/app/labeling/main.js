@@ -48,7 +48,7 @@ import { timeIoU, templateFrom } from '../../domain/similar/ncc.ts';
 import { GroupReview } from '../../ui/components/similar-review/group-review.ts';
 import { openLabelNameEditor } from '../../domain/annotations.ts';
 import { SimilarReview } from '../../ui/components/similar-review/similar-review.ts';
-import { keyScope } from '../../shared/keymap.ts';
+import { keyScope, setKeyTarget } from '../../shared/keymap.ts';
 import { installOverlayPeekKey } from '../../ui/components/similar-review/overlay-peek.ts';
 import { isOwnSet, normalizeSet, setStatusFromValidation, adoptLabels, labelsToAdopt, adoptedSourceIds, withoutAdopted, labelsInBox, applyPlayerRestore, migrateSessionState, setDisplayName, removeSetLabels, soloHidden, isSoloSet } from '../../app/annotation-sets.ts';
 import { OWN_SOURCE_ID, DEFAULT_LAYER_ID, migrateToOwnSource, activeLayerId, asOwnLabel, isOwnLabel, ownLayers, addLayer, renameLayer, setActiveLayer, removeLayer, setLayerAnnotator } from '../../app/label-sources.ts';
@@ -4170,6 +4170,8 @@ let librarySaveAsDataset = () => {};
 let libraryOpenRow = async (_row) => {};
 /** Spaces: the one catalog view (filter, dataset, selection) all panels and the view bar share; null without a catalog. */
 let catalogView = null;
+/** Spaces: shortcuts of Browse while nothing in it has the focus. */
+let browseKey = () => {};
 /** Spaces: the Annotate panel "View" (list of the catalog view with review state); null until built. */
 let viewList = null;
 /** Catalog recording confirmed open: { entryId (recording manager), rowId (catalog) }; set only after it loaded. */
@@ -4349,6 +4351,7 @@ if (isLite()) {
       projectRoot: root,
       embedded: true,
       split: true,
+      clips: clipPlayer,
       view: catalogView ?? undefined,
       revealPart: (k) => void spaces?.reveal(`lib-${k}`),
       openRecording: async (path, row) => {
@@ -4356,6 +4359,7 @@ if (isLite()) {
         if (entry) noteOpened(row, entry);
       },
     });
+    browseKey = (e) => libView?.onSpaceKey(e);
     for (const k of LIB_PARTS) libraryHosts[k].replaceChildren(libView.parts[k]);
     // No catalog at startup (first import now): the library's view becomes the shared one, with its bar.
     if (!catalogView) {
@@ -4467,6 +4471,7 @@ if (isLite()) {
       className: detectionClassName,
       projectRoot: root,
       onClose: closeLibrary,
+      clips: clipPlayer,
       openRecording: (path) => openCatalogRecording(path, closeLibrary),
     });
     document.body.appendChild(libView.el);
@@ -6190,7 +6195,14 @@ async function installLiteSpaces() {
       storage: folder
         ? { load: () => folder.readText(SPACES_FILE), save: (text) => folder.writeText(SPACES_FILE, text) }
         : { load: async () => prefs.get(SPACES_PREF), save: async (text) => { prefs.set(SPACES_PREF, text); } },
-      onSpaceShown: (id) => { if (id === 'annotate') requestAnimationFrame(() => player?.resize?.()); },
+      onSpaceShown: (id) => {
+        void _clips?.then((c) => c.stop());
+        // the hidden editor must not play, label or change recordings: the shown space has the keys
+        setKeyTarget(id === 'annotate' ? null : id === 'review' ? (e) => _reviewView?.onKey(e)
+          : id === 'browse' ? (e) => { if (e.target === document.body) browseKey(e); } : () => {});
+        if (id === 'annotate') requestAnimationFrame(() => player?.resize?.());
+        else if (player?.isPlaying) player.pause();
+      },
     });
   } catch (e) {
     // The page is as before (SpacesShell.create undoes itself); the sidebars come back too.
@@ -6205,20 +6217,39 @@ async function installLiteSpaces() {
   return shell;
 }
 
+// ── Lite: listening to catalog recordings outside the editor (Review tiles, large library view) ──
+let _clips = null;
+function clipPlayer() {
+  return (_clips ??= (async () => {
+    const [{ ClipPlayer }, { catalogApi }] = await Promise.all([
+      import('../clip-player.ts'), import('../../infrastructure/tauri/catalogApi.ts'),
+    ]);
+    const clips = new ClipPlayer({
+      load: (c) => catalogApi.clip(c.root, c.recordingId, c.t0, c.t1),
+      volume: () => (player._state?.muted ? 0 : player._state?.volume ?? 1),
+      onStart: () => { if (player.isPlaying) player.pause(); },
+    });
+    player.on('transportstatechange', (e) => { if (String(e.detail?.state).startsWith('playing')) clips.stop(); });
+    return clips;
+  })());
+}
+
 // ── Lite: space "Review" (Annotate v2 mockup B5) ──
 let _reviewView = null;
 let _reviewViewP = null;
+const REVIEW_AUTOPLAY_KEY = 'signavis.labeling.review-autoplay.v1';
 function reviewSpace() {
   if (_reviewView) return Promise.resolve(_reviewView);
   if (!catalogView) return Promise.resolve(null);
   _reviewViewP ??= (async () => {
-    const [{ ReviewView }, logic, { invoke }] = await Promise.all([
-      import('../../ui/panels/review/review-view.ts'), import('../review-logic.ts'), import('@tauri-apps/api/core'),
+    const [{ ReviewView }, logic, { invoke }, clips] = await Promise.all([
+      import('../../ui/panels/review/review-view.ts'), import('../review-logic.ts'), import('@tauri-apps/api/core'), clipPlayer(),
     ]);
     const root = () => catalogView.projectRoot;
     const f = () => catalogView.filter || {};
     const name = (cls) => localizeSpeciesName(cls, cls) || cls;
     _reviewView = new ReviewView({
+      root,
       runs: () => invoke('review_runs', { projectRoot: root(), filter: f() }),
       species: (runId, minScore) => invoke('review_species', { projectRoot: root(), filter: f(), runId, minScore }),
       tiles: (runId, cls, band, offset, limit) => invoke('review_tiles', { projectRoot: root(), filter: f(), runId, class: cls, band, offset, limit }),
@@ -6227,8 +6258,11 @@ function reviewSpace() {
       openIds: (runId, cls, band) => invoke('review_open_ids', { projectRoot: root(), filter: f(), runId, class: cls, band }),
       images: (ids) => invoke('review_tile_images', { projectRoot: root(), ids, padS: 0, spec: { w: 240, h: 80, maxHz: 12_000 } }),
       decide: (dets, d, note) => decideInReview(logic, invoke, dets, d, note),
+      undo: undoInReview,
       name,
-      open: (t) => void openFromReview(t),
+      open: (t) => { clips.stop(); void openFromReview(t); },
+      clips,
+      autoplay: { get: () => prefs.get(REVIEW_AUTOPLAY_KEY) !== '0', set: (on) => { prefs.set(REVIEW_AUTOPLAY_KEY, on ? '1' : '0'); } },
       viewCount: () => catalogView.total ?? 0,
       viewKey: () => JSON.stringify(f()),
       badge: (open) => spaces?.setSpaceBadge?.('review', open ? (open > 999 ? `${Math.round(open / 1000)} k` : String(open)) : ''),
@@ -6249,6 +6283,15 @@ async function checkReviewAvailable() {
     const open = runs[0].open;
     spaces.setSpaceBadge?.('review', open ? (open > 999 ? `${Math.round(open / 1000)} k` : String(open)) : '');
   } catch (e) { console.warn('[review] runs', e); }
+}
+
+/** Review decisions of this session, newest last: Ctrl+Z in Review takes them back one by one. */
+const _reviewUndo = [];
+async function undoInReview() {
+  let step;
+  do step = _reviewUndo.pop(); while (step?.done);   // done: already undone from its toast
+  await step?.run();
+  return !!step;
 }
 
 /** Write a Review decision to the catalog, offer Undo, bring open project recordings up to date. */
@@ -6278,11 +6321,16 @@ async function decideInReview(logic, invoke, dets, d, note) {
   await reloadProjectRecordings();
   const n = full.length;
   const what = { accepted: 'Accepted', rejected: 'Rejected', unsure: 'Marked unsure', open: 'Reopened' }[d];
-  showUndoToast(`${what} ${n} suggestion${n === 1 ? '' : 's'}`, async () => {
+  const step = { done: false, run: async () => {
+    if (step.done) return;
+    step.done = true;
     await apply(plan.undo);
     await reloadProjectRecordings();
     await _reviewView?.reload();
-  });
+  } };
+  _reviewUndo.push(step);
+  if (_reviewUndo.length > 100) _reviewUndo.shift();
+  showUndoToast(`${what} ${n} suggestion${n === 1 ? '' : 's'}`, step.run);
   catalogView?.catalogChanged?.();
   return touched.length;
 }

@@ -192,6 +192,7 @@ pub fn run() {
             catalog::catalog_list,
             catalog::catalog_heatmap,
             catalog::catalog_recording_path,
+            catalog::catalog_clip,
             catalog::catalog_hash_start,
             catalog::catalog_hash_cancel,
             catalog::catalog_integrity,

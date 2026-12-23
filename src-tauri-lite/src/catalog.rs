@@ -190,6 +190,19 @@ pub async fn catalog_recording_path(
     }).await
 }
 
+/// Excerpt of a recording as WAV bytes, for listening in Review and in the library (at most `clip::MAX_S`).
+#[tauri::command]
+pub async fn catalog_clip(
+    state: tauri::State<'_, CatalogState>, project_root: String, recording_id: i64, t0: f64, t1: f64,
+) -> Result<tauri::ipc::Response, String> {
+    let cat = state.get(&project_root)?;
+    blocking(move || {
+        let path = aw_catalog::recording_path(&*cat.lock().map_err(err)?, recording_id, &machine_name()).map_err(err)?
+            .ok_or("The file is not on this computer.")?;
+        aw_catalog::clip::wav(&path, t0, t1).map(tauri::ipc::Response::new).map_err(err)
+    }).await
+}
+
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "camelCase")]
 enum JobKind { Header, Quick, Full }
