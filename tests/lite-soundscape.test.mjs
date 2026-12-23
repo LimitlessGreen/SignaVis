@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { INDEX_FIELDS, groups, indexOf, limits, meanDb, pieces, picture, relative, soundscapeCsv, thirdLabels, thirds } from '../src/app/lite/soundscape.ts';
+import { INDEX_FIELDS, groups, indexOf, limits, meanDb, pieces, picture, relative, soundscapeCsv, thirdLabels, thirds, timeLabels } from '../src/app/lite/soundscape.ts';
 
 const seg = (t0, o = {}) => ({ t0, seconds: 60, aci: 100, adi: 2, aei: 0.1, bi: 5, ndsi: 0.5, h: 0.8, hf: 0.9, ht: 0.9, leq: -40, l10: -35, l50: -42, l90: -50, peak: -10, thirds: [-60, -50], ltsa: [-50, -60, -70, -80], ...o });
 const row = (o = {}) => ({ recordingId: 1, site: 'A', path: 'a.wav', startMs: Date.UTC(2024, 4, 1, 21, 59), localOffsetMin: 120, sampleRate: 48000, segments: [seg(0), seg(60, { aci: 300, leq: -20 })], ...o });
@@ -52,4 +52,14 @@ test('CSV has a line per piece, levels with the calibration', () => {
     const [head, one] = soundscapeCsv(pieces([row()]), 100, true).split('\r\n');
     assert.ok(head.includes('Level Leq (dB)') && head.endsWith('50 Hz (dB),63 Hz (dB)'));
     assert.ok(one.startsWith('a.wav,A,2024-05-01 23:59:00,0,60,100,2,0.1,5,0.5,0.8,60') && one.endsWith(',40,50'));
+});
+
+test('columns in time are named by what tells them apart', () => {
+    const at = (...days) => timeLabels(groups(pieces(days.map((d, i) => row({ recordingId: i, startMs: Date.UTC(2024, 4, d, 3, 30), segments: [seg(0)] }))), 'time', 600));
+    const one = timeLabels(groups(pieces([row({ startMs: Date.UTC(2024, 4, 1, 3, 30) })]), 'time', 600));
+    assert.deepEqual(one, ['05:30', '05:31']);
+    assert.deepEqual(timeLabels(groups(pieces([row({ startMs: Date.UTC(2024, 4, 1, 3, 30), segments: [seg(0, { seconds: 10 }), seg(10, { seconds: 10 })] })]), 'time', 600)), ['05:30:00', '05:30:10']);
+    assert.deepEqual(at(1, 2), ['05-01 05:30', '05-02 05:30']);
+    assert.equal(at(1, 2, 3, 4, 5, 6, 7, 8)[0], '2024-05-01');
+    assert.deepEqual(timeLabels(groups(pieces([row({ startMs: null, segments: [seg(0)] })]), 'time', 600)), ['no date']);
 });

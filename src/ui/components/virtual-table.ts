@@ -1,7 +1,9 @@
 // ui/components/virtual-table.ts — table of many rows: only the visible ones are in the page
 //
 // Click selects (Shift: range, Ctrl: add), ↑ ↓ Home End move, Enter / double-click opens; the head
-// sorts and its right edge changes the width.
+// sorts and its right edge changes the width. Ctrl C copies the chosen rows as shown, right click opens a menu for them.
+
+import { copyText, tsv } from './copy-rows.ts';
 
 export interface VCol { key: string; label: string; title?: string; width: number; right?: boolean }
 
@@ -12,6 +14,10 @@ export interface VirtualTableOptions<T> {
     onSort: (col: string) => void;
     onSelect: (ids: Set<string>, focus: T | null) => void;
     onOpen: (row: T) => void;
+    /** Chosen by a right click: like onSelect, but nothing should start to play. */
+    onMark?: () => void;
+    /** Right click or the menu key: `rows` = the chosen ones, in the order shown. */
+    onMenu?: (x: number, y: number, rows: T[]) => void;
     onWidth?: (col: string, width: number) => void;
     /** Swatch before the first column. */
     swatch?: (row: T) => string | null;
@@ -48,9 +54,26 @@ export class VirtualTable<T> {
         this.#fill.addEventListener('click', (e) => { const i = this.#index(e); if (i >= 0) this.#pick(i, e.shiftKey, e.ctrlKey || e.metaKey); });
         this.#fill.addEventListener('dblclick', (e) => { const i = this.#index(e); if (i >= 0) this.#o.onOpen(this.#rows[i]); });
         this.#body.addEventListener('keydown', (e) => this.#key(e));
+        this.#body.addEventListener('contextmenu', (e) => {
+            if (!this.#o.onMenu) return;
+            e.preventDefault();
+            const key = e.button !== 2;   // the menu key: at the row that has the focus
+            const i = key ? this.#at : this.#index(e);
+            if (i < 0) return;
+            if (!this.#sel.has(this.#o.id(this.#rows[i]))) {
+                this.#sel = new Set([this.#o.id(this.#rows[i])]);
+                this.#at = this.#anchor = i;
+                this.#repaint();
+                this.#o.onMark?.();
+            }
+            const r = this.#fill.getBoundingClientRect();
+            this.#o.onMenu(key ? r.left + 40 : e.clientX, key ? r.top + (i + 1) * ROW : e.clientY, this.chosen);
+        });
     }
 
     get selected(): ReadonlySet<string> { return this.#sel; }
+    /** Chosen rows in the order shown. */
+    get chosen(): T[] { return this.#rows.filter((r) => this.#sel.has(this.#o.id(r))); }
     get focused(): T | null { return this.#rows[this.#at] ?? null; }
 
     setColumns(cols: VCol[], sort: { col: string; desc: boolean } | null) {
@@ -103,6 +126,18 @@ export class VirtualTable<T> {
         this.#repaint();
     }
 
+    /** The chosen rows with the columns shown, for a spreadsheet. */
+    copy(): boolean {
+        const rows = this.chosen;
+        return rows.length > 0 && copyText(tsv(this.#cols.map((c) => c.label), rows.map((r) => this.#cols.map((c) => this.#o.text(r, c.key)))));
+    }
+
+    selectAll() {
+        this.#sel = new Set(this.#rows.map(this.#o.id));
+        this.#repaint();
+        this.#o.onSelect(new Set(this.#sel), this.focused);
+    }
+
     focus() { this.#body.focus({ preventScroll: true }); }
 
     #index(e: MouseEvent) {
@@ -140,9 +175,10 @@ export class VirtualTable<T> {
         } else if (e.key === 'Enter' && this.#at >= 0) { e.preventDefault(); this.#o.onOpen(this.#rows[this.#at]); }
         else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a' && n) {
             e.preventDefault();
-            this.#sel = new Set(this.#rows.map(this.#o.id));
-            this.#repaint();
-            this.#o.onSelect(new Set(this.#sel), this.focused);
+            this.selectAll();
+        } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'c' && this.#sel.size) {
+            e.preventDefault(); e.stopPropagation();   // not the label of the recording
+            this.copy();
         }
     }
 

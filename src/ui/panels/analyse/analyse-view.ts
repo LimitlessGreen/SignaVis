@@ -108,6 +108,8 @@ export class AnalyseView {
             },
             onSelect: (_ids, c) => { this.#renderFoot(); this.#drawScatter(); if (this.#api.clips?.clip && c) this.#play(c); },
             onOpen: (c) => this.#api.open(c),
+            onMark: () => { this.#renderFoot(); this.#drawScatter(); },
+            onMenu: (x, y, rows) => this.#rowMenu(x, y, rows),
             onWidth: (k, w) => { (this.#p.widths ??= {})[k] = Math.round(w); this.#keep(); },
         });
         this.tableEl.append(this.#head, this.#table.el, this.#foot);
@@ -374,6 +376,23 @@ export class AnalyseView {
         } else if (e.key === 'Escape' && this.#framed) { this.#framed = null; this.#renderAll(); }
     }
 
+    #rowMenu(x: number, y: number, rows: Call[]) {
+        const c = this.#table.focused ?? rows[0], many = rows.length > 1, name = this.#api.name(c.class);
+        const only = this.#chosen.size === 1 && this.#chosen.has(c.class);
+        showContextMenu({ x, y, items: [
+            ...(this.#api.clips ? [{ label: 'Play', hint: 'Space', action: () => this.#play(c) }] : []),
+            { label: 'Open in Annotate', hint: 'Enter', action: () => this.#api.open(c) },
+            { separator: true },
+            { label: only ? 'Show all species' : `Only ${name}`, action: () => this.#choose(c.class, false) },
+            ...(!this.#chosen.has(c.class) && this.#chosen.size && this.#chosen.size < 3 ? [{ label: `Compare with ${name}`, action: () => this.#choose(c.class, true) }] : []),
+            ...(many ? [{ label: `Only these ${num(rows.length)} calls`, action: () => { this.#framed = new Set(rows.map((r) => r.item)); this.#renderAll(); } }] : []),
+            { separator: true },
+            { label: many ? `Copy ${num(rows.length)} rows` : 'Copy row', hint: 'Ctrl C', action: () => this.#table.copy() },
+            { label: many ? 'Save these calls…' : 'Save this call…', hint: 'CSV', action: () => this.#api.save('calls.csv', callsCsv(rows, this.#cols)) },
+            { label: 'Select all', hint: 'Ctrl A', action: () => this.#table.selectAll() },
+        ] } as any);
+    }
+
     #columnMenu(x: number, y: number) {
         const shown = new Set(this.#shownCols().map((c) => c.key));
         const set = (keys: string[] | undefined) => { this.#p.cols = keys; this.#keep(); this.#renderTable(); };
@@ -400,7 +419,7 @@ export class AnalyseView {
 
     // ── plots ─────────────────────────────────────────────────────────
 
-    #numCols(): [string, string][] { return this.#cols.filter((c) => c.num).map((c) => [c.key, c.label + (c.unit ? ` (${c.unit})` : '')]); }
+    #numCols(): [string, string][] { return this.#cols.filter((c) => c.num).map((c) => [c.key, c.label.replace('Characteristic', 'Char.') + (c.unit ? ` (${c.unit})` : '')]); }
 
     /** The colours of the scatter plot are explained beside it, in a figure above it. */
     #scatterFigure = (): Figure => ({ chart: this.#scatter, name: `${this.#p.y}-against-${this.#p.x}`,

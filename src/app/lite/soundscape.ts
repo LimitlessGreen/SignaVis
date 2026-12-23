@@ -61,6 +61,14 @@ export function groups(list: Piece[], by: SoundBy, most: number): Group[] {
     return [...m].sort((a, b) => a[0].localeCompare(b[0], 'en', { numeric: true })).map(([key, p]) => ({ key, label: by === 'day' ? key.slice(5) : key, pieces: p }));
 }
 
+/** Labels under columns in time: clock within one day (seconds for pieces under a minute), day and clock within a week, else the day. */
+export function timeLabels(gs: Group[]): string[] {
+    const at = gs.map((g) => clock(g.pieces[0]?.ms ?? null));
+    const days = new Set(at.filter(Boolean).map((s) => s.slice(0, 10))).size;
+    const end = gs.some((g) => g.pieces[0]?.seg.seconds < 60) ? 19 : 16;
+    return at.map((s) => (!s ? 'no date' : days === 1 ? s.slice(11, end) : days <= 7 ? s.slice(5, 16) : s.slice(0, 10)));
+}
+
 /** Mean of levels as energy (dB). */
 export function meanDb(v: number[]): number | null {
     const s = v.filter(Number.isFinite);

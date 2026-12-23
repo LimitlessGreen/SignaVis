@@ -6,12 +6,13 @@
 // - thirds:  third-octave levels of the pieces shown
 // - table:   every piece, opens in Annotate
 
-import { INDEX_FIELDS, clock, groups, indexOf, limits, picture, pieces, relative, soundscapeCsv, thirds, type Group, type Piece, type SoundBy } from '../../../app/lite/soundscape.ts';
+import { INDEX_FIELDS, clock, groups, indexOf, limits, picture, pieces, relative, soundscapeCsv, thirds, timeLabels, type Group, type Piece, type SoundBy } from '../../../app/lite/soundscape.ts';
 import { fileName } from '../../../app/lite/calls-analysis.ts';
 import type { SoundscapeRow } from '../../../app/lite/analysis-types.ts';
 import { h, num, seriesVar } from '../../charts/chart.ts';
 import { CategoryChart } from '../../charts/plots.ts';
 import { PictureChart } from '../../charts/picture.ts';
+import { showContextMenu } from '../../components/context-menu/context-menu.ts';
 import { VirtualTable } from '../../components/virtual-table.ts';
 import { button, check, field, figureMenu, input, select, type SaveFile } from '../analyse/parts.ts';
 
@@ -65,7 +66,13 @@ export class SoundscapeView {
         this.#table = new VirtualTable<Piece>({
             label: 'Pieces', id: (x) => `${x.recordingId}:${x.seg.t0}`, text: (x, k) => this.#text(x, k),
             onSort: (col) => { this.#sort = this.#sort?.col === col ? (this.#sort.desc ? null : { col, desc: true }) : { col, desc: false }; this.#renderTable(); },
-            onSelect: () => {}, onOpen: (x) => this.#api.open(x.recordingId, x.seg.t0, x.seg.t0 + Math.min(x.seg.seconds, 15)),
+            onSelect: () => {}, onOpen: (x) => this.#openPiece(x),
+            onMenu: (x, y, rows) => showContextMenu({ x, y, items: [
+                { label: 'Open in Annotate', hint: 'Enter', action: () => this.#openPiece(this.#table.focused ?? rows[0]) },
+                { separator: true },
+                { label: rows.length > 1 ? `Copy ${num(rows.length)} rows` : 'Copy row', hint: 'Ctrl C', action: () => this.#table.copy() },
+                { label: 'Select all', hint: 'Ctrl A', action: () => this.#table.selectAll() },
+            ] } as any),
         });
         // picture
         const bar = h('div', 'ana-bar');
@@ -181,7 +188,8 @@ export class SoundscapeView {
         this.#groups = groups(list, by, 600);
         const gs = this.#groups;
         const full = (i: number) => { const g = gs[i], n = g.pieces.length; return `${by === 'time' ? clock(g.pieces[0]?.ms ?? null) || g.label : g.key}${by === 'hour' ? ':00' : ''} · ${n === 1 ? fileName(g.pieces[0].path) : `${num(n)} pieces`}`; };
-        const label = (i: number) => (by === 'time' ? gs[i].label.slice(0, 10) : gs[i].label);
+        const times = by === 'time' ? timeLabels(gs) : null;
+        const label = (i: number) => times?.[i] ?? gs[i].label;
         if (!list.length) {
             this.#chart.set({ p: { cols: 0, bands: 128, top: 1, data: new Float32Array() }, label, full, limits: [0, 1], unit: '' });
             this.#note.textContent = '';
@@ -190,8 +198,9 @@ export class SoundscapeView {
             const cal = this.#p.relative ? 0 : this.#cal;
             if (this.#p.relative) p = relative(p); else if (cal) p = { ...p, data: p.data.map((v) => v + cal) };
             this.#chart.set({ p, label, full, limits: limits(p), unit: this.#p.relative ? 'dB' : this.#unit });
+            const days = new Set(gs.map((g) => clock(g.pieces[0]?.ms ?? null).slice(0, 10)).filter(Boolean));
             const undated = list.filter((x) => x.ms == null).length;
-            this.#note.textContent = `${by === 'time' ? 'Pieces in the order of time, gaps between recordings left out; click opens one.' : 'Mean of all pieces in a column.'}${undated && by !== 'time' && by !== 'site' ? ` ${num(undated)} pieces without a date left out.` : ''}`;
+            this.#note.textContent = `${times && days.size === 1 ? `${[...days][0]}. ` : ''}${by === 'time' ? 'Pieces in the order of time, gaps between recordings left out; click opens one.' : 'Mean of all pieces in a column.'}${undated && by !== 'time' && by !== 'site' ? ` ${num(undated)} pieces without a date left out.` : ''}`;
         }
         // index: coloured sites side by side (not when sites are the columns)
         const chosen = [...this.#sites].filter(([, slot]) => slot > 0);
@@ -211,10 +220,12 @@ export class SoundscapeView {
         this.#renderTable();
     }
 
+    #openPiece(x: Piece) { this.#api.open(x.recordingId, x.seg.t0, x.seg.t0 + Math.min(15, x.seg.seconds)); }
+
     #openGroup(i: number) {
         const g = this.#groups[i];
         if (!g?.pieces.length) return;
-        if (g.pieces.length === 1) { const x = g.pieces[0]; this.#api.open(x.recordingId, x.seg.t0, x.seg.t0 + Math.min(15, x.seg.seconds)); return; }
+        if (g.pieces.length === 1) { this.#openPiece(g.pieces[0]); return; }
         // a column of several pieces: show them in the table
         this.#table.select(g.pieces.map((x) => `${x.recordingId}:${x.seg.t0}`));
     }

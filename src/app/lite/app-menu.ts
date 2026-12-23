@@ -61,6 +61,11 @@ export class AppMenu {
             mac: h.mac,
         });
         document.addEventListener('keydown', (e) => this.#onKey(e));
+        // no "Back / Reload" of the web view; its menu stays where there is text to cut, copy or paste
+        document.addEventListener('contextmenu', (e) => {
+            const field = (e.target as Element | null)?.closest?.('input, textarea, [contenteditable="true"]');
+            if (!field && !getSelection()?.toString()) e.preventDefault();
+        });
     }
 
     context(): MenuBarContext {
