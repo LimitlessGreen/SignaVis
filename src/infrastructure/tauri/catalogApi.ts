@@ -129,7 +129,7 @@ export const catalogApi = {
     datasetRemoveRange: (projectRoot: string, id: number, recordingId: number, range: [number, number]) =>
         call<number>('catalog_dataset_remove_range', { projectRoot, id, recordingId, range }),
     // Analysis over the view (src-tauri-lite/src/analysis.rs, export.rs)
-    analysisStart: (projectRoot: string, filter: CatalogFilter, label: string, kind: 'measure' | 'soundscape' | 'detect' | 'template' | 'export', params: unknown) =>
+    analysisStart: (projectRoot: string, filter: CatalogFilter, label: string, kind: 'measure' | 'soundscape' | 'detect' | 'template' | 'group' | 'name' | 'export', params: unknown) =>
         call<number>('analysis_start', { projectRoot, filter, label, kind, params }),
     analysisCalls: (projectRoot: string, filter: CatalogFilter, source: CallSource, floorHz: number, limit: number) =>
         call<{ calls: Call[]; total: number }>('analysis_calls', { projectRoot, filter, source, floorHz, limit }),
@@ -146,6 +146,9 @@ export const catalogApi = {
     /** Recordings meant by names or paths in other programs' tables. */
     matchFiles: (projectRoot: string, files: string[]) => call<(number | null)[]>('catalog_match_files', { projectRoot, files }),
     deleteRun: (projectRoot: string, runId: number) => call<number>('catalog_delete_run', { projectRoot, runId }),
+    /** Name a class of a run, or move single detections; gives [id, class before]. */
+    moveClass: (projectRoot: string, runId: number, which: { class: string } | { ids: number[] }, to: string) =>
+        call<[number, string][]>('catalog_move_class', { projectRoot, runId, which, to }),
     /** Suggestions of another program as a run. */
     importRun: (projectRoot: string, name: string, items: [number, { t0: number; t1: number; f0: number | null; f1: number | null; class: string; score: number }[]][]) =>
         call<number>('catalog_import_run', { projectRoot, name, items }),

@@ -25,12 +25,14 @@ const KINDS: Record<string, { name: string; verb: string; one?: string; many?: s
     soundscape: { name: 'Soundscape', verb: 'analysed' },
     detect: { name: 'Detector', verb: 'searched', one: 'signal found', many: 'signals found' },
     template: { name: 'Template', verb: 'searched', one: 'match', many: 'matches' },
+    group: { name: 'Groups', verb: 'compared', one: 'group', many: 'groups', skipped: 'without calls' },
+    name: { name: 'Names', verb: 'compared', one: 'call named', many: 'calls named', skipped: 'without calls' },
     export: { name: 'Export', verb: 'worked on', one: 'file written', many: 'files written', skipped: 'without calls' },
 };
 const kindOf = (kind?: string): (typeof KINDS)[string] => KINDS[kind || 'birdnet'] ?? { name: kind!, verb: 'worked on' };
 export const jobName = (kind?: string) => kindOf(kind).name;
 /** Kinds that add detections to the catalog (Review, facets and suggestions change). */
-export const makesDetections = (kind?: string) => ['birdnet', 'detect', 'template'].includes(kind || 'birdnet');
+export const makesDetections = (kind?: string) => ['birdnet', 'detect', 'template', 'group', 'name'].includes(kind || 'birdnet');
 
 /** Chip text while a job runs: "BirdNET 34 / 160", with errors; null when nothing runs. */
 export function chipText(e: JobEvent | null): string | null {

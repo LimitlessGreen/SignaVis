@@ -164,9 +164,24 @@ export function planDecision(
     return plan;
 }
 
+/** Surroundings of a call in its tile and when it is played (s on each side): a short call alone is
+ * neither seen nor heard. Windows without a frequency range (BirdNET) are shown as they are. */
+export function tilePad(t: { t0: number; t1: number; f1: number | null }): number {
+    const dur = t.t1 - t.t0;
+    if (t.f1 == null || !(dur > 0)) return 0;
+    return (Math.max(Math.min(1, dur * 12), dur * 1.5) - dur) / 2;
+}
+/** Passage a tile shows. */
+export function tileSpan(t: { t0: number; t1: number; f1: number | null }): { t0: number; t1: number } {
+    const pad = tilePad(t);
+    return { t0: Math.max(0, t.t0 - pad), t1: t.t1 + pad };
+}
+
 /** Highest frequency of the tile pictures: 12 kHz for windows without a range, else some room above the boxes (owls low, bats high). */
 export function tileTop(tiles: { f1: number | null }[]): number {
-    const top = Math.max(0, ...tiles.map((t) => t.f1 ?? 0));
+    // a stray that reaches higher than nine of ten must not squeeze all the others
+    const tops = tiles.map((t) => t.f1 ?? 0).sort((a, b) => a - b);
+    const top = tops[Math.ceil(tops.length * 0.9) - 1] ?? 0;
     if (!top || tiles.some((t) => t.f1 == null)) return Math.max(12_000, top);
     return Math.max(2000, Math.ceil((top * 1.6) / 1000) * 1000);
 }
@@ -177,5 +192,5 @@ export function runLabel(r: { model: string; paramsJson: string | null }): strin
     try { p = JSON.parse(r.paramsJson || '{}') || {}; } catch { /* plain */ }
     const min = typeof p.minConfidence === 'number' ? p.minConfidence : typeof p.minScore === 'number' ? p.minScore : null;
     const db = p.params && (typeof p.params.levelDb === 'number' ? `${p.params.levelDb} dB` : typeof p.params.snrDb === 'number' ? `${p.params.snrDb} dB` : '');
-    return `${r.model.replace(/ Global.*$/, '')}${min != null ? ` ≥ ${min}` : ''}${db ? ` · ${db}` : ''}${p.set ? ' · from project' : ''}`;
+    return `${r.model.replace(/ Global.*$/, '')}${min != null ? ` ≥ ${min}` : ''}${db ? ` · ${db}` : ''}${typeof p.groups === 'number' ? ` · ${p.groups} groups` : ''}${p.set ? ' · from project' : ''}`;
 }

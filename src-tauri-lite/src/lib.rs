@@ -24,6 +24,7 @@ mod embeddings;
 mod geo_grid;
 mod guano;
 mod launch;
+mod looks;
 mod mcp;
 mod menu;
 mod project_fs;
@@ -240,6 +241,7 @@ pub fn run() {
             catalog::catalog_match_files,
             catalog::catalog_import_run,
             catalog::catalog_delete_run,
+            catalog::catalog_move_class,
             catalog::catalog_labels_put,
             catalog::catalog_labels_get,
             catalog::catalog_run_store,

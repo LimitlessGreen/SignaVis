@@ -9,11 +9,12 @@
 import { AudioWaveform, ChartSpline, PackageOpen } from 'lucide-static';
 import { chipText, endText, makesDetections, type JobEvent } from './jobs.ts';
 import { runLabel } from '../review-logic.ts';
+import { rangeShare, teachers, type GroupChoice, type NameChoice } from './looks.ts';
 import type { AnalyseView } from '../../ui/panels/analyse/analyse-view.ts';
 import type { SoundscapeView } from '../../ui/panels/soundscape/soundscape-view.ts';
 import type { DeliverView } from '../../ui/panels/deliver/deliver-view.ts';
 import type { DetectorPanel } from '../../ui/panels/detector-panel.ts';
-import type { CallSource } from './calls-analysis.ts';
+import type { Call, CallSource } from './calls-analysis.ts';
 import type { LabelRow } from '../../domain/project/catalogLabels.ts';
 import type { ClipPlayer } from '../clip-player.ts';
 import type { PanelDef } from './spaces.ts';
@@ -137,6 +138,8 @@ export class Workbench {
                 measure: (source, floorHz) => this.start('measure', { source, floorHz }),
                 measuring: () => this.#busy('measure'),
                 deleteRun: (id, label) => void this.deleteRun(id, label),
+                group: (source, calls, total) => { clips.stop(); void this.#sortCalls('group', source, calls, total); },
+                nameCalls: (source, calls, total) => { clips.stop(); void this.#sortCalls('name', source, calls, total); },
                 name: o.name,
                 open: (c) => { clips.stop(); o.open(c.recordingId, c.t0, c.t1); },
                 save: async (name, text) => { await o.save(name, text, 'text/csv'); },
@@ -203,6 +206,36 @@ export class Workbench {
             });
         })());
     }
+    /** "Group similar calls" / "Name calls by my labels": settings, then a task whose result opens in Review. */
+    async #sortCalls(how: 'group' | 'name', source: CallSource, calls: Call[], total: number) {
+        const o = this.#o, floorHz = this.#floor();
+        const kept = (() => { try { return JSON.parse(o.prefs.get('signavis.lite.looks') || '{}') || {}; } catch { return {}; } })();
+        const run = source.kind === 'run' ? (await this.#runs()).find((r) => r.id === source.runId) : null;
+        const name = run ? run.label.replace(/ [≥·].*$/, '') : 'my labels';
+        const of = { from: run ? `“${run.label}”${source.kind === 'run' && source.minScore ? `, score from ${source.minScore.toFixed(2)}` : ''}` : 'your labels', n: total, ranges: rangeShare(calls) };
+        try {
+            const d = await import('../../ui/panels/looks-dialogs.ts');
+            if (how === 'group') {
+                const last: GroupChoice = { cut: 0.65, minSize: 3, ...kept.group };
+                const c = await d.openGroupDialog(of, last);
+                if (!c) return;
+                o.prefs.set('signavis.lite.looks', JSON.stringify({ ...kept, group: c }));
+                await this.start('group', { name, source, floorHz, ...c });
+            } else {
+                await o.flush();
+                const own = await catalogApi.analysisCalls(this.#view().projectRoot, {}, { kind: 'labels' }, 0, 200_000);
+                const last: NameChoice = { minScore: 0.5, ...kept.name };
+                const c = await d.openNameDialog(of, teachers(own.calls), o.name, last);
+                if (!c) return;
+                o.prefs.set('signavis.lite.looks', JSON.stringify({ ...kept, name: c }));
+                await this.start('name', { name, source, floorHz, ...c });
+            }
+            o.status(how === 'group' ? 'Grouping the calls; the groups appear in Review' : 'Naming the calls; the names appear in Review');
+        } catch (e) { await o.alert(String((e as Error)?.message || e), how === 'group' ? 'Group similar calls' : 'Name calls'); }
+    }
+    /** Menu Analyse: the page with its calls first, then the question. */
+    async sortCalls(how: 'group' | 'name') { this.#o.reveal('ana-table'); const v = await this.analyse(); await v.refresh(); await v.sortCalls(how); }
+
     /** Remove a run after asking. */
     async deleteRun(id: number, label: string) {
         const o = this.#o;

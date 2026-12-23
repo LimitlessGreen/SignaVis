@@ -6,6 +6,7 @@
 //   soundscape  acoustic indices, levels, LTSA              → soundscape
 //   detect      energy / amplitude detector                 → run + detections
 //   template    template matching with one call             → run + detections
+//   group, name similar calls together, calls by labels   → run + detections (looks.rs)
 //   export      clips, whole or split recordings as WAV    → folder
 // The computing is in crate aw-analysis, results are kept by aw-catalog.
 // Recordings are worked on in parallel; long ones in passages, so memory
@@ -77,6 +78,8 @@ pub async fn analysis_start(
         "soundscape" => { serde_json::from_str::<SoundscapeJob>(&json).map_err(bad)?; }
         "detect" => { serde_json::from_str::<DetectJob>(&json).map_err(bad)?; }
         "template" => { serde_json::from_str::<TemplateJob>(&json).map_err(bad)?; }
+        "group" => { serde_json::from_str::<crate::looks::GroupJob>(&json).map_err(bad)?; }
+        "name" => { serde_json::from_str::<crate::looks::NameJob>(&json).map_err(bad)?; }
         "export" => { crate::export::check(serde_json::from_str(&json).map_err(bad)?)?; }
         other => return Err(format!("unknown task {other}")),
     }
@@ -90,6 +93,8 @@ pub(crate) fn run(kind: &str, params: &str, cat: &Arc<Mutex<Catalog>>, ids: &[i6
         "soundscape" => run_soundscape(serde_json::from_str(params).map_err(err)?, cat, ids, p),
         "detect" => run_detect(serde_json::from_str(params).map_err(err)?, cat, ids, p),
         "template" => run_template(serde_json::from_str(params).map_err(err)?, cat, ids, p),
+        "group" => crate::looks::run_group(serde_json::from_str(params).map_err(err)?, cat, ids, p),
+        "name" => crate::looks::run_name(serde_json::from_str(params).map_err(err)?, cat, ids, p),
         "export" => crate::export::run(serde_json::from_str(params).map_err(err)?, cat, ids, p),
         other => Err(format!("unknown task {other}")),
     }

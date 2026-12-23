@@ -39,6 +39,9 @@ export interface AnalyseApi {
     clips?: Pick<ClipPlayer, 'play' | 'stop' | 'clip'>;
     /** Calls as clips: page Deliver with this source and these species. */
     deliver?(source: CallSource, classes: string[]): void;
+    /** Group these calls by what they look like / name them by the own labels (asks for settings). */
+    group?(source: CallSource, calls: Call[], total: number): void;
+    nameCalls?(source: CallSource, calls: Call[], total: number): void;
     /** Ask and remove a run. */
     deleteRun?(id: number, label: string): void;
     prefs: { get(): string | null; set(v: string): void };
@@ -184,6 +187,21 @@ export class AnalyseView {
     /** Calls of a run chosen elsewhere (Review, detectors). */
     async show(source: CallSource) { this.#source = source; this.#framed = null; await this.refresh(); }
 
+    /** Group the calls shown, or name them by the own labels (buttons, menu Analyse). */
+    async sortCalls(how: 'group' | 'name') {
+        // finds, not labels: those have a name
+        if (this.#source?.kind !== 'run') {
+            const made = /^(Groups|By my labels): /;   // sorted already
+            const run = this.#runs.find((r) => r.detections && !made.test(r.label)) ?? this.#runs.find((r) => r.detections);
+            if (!run) { this.#error = 'Nothing to sort yet: let a detector find the calls first (Analyse › Detectors).'; this.#renderStatus(); return; }
+            this.#source = { kind: 'run', runId: run.id, minScore: this.#p.minScore ?? 0.5 };
+            await this.#load();
+        }
+        const s = this.#source!;
+        if (how === 'group') this.#api.group?.(s, this.#calls, this.#total);
+        else this.#api.nameCalls?.(s, this.#calls, this.#total);
+    }
+
     get #floor() { return this.#p.floor ?? 250; }
     #open() { return this.#calls.reduce((n, c) => n + (c.measured ? 0 : 1), 0); }
     async #measure() {
@@ -240,6 +258,12 @@ export class AnalyseView {
             row.append(h('span', '', 'Without range: from'), select('ana-select', 'Lower limit of calls without a frequency range', [0, 100, 250, 500, 1000, 2000, 10_000].map((f): [string, string] => [String(f), `${num(f)} Hz`]), String(this.#floor),
                 (v) => { this.#p.floor = Number(v); this.#keep(); void this.#load(); }));
             bar.append(row);
+        }
+        if (s?.kind === 'run' && this.#api.group && this.#calls.length > 1) {
+            const sort = h('div', 'ana-sortcalls');
+            sort.append(button('Group similar…', () => void this.sortCalls('group'), 'ana-btn', 'Put calls that look alike together, to name them group by group in Review'));
+            sort.append(button('Name by my labels…', () => void this.sortCalls('name'), 'ana-btn', 'Give each call the name of the labels it looks most like'));
+            bar.append(sort);
         }
         this.#renderStatus();
         const counts = classCounts(this.#calls);

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { runLabel, tileTop, bands, inBand, hitRate, verdict, acceptedLabel, absentLabel, labelRow, tileTime } from '../src/app/review-logic.ts';
+import { runLabel, tilePad, tileSpan, tileTop, bands, inBand, hitRate, verdict, acceptedLabel, absentLabel, labelRow, tileTime } from '../src/app/review-logic.ts';
 import { toRow, detIdOf } from '../src/domain/project/catalogLabels.ts';
 
 test('bands split at the two thresholds, whatever their order', () => {
@@ -65,6 +65,7 @@ test('tile pictures end above the boxes, windows without a range at 12 kHz', () 
     assert.equal(tileTop([{ f1: 2800 }, { f1: 1700 }]), 5000);
     assert.equal(tileTop([{ f1: 600 }]), 2000);
     assert.equal(tileTop([{ f1: 60_000 }]), 96_000);
+    assert.equal(tileTop([...Array(19).fill({ f1: 2800 }), { f1: 9000 }]), 5000);
     assert.equal(tileTop([]), 12_000);
 });
 
@@ -75,4 +76,12 @@ test('runs are named by model and the setting that tells them apart', () => {
     assert.equal(l('Amplitude detector: Boat', { params: { snrDb: 6, levelDb: -50 } }), 'Amplitude detector: Boat · -50 dB');
     assert.equal(l('Template: Owl', { minScore: 0.5 }), 'Template: Owl ≥ 0.5');
     assert.equal(l('X', null), 'X');
+});
+
+test('short calls are shown with their surroundings, windows as they are', () => {
+    const total = (dur) => { const p = tilePad({ t0: 0, t1: dur, f1: 4000 }); return Number((dur + 2 * p).toFixed(3)); };
+    assert.deepEqual([0.005, 0.08, 0.5, 3].map(total), [0.06, 0.96, 1, 4.5]);
+    assert.equal(tilePad({ t0: 0, t1: 3, f1: null }), 0);
+    const s = tileSpan({ t0: 0.1, t1: 0.6, f1: 4000 });
+    assert.ok(s.t0 === 0 && Math.abs(s.t1 - 0.85) < 1e-9, 'not before the start of the recording');
 });

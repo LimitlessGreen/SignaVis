@@ -132,6 +132,36 @@ pub fn delete_run(cat: &mut Catalog, run_id: i64) -> Result<usize> {
     Ok(n)
 }
 
+/// Detections to move to another class: a whole class, or single ones.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Which { Class(String), Ids(Vec<i64>) }
+
+/// Give detections of a run another class (name a group, move a stray to another one). Returns each
+/// one that changed with the class it had. What a species model said is not rewritten.
+pub fn move_class(cat: &mut Catalog, run_id: i64, which: Which, to: &str) -> Result<Vec<(i64, String)>> {
+    let to = to.trim();
+    let tx = cat.conn.transaction()?;
+    let kind: Option<String> = tx.query_row("SELECT kind FROM run WHERE id = ?1", [run_id], |r| r.get(0)).optional()?;
+    if to.is_empty() || kind.is_none_or(|k| k == "inference") { return Ok(vec![]); }
+    let row = |r: &rusqlite::Row| Ok((r.get(0)?, r.get(1)?));
+    let old: Vec<(i64, String)> = match which {
+        Which::Class(c) => tx.prepare("SELECT id, class FROM detection WHERE run_id = ?1 AND class = ?2")?.query_map(params![run_id, c], row)?.collect::<std::result::Result<_, _>>()?,
+        Which::Ids(ids) => {
+            let mut st = tx.prepare("SELECT id, class FROM detection WHERE run_id = ?1 AND id = ?2")?;
+            let mut out = Vec::new();
+            for id in ids { if let Some(x) = st.query_row(params![run_id, id], row).optional()? { out.push(x); } }
+            out
+        }
+    }.into_iter().filter(|x: &(i64, String)| x.1 != to).collect();
+    {
+        let mut st = tx.prepare("UPDATE detection SET class = ?2 WHERE id = ?1")?;
+        for (id, _) in &old { st.execute(params![id, to])?; }
+    }
+    tx.commit()?;
+    Ok(old)
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunInfo {

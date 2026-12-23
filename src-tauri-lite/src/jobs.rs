@@ -170,6 +170,10 @@ impl Progress {
     fn emit(&self) { if let Some(a) = &self.app { let _ = a.emit(JOBS_EVENT, self.ev.clone()); } }
     /// Recordings that need nothing (already done with the same settings).
     pub(crate) fn skip(&mut self, n: usize) { self.ev.skipped += n; self.ev.done += n; self.emit(); }
+    /// Recordings that come on top of the view's.
+    pub(crate) fn more(&mut self, n: usize) { self.ev.total += n; self.emit(); }
+    /// What goes on after the recordings.
+    pub(crate) fn note(&mut self, text: &str) { self.ev.current = Some(text.into()); self.emit(); }
     pub(crate) fn found(&mut self, n: usize) { self.ev.detections += n; }
     pub(crate) fn error(&mut self, c: &Catalog, recording: i64, e: &str) -> Result<(), String> {
         self.ev.errors += 1;

@@ -6407,9 +6407,12 @@ function reviewSpace() {
       histogram: (runId, cls, bins) => invoke('review_histogram', { projectRoot: root(), filter: f(), runId, class: cls, bins }),
       sample: (runId, cls, band, n, seed) => invoke('review_sample', { projectRoot: root(), filter: f(), runId, class: cls, band, n, seed }),
       openIds: (runId, cls, band) => invoke('review_open_ids', { projectRoot: root(), filter: f(), runId, class: cls, band }),
-      images: (ids, maxHz) => invoke('review_tile_images', { projectRoot: root(), ids, padS: 0, spec: { w: 240, h: 80, maxHz } }),
+      images: (ids, pads, maxHz) => invoke('review_tile_images', { projectRoot: root(), ids, pads, spec: { w: 240, h: 80, maxHz } }),
       decide: (dets, d, note) => decideInReview(logic, invoke, dets, d, note),
       undo: undoInReview,
+      askName: async (o) => (await import('../../ui/panels/looks-dialogs.ts')).openNameAsk({ ...o, display: name, search: (w) => createGeoAwareSpeciesSearch({ getSuggestions, ...w }) }),
+      move: moveInReview,
+      together: togetherInReview,
       name,
       open: (t) => { clips.stop(); void openFromReview(t); },
       clips,
@@ -6443,6 +6446,45 @@ async function undoInReview() {
   do step = _reviewUndo.pop(); while (step?.done);   // done: already undone from its toast
   await step?.run();
   return !!step;
+}
+
+/** Changes made by `change` as one step: Ctrl+Z and the toast take them all back, last first. */
+async function togetherInReview(change, what) {
+  const before = new Set(_reviewUndo);
+  try { await change(); } finally {
+    const steps = _reviewUndo.filter((s) => !before.has(s));
+    if (steps.length) {
+      _reviewUndo.splice(-steps.length);
+      const step = { done: false, run: async () => {
+        if (step.done) return;
+        step.done = true;
+        for (const s of steps.reverse()) await s.run();
+      } };
+      _reviewUndo.push(step);
+      showUndoToast(what, step.run);
+    }
+  }
+}
+
+/** Name a group of a run or move detections to another one, with undo. */
+async function moveInReview(runId, which, to) {
+  const { catalogApi } = await import('../../infrastructure/tauri/catalogApi.ts');
+  const root = catalogView?.projectRoot;
+  if (!root) return 0;
+  const before = await catalogApi.moveClass(root, runId, which, to);
+  if (!before.length) return 0;
+  const step = { done: false, run: async () => {
+    if (step.done) return;
+    step.done = true;
+    const by = new Map();
+    for (const [id, cls] of before) { if (!by.has(cls)) by.set(cls, []); by.get(cls).push(id); }
+    for (const [cls, ids] of by) await catalogApi.moveClass(root, runId, { ids }, cls);
+    await _reviewView?.refresh();
+  } };
+  _reviewUndo.push(step);
+  showUndoToast(`${before.length} call${before.length === 1 ? '' : 's'} → ${localizeSpeciesName(to, to) || to}`, step.run);
+  catalogView?.catalogChanged?.();
+  return before.length;
 }
 
 /** Write a Review decision to the catalog, offer Undo, bring open project recordings up to date. */
@@ -6727,6 +6769,8 @@ async function installTopMenus(shell) {
     'prev-recording': () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', bubbles: true })),
     'run-birdnet': () => void shell.reveal('analyse').then(() => birdnetPanel.analyze()),
     'birdnet-view': () => void runBirdnetOnView?.(),
+    'group-calls': () => void workbench?.sortCalls('group'),
+    'name-calls': () => void workbench?.sortCalls('name'),
     'find-like': () => void shell.reveal('detector').then(() => workbench.detector()).then((d) => d.fromSelected()),
     'help:shortcuts': showShortcuts, 'help:docs': () => void liteMenuAction('docs'), 'help:tips': () => showDailyTips(),
     'help:demo': () => void shell.reveal('editor').then(() => loadDemoRecording()), 'help:setup': () => void runOnboarding(),

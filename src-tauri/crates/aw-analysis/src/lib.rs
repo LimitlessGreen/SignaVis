@@ -5,6 +5,7 @@
 pub mod detect;
 pub mod filter;
 pub mod indices;
+pub mod looks;
 pub mod measure;
 pub mod template;
 

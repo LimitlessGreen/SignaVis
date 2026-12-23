@@ -48,13 +48,13 @@ html[data-theme="light"] .ana-btn--main { color: #fff; }
 .ana-sum { display: flex; flex-wrap: wrap; gap: 4px 18px; padding: 6px 10px 8px; flex: none; border-top: 1px solid var(--color-border);
   span { display: grid; } small { color: var(--color-text-secondary); font-size: 10.5px; } b { font-weight: 600; font-size: 12px; } }
 
-.ana-srcbar { display: grid; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--color-border); }
+.ana-srcbar { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--color-border); }
 .ana-range { display: flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--color-text-secondary);
   input[type="range"] { flex: 1; min-width: 0; accent-color: var(--color-accent); }
   b { color: var(--color-text-primary); font-variant-numeric: tabular-nums; } }
 .ana-status { display: grid; gap: 4px; padding: 8px 10px; border-bottom: 1px solid var(--color-border); .ana-note { padding: 0; } }
 .ana-status[hidden] { display: none; }
-.ana-pick { display: flex; gap: 6px; .ana-select { flex: 1; } .ana-more { padding: 0 8px; } }
+.ana-pick { display: flex; gap: 6px; .ana-select { flex: 1; min-width: 0; } .ana-more { padding: 0 8px; } }
 .ana-splist { flex: 1 1 0; overflow: auto; }
 .ana-sp { position: relative; display: flex; align-items: center; gap: 8px; width: 100%; min-height: 28px; padding: 3px 10px; border: 0; background: none; color: inherit; font-size: 12px; text-align: left; cursor: pointer;
   &:hover { background: rgba(127,127,127,.08); }
@@ -125,3 +125,12 @@ body.aw-overlays-peek .finds-layer { opacity: 0; }
   em { font-style: normal; &.is-plain { color: var(--color-text-secondary); } }
   b { font-variant-numeric: tabular-nums; font-weight: 600; }
   .is-none { display: block; color: var(--color-text-secondary); } }
+
+// grouping similar calls, naming calls by labels (looks-dialogs.ts)
+.ana-sortcalls { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; .ana-btn { flex: 1 1 auto; } }
+.looks-kind { grid-template-columns: 1fr 1fr 1fr; }
+.looks-warn { padding: 8px 10px; border-left: 3px solid #d9a13f; background: rgba(217, 161, 63, .1); }
+.looks-taught li { grid-template-columns: 1fr auto auto; &.is-few { color: var(--color-text-secondary); } }
+.looks-min { margin: 4px 0 10px; }
+.looks-names { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 4px; }
+.looks-name { padding: 4px 9px; border: 1px solid var(--color-border); border-radius: 12px; background: none; color: inherit; font-size: 12px; cursor: pointer; &:hover { border-color: var(--color-accent); } }
