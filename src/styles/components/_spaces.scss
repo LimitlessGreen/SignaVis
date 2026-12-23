@@ -77,7 +77,9 @@
 }
 
 .lib-part--recordings { container-type: inline-size; }
-@container (max-width: 610px) { .lib-part--recordings .lib-head .lib-zoom { display: none; } }   // Table | Tiles, range, ⋯ and Add fit one line
+// Table | Tiles, range, size, ⋯ and Add fit one line: first a shorter button, then without the size.
+@container (max-width: 690px) { .lib-part--recordings .lib-head .lib-add-long { display: none; } }
+@container (max-width: 540px) { .lib-part--recordings .lib-head .lib-zoom { display: none; } }
 
 // ── Dock theme: dockview variables on the SignaVis tokens ───────────
 .dockview-theme-signavis {

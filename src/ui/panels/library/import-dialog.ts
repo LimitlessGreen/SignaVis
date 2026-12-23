@@ -658,7 +658,7 @@ export class ImportDialog {
                 <datalist id="lib-tz-list">${timeZones().map((z) => `<option value="${esc(z)}">`).join('')}</datalist>`
               : `<span class="lib-row"><input class="input" type="number" step="15" data-k="offset" value="${p.utcOffsetMin}"
                 title="Minutes ahead of UTC, e.g. 60 for CET, 0 for recorders set to UTC"><span class="lib-hint">min = ${fixedClockLabel(p.utcOffsetMin)}</span></span>`}
-              <span class="lib-hint">Can be changed per site later in the library.</span></div>
+              <span class="lib-hint">Can be changed per site later, under “Sites &amp; recorders”.</span></div>
             ${this.#beforeSite || firstFolderAsSite(p) ? `<label class="lib-check"><input type="checkbox" data-k="folderSite"${this.#beforeSite ? ' checked' : ''}> The folder names are the sites</label>` : ''}
             <label class="lib-check lib-import-tables" hidden><input type="checkbox" data-k="tables"${this.#importTables ? ' checked' : ''}> Import BirdNET/Raven tables found next to the recordings as a result run</label>
             <div class="lib-row"><button class="btn btn--primary" data-act="run-import"${canImport ? '' : ' disabled'}>${this.#importLabel()}</button>

@@ -35,6 +35,8 @@ All notable changes to this project will be documented in this file.
   folders to skip are folded away and open by themselves when files are not
   recognised. "The folder names are the sites" for folders the pattern
   recognition cannot tell. After the import, the recordings are shown.
+- **Lite: Browse starts with the spectrogram tiles**; the table is one click away
+  and stays if you chose it.
 - **Lite: one toolbar in Browse** instead of two; sites & recorders and checksums
   are under ⋯.
 - **Lite: no second menu bar** on Linux and Windows. Its entries moved to

@@ -309,7 +309,7 @@ export class ExpandedView {
               ${targets.map((t) => `<option value="${t.id}"${t.id === this.#target ? ' selected' : ''}>${esc(t.name)}</option>`).join('')}</select></div>
             <div class="lib-row"><button class="btn btn--sm" data-act="x-ds-add-range"${this.#sel ? '' : ' disabled'} title="Drag over the spectrogram or type start and end">Add range</button>
               <button class="btn btn--sm btn--ghost" data-act="x-ds-add-whole">Add whole recording</button></div>
-          </div>` : '<p class="lib-hint">Ranges go into static datasets: create one with “+ New” in the library.</p>'}
+          </div>` : '<p class="lib-hint">Ranges go into static datasets: create one with “+ New” under Datasets.</p>'}
           ${msg}`;
     }
 

@@ -184,7 +184,7 @@ export class LibraryView {
             <button class="btn btn--sm btn--ghost" data-act="open-entities" title="Sites, recorders and deployments: names, coordinates, habitat, model, merge duplicates">Sites &amp; recorders…</button>
             <button class="btn btn--sm btn--ghost" data-act="open-map" title="Sites, recordings with their own position (mobile, GPS), GPS tracks; filter by area">Map…</button>
             <button class="btn btn--sm btn--ghost" data-act="open-stats" title="Coverage per site and week, recorder gaps, files, labels, detections">Statistics…</button>
-            <button class="btn btn--sm btn--primary" data-act="open-import" title="From a folder or ZIP, a shared online folder, or straight from phones">+ Add recordings…</button>
+            <button class="btn btn--sm btn--primary" data-act="open-import" title="From a folder or ZIP, a shared online folder, or straight from phones">+ Add<span class="lib-add-long"> recordings…</span></button>
             ${o.embedded ? '' : '<button class="btn btn--sm btn--ghost" data-act="close" title="Close (Esc)">✕</button>'}
           </header>
           <div class="lib-body">
@@ -214,6 +214,8 @@ export class LibraryView {
         this.el.querySelector('.lib-body')!.appendChild(this.#side.el);
         this.#roots = [this.el];
         if (o.split) {
+            // The Browse space starts with the pictures; a view chosen earlier stays.
+            if (prefs.get(VIEW_KEY) == null) this.#view = 'grid';
             const part = (kind: string, child: Element) => {
                 const p = document.createElement('div');
                 p.className = `lib-part lib-part--${kind}`;
