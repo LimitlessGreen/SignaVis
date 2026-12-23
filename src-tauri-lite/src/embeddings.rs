@@ -326,55 +326,10 @@ pub(crate) fn open_embedder(model: &Path) -> Result<(aw_embed::Embedder, &'stati
 
 /// Beliebiges Audioformat (Symphonia) -> Mono f32 + Abtastrate.
 pub(crate) fn decode_mono(path: &Path) -> Result<(Vec<f32>, u32), String> {
-    use symphonia::core::{audio::SampleBuffer, codecs::DecoderOptions, errors::Error as SErr, formats::FormatOptions,
-                          io::MediaSourceStream, meta::MetadataOptions, probe::Hint};
-    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-    let mss = MediaSourceStream::new(Box::new(file), Default::default());
-    let mut hint = Hint::new();
-    if let Some(ext) = path.extension().and_then(|x| x.to_str()) {
-        hint.with_extension(ext);
-    }
-    let probed = symphonia::default::get_probe()
-        .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
-        .map_err(|e| format!("Format: {e}"))?;
-    let mut format = probed.format;
-    let track = format.default_track().ok_or("keine Audiospur")?;
-    let track_id = track.id;
-    let sr = track.codec_params.sample_rate.ok_or("Abtastrate unbekannt")?;
-    let mut decoder = symphonia::default::get_codecs()
-        .make(&track.codec_params, &DecoderOptions::default())
-        .map_err(|e| format!("Codec: {e}"))?;
+    let mut stream = aw_catalog::decode::MonoStream::open(path)?;
     let mut mono = Vec::new();
-    let mut buf: Option<SampleBuffer<f32>> = None;
-    loop {
-        let packet = match format.next_packet() {
-            Ok(p) => p,
-            Err(SErr::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
-            Err(SErr::ResetRequired) => break,
-            Err(e) => return Err(e.to_string()),
-        };
-        if packet.track_id() != track_id {
-            continue;
-        }
-        let decoded = match decoder.decode(&packet) {
-            Ok(d) => d,
-            Err(SErr::DecodeError(_)) => {
-                // a broken packet becomes silence, so everything after it keeps its time
-                mono.resize(mono.len() + packet.dur() as usize, 0.0);
-                continue;
-            }
-            Err(e) => return Err(e.to_string()),
-        };
-        let spec = *decoded.spec();
-        let ch = spec.channels.count().max(1);
-        let sb = buf.get_or_insert_with(|| SampleBuffer::new(decoded.capacity() as u64, spec));
-        if sb.capacity() < decoded.capacity() * ch {
-            *sb = SampleBuffer::new(decoded.capacity() as u64, spec);
-        }
-        sb.copy_interleaved_ref(decoded);
-        mono.extend(sb.samples().chunks(ch).map(|f| f.iter().sum::<f32>() / ch as f32));
-    }
-    Ok((mono, sr))
+    for chunk in &mut stream { mono.extend(chunk?); }
+    Ok((mono, stream.sample_rate))
 }
 
 // ── Job ───────────────────────────────────────────────────────────────
