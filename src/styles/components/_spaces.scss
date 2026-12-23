@@ -466,6 +466,7 @@ body.lite-editor-chrome .main-area { container-type: inline-size; }
 .rcmp-foot-r { margin-left: auto; display: flex; gap: 8px; }
 .spaces-tab-badge { font-style: normal; white-space: nowrap; font-size: 10.5px; font-weight: 700; margin-left: 6px; padding: 1px 6px; border-radius: 8px;
   background: rgba(245,158,11,.18); color: #e7a33a; }
+html[data-theme="light"] .spaces-tab-badge { background: rgba(180,95,0,.16); color: #8a4b00; }
 
 // Checkboxes: WebKitGTK draws an unchecked box as a white square, which reads as checked on dark panels.
 body.lite-top-menus input[type="checkbox"]:not(.switch):not([role="switch"]) {

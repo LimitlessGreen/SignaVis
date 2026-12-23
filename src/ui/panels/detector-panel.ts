@@ -36,6 +36,13 @@ const KINDS: [DetectorKind, string, string][] = [
     ['template', 'Template', 'Looks like a call you marked: for calls that always sound the same'],
 ];
 
+/** What to try when nothing is found. */
+const NOTHING: Record<Detector['kind'], string> = {
+    energy: 'Try a narrower band around the call, or fewer dB above the background.',
+    amplitude: 'Lower the level, or raise it when something else (insects, rain) is louder than it all the time; a narrower band helps too.',
+    template: 'Lower the score, or take a clearer call as template.',
+};
+
 export class DetectorPanel {
     readonly el = h('div', 'ana det');
     #api: DetectorApi;
@@ -225,6 +232,7 @@ export class DetectorPanel {
         }
         out.push(row);
         if (this.#on && n) out.push(button(`Keep ${num(n)} as labels “${this.#name}”`, () => { const k = this.#api.label(this.#finds, this.#name); this.stop(); this.#msg = `${num(k)} label${k === 1 ? '' : 's'} added.`; this.#renderResult(); }));
+        if (this.#on && !n && !this.#msg && !this.el.classList.contains('is-busy')) out.push(h('p', 'ana-note', NOTHING[this.#kind]));
         const run = button(`Run on ${num(view)} recording${view === 1 ? '' : 's'} of the view`, async () => {
             try { await this.#api.run(this.#detector()); this.#msg = 'Queued. The finds appear in Review and Analyse when it is done.'; } catch (e) { this.#msg = String((e as Error)?.message || e); }
             this.#renderResult();
