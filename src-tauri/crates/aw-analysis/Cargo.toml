@@ -1,0 +1,13 @@
+[package]
+name = "aw-analysis"
+version = "0.1.0"
+edition = "2024"
+description = "SignaVis Lite: call measurements, soundscape indices and signal detectors (pure DSP, no I/O)"
+
+[dependencies]
+realfft = "3.5.1"
+rustfft = "6"
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1"

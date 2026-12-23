@@ -31,7 +31,7 @@ pub struct Band { pub min: Option<f64>, pub max: Option<f64> }
 
 /// "Recordings of the view" as SQL (with parameters) for `recording_id IN (…)`.
 /// `first`: how many parameters the query has before the filter's (their numbers move past them).
-fn view(cat: &Catalog, f: &Filter, first: usize) -> Result<(String, Vec<Box<dyn ToSql>>)> {
+pub(crate) fn view(cat: &Catalog, f: &Filter, first: usize) -> Result<(String, Vec<Box<dyn ToSql>>)> {
     let (w, p) = where_clause(cat, f, Skip::None)?;
     let mut parts = w.split('?');
     let mut out = parts.next().unwrap_or("").to_string();

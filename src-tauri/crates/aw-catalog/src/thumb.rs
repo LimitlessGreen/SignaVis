@@ -263,16 +263,16 @@ fn max_of(frames: &[Vec<f32>]) -> Vec<f32> {
 
 // ── Decoding (symphonia), mono f32 ───────────────────────────────────────
 
-struct Source {
+pub(crate) struct Source {
     format: Box<dyn symphonia::core::formats::FormatReader>,
     decoder: Box<dyn symphonia::core::codecs::Decoder>,
     track_id: u32,
-    sample_rate: u32,
-    frames: Option<u64>,
+    pub(crate) sample_rate: u32,
+    pub(crate) frames: Option<u64>,
 }
 
 impl Source {
-    fn open(path: &Path) -> std::io::Result<Self> {
+    pub(crate) fn open(path: &Path) -> std::io::Result<Self> {
         use symphonia::core::{codecs::DecoderOptions, formats::FormatOptions, io::MediaSourceStream, meta::MetadataOptions, probe::Hint};
         let e = |x: symphonia::core::errors::Error| std::io::Error::other(x.to_string());
         let mss = MediaSourceStream::new(Box::new(File::open(path)?), Default::default());
@@ -296,7 +296,7 @@ impl Source {
     }
 
     /// Seek to `frame` (or a little before); returns where decoding now starts.
-    fn seek_accurate(&mut self, frame: u64) -> std::io::Result<u64> {
+    pub(crate) fn seek_accurate(&mut self, frame: u64) -> std::io::Result<u64> {
         use symphonia::core::formats::{SeekMode, SeekTo};
         if frame == 0 { return Ok(0); }
         let to = self.format.seek(SeekMode::Accurate, SeekTo::TimeStamp { ts: frame, track_id: self.track_id })
@@ -307,6 +307,11 @@ impl Source {
 
     /// Next decoded packet mixed to mono; `None` at the end of the stream.
     fn next_samples(&mut self) -> std::io::Result<Option<Vec<f32>>> {
+        Ok(self.next_interleaved()?.map(|(s, ch)| s.chunks_exact(ch).map(|f| f.iter().sum::<f32>() / ch as f32).collect()))
+    }
+
+    /// Next decoded packet as it is (samples of all channels in turn, number of channels).
+    pub(crate) fn next_interleaved(&mut self) -> std::io::Result<Option<(Vec<f32>, usize)>> {
         use symphonia::core::{audio::SampleBuffer, errors::Error};
         loop {
             let packet = match self.format.next_packet() {
@@ -325,8 +330,7 @@ impl Source {
             let ch = spec.channels.count().max(1);
             let mut sb = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
             sb.copy_interleaved_ref(decoded);
-            let s = sb.samples();
-            return Ok(Some(s.chunks_exact(ch).map(|f| f.iter().sum::<f32>() / ch as f32).collect()));
+            return Ok(Some((sb.samples().to_vec(), ch)));
         }
     }
 }

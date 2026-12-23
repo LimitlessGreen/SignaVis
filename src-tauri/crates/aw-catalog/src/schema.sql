@@ -259,3 +259,22 @@ CREATE INDEX IF NOT EXISTS source_recording_rec ON source_recording(recording_id
 CREATE INDEX IF NOT EXISTS source_recording_import ON source_recording(import_id);
 CREATE INDEX IF NOT EXISTS asset_import ON asset(import_id);
 CREATE INDEX IF NOT EXISTS label_detection ON label(detection_id);
+
+-- Analysis results (crate aw-analysis). Both are caches: they can be computed again from the audio.
+-- Measurements of a call: `item` = 'l:' + label uid or 'd:' + detection id; `box` is what was measured
+-- ("t0|t1|f0|f1"), so a label moved afterwards is measured again; `v` = version of the definitions.
+CREATE TABLE IF NOT EXISTS call_measure (
+    item        TEXT PRIMARY KEY,
+    box         TEXT NOT NULL,
+    v           INTEGER NOT NULL,
+    values_json TEXT                 -- NULL: nothing to measure (outside the file, silent)
+);
+-- Soundscape indices per piece of `segment_s` seconds of a recording.
+CREATE TABLE IF NOT EXISTS soundscape (
+    recording_id  INTEGER NOT NULL REFERENCES recording(id) ON DELETE CASCADE,
+    segment_s     REAL NOT NULL,
+    v             INTEGER NOT NULL,
+    sample_rate   INTEGER NOT NULL,
+    segments_json TEXT NOT NULL,     -- [] = digital silence
+    PRIMARY KEY (recording_id, segment_s)
+);
