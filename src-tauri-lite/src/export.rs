@@ -146,7 +146,7 @@ fn items(c: &Catalog, what: &What, ids: &[i64]) -> Result<HashMap<i64, Vec<Item>
         What::Clips { source, classes, .. } => {
             let want: HashSet<i64> = ids.iter().copied().collect();
             let keep: HashSet<&str> = classes.iter().map(|s| s.as_str()).collect();
-            let calls = store::calls(c, &Filter::default(), source, crate::analysis::MEASURE_V, usize::MAX >> 1).map_err(err)?.0;
+            let calls = store::calls(c, &Filter::default(), source, crate::analysis::MEASURE_V, 0.0, usize::MAX >> 1).map_err(err)?.0;
             for (i, call) in calls.into_iter().filter(|k| want.contains(&k.recording_id) && (keep.is_empty() || keep.contains(k.class.as_str()))).enumerate() {
                 out.entry(call.recording_id).or_default().push(Item { t0: call.t0, t1: call.t1, n: i + 1, call: Some(call) });
             }

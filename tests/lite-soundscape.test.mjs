@@ -1,0 +1,55 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { INDEX_FIELDS, groups, indexOf, limits, meanDb, pieces, picture, relative, soundscapeCsv, thirdLabels, thirds } from '../src/app/lite/soundscape.ts';
+
+const seg = (t0, o = {}) => ({ t0, seconds: 60, aci: 100, adi: 2, aei: 0.1, bi: 5, ndsi: 0.5, h: 0.8, hf: 0.9, ht: 0.9, leq: -40, l10: -35, l50: -42, l90: -50, peak: -10, thirds: [-60, -50], ltsa: [-50, -60, -70, -80], ...o });
+const row = (o = {}) => ({ recordingId: 1, site: 'A', path: 'a.wav', startMs: Date.UTC(2024, 4, 1, 21, 59), localOffsetMin: 120, sampleRate: 48000, segments: [seg(0), seg(60, { aci: 300, leq: -20 })], ...o });
+const f = (k) => INDEX_FIELDS.find((x) => x.key === k);
+
+test('pieces have the clock of the recorder, columns follow it', () => {
+    const p = pieces([row()]);
+    const h = groups(p, 'hour', 0);
+    assert.equal(h.length, 24);
+    assert.deepEqual([h[23].pieces.length, h[0].pieces.length], [1, 1]);
+    assert.deepEqual(groups(p, 'day', 0).map((g) => g.key), ['2024-05-01', '2024-05-02']);
+    assert.deepEqual(groups(pieces([row({ site: 'S10' }), row({ site: 'S9' }), row({ site: null })]), 'site', 0).map((g) => g.key), ['no site', 'S9', 'S10']);
+    assert.equal(groups(pieces([row({ startMs: null })]), 'day', 0).length, 0);
+    const t = groups(pieces([row(), row({ recordingId: 2, startMs: 0 })]), 'time', 3);
+    assert.deepEqual(t.map((g) => g.pieces.length), [1, 1, 2]);
+    assert.equal(t[0].pieces[0].recordingId, 2);
+});
+
+test('levels are averaged as energy and calibrated, indices as median', () => {
+    assert.ok(Math.abs(meanDb([-20, -40]) - (-22.967)) < 1e-3);
+    const g = { key: '', label: '', pieces: pieces([row()]) };
+    assert.equal(indexOf(g, f('aci'), 94), 200);
+    assert.ok(Math.abs(indexOf(g, f('leq'), 94) - 71.033) < 1e-3);
+    assert.equal(indexOf({ ...g, pieces: [] }, f('aci'), 0), null);
+});
+
+test('picture puts recordings of different sample rates on one frequency axis', () => {
+    const p = picture(groups(pieces([row({ segments: [seg(0)] }), row({ site: 'B', sampleRate: 24000, segments: [seg(0)] })]), 'site', 0), 4);
+    assert.equal(p.top, 24000);
+    assert.deepEqual([...p.data.slice(0, 4)], [-50, -60, -70, -80]);
+    assert.deepEqual([...p.data.slice(4, 6)], [-60, -80]);
+    assert.ok(Number.isNaN(p.data[6]) && Number.isNaN(p.data[7]));
+    const r = relative(p);
+    assert.ok(Math.abs(r.data[0] - 9) < 1e-4, 'against the 10th percentile of −60 and −50');
+    const [lo, hi] = limits(p);
+    assert.ok(lo < hi && lo >= -80 && hi <= -50);
+});
+
+test('third octaves: nominal centres and levels exceeded', () => {
+    const l = thirdLabels(27);
+    assert.deepEqual([l[0], l[1], l[3], l[13], l[14], l[26]], ['50', '63', '100', '1k', '1.25k', '20k']);
+    const t = thirds(pieces([row(), row({ segments: [seg(0, { thirds: [-40] })] })]), 0);
+    assert.equal(t.l50[0], -60);
+    assert.ok(t.l10[0] > t.l50[0] && t.l90[0] === -60);
+    assert.equal(t.mean[1], -50);
+});
+
+test('CSV has a line per piece, levels with the calibration', () => {
+    const [head, one] = soundscapeCsv(pieces([row()]), 100, true).split('\r\n');
+    assert.ok(head.includes('Level Leq (dB)') && head.endsWith('50 Hz (dB),63 Hz (dB)'));
+    assert.ok(one.startsWith('a.wav,A,2024-05-01 23:59:00,0,60,100,2,0.1,5,0.5,0.8,60') && one.endsWith(',40,50'));
+});

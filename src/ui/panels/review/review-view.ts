@@ -8,7 +8,7 @@
 // - check:    1 · check a random sample per band → estimated hit rate; 2 · decide by band
 // Data and decisions come through `ReviewApi` (main.js: catalog commands, labels, undo).
 
-import { bands, hitRate, inBand, pct, tileTime, verdict, type Band, type ReviewDet } from '../../../app/review-logic.ts';
+import { bands, hitRate, inBand, pct, runLabel, tileTime, verdict, type Band, type ReviewDet } from '../../../app/review-logic.ts';
 import type { ClipPlayer } from '../../../app/clip-player.ts';
 import { heatLut, moveIndex, thumbPixels } from '../../../domain/catalog/thumb-grid.ts';
 
@@ -65,11 +65,6 @@ const h = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = '') =
     return e;
 };
 const fmt = (n: number) => n.toLocaleString('en').replace(/,/g, ' ');
-const runLabel = (r: ViewRun) => {
-    let p: any = {};
-    try { p = JSON.parse(r.paramsJson || '{}') || {}; } catch { /* plain */ }
-    return `${r.model.replace(/ Global.*$/, '')}${typeof p.minConfidence === 'number' ? ` ≥ ${p.minConfidence}` : ''}${p.set ? ' · from project' : ''}`;
-};
 
 interface SampleState { seed: number; ids: number[] }
 

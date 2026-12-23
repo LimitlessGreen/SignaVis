@@ -1,0 +1,169 @@
+// ═══════════════════════════════════════════════════════════════════════
+// app/lite/workbench.ts — the pages Analyse, Soundscape and Deliver
+//
+// Space and panel definitions for the shell, the views behind them (built
+// when a page is first shown) and what they need from the app. The pages
+// work on the current view of the catalog, so they appear with a catalog.
+// ═══════════════════════════════════════════════════════════════════════
+
+import { AudioWaveform, ChartSpline, PackageOpen } from 'lucide-static';
+import { makesDetections, type JobEvent, chipText } from './jobs.ts';
+import { runLabel } from '../review-logic.ts';
+import type { AnalyseView } from '../../ui/panels/analyse/analyse-view.ts';
+import type { SoundscapeView } from '../../ui/panels/soundscape/soundscape-view.ts';
+import type { CallSource } from './calls-analysis.ts';
+import type { ClipPlayer } from '../clip-player.ts';
+import type { PanelDef } from './spaces.ts';
+import type { SpaceDef } from './spaces-state.ts';
+import { catalogApi } from '../../infrastructure/tauri/catalogApi.ts';
+
+export interface WorkbenchApp {
+    /** The view of the catalog, null without one. */
+    view(): { projectRoot: string; filter: any; total: number; active: { name: string } | null } | null;
+    invoke: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+    prefs: { get(k: string): string | null; set(k: string, v: string): void };
+    name(cls: string): string;
+    clips(): Promise<ClipPlayer>;
+    /** Open a passage in Annotate. */
+    open(recordingId: number, t0: number, t1: number): void;
+    save(name: string, text: string, mime: string): Promise<unknown>;
+    /** Edits of the open recording go to the catalog first. */
+    flush(): Promise<unknown>;
+    reveal(panel: string): void;
+    status(text: string): void;
+}
+
+export class Workbench {
+    #o: WorkbenchApp;
+    #job: JobEvent | null = null;
+    #analyse: Promise<AnalyseView> | null = null;
+    #sound: Promise<SoundscapeView> | null = null;
+
+    constructor(o: WorkbenchApp) { this.#o = o; }
+
+    #view() {
+        const v = this.#o.view();
+        if (!v) throw new Error('This page needs a project folder with recordings (File › Add recordings…).');
+        return v;
+    }
+    #label() {
+        const v = this.#view();
+        return v.active?.name || (Object.keys(v.filter || {}).length ? 'filtered view' : 'all recordings');
+    }
+    /** Queue a task on the current view. */
+    async start(kind: Parameters<typeof catalogApi.analysisStart>[3], params: unknown) {
+        await this.#o.flush();
+        const v = this.#view();
+        await catalogApi.analysisStart(v.projectRoot, v.filter || {}, this.#label(), kind, params);
+    }
+    #busy(...kinds: string[]) { return this.#job && kinds.includes(this.#job.kind || '') ? (this.#job.status === 'queued' ? 'Waiting for the task before…' : chipText(this.#job)) : null; }
+
+    spaces(): SpaceDef[] {
+        return [
+            { id: 'analyse', title: 'Analyse', icon: ChartSpline, optional: true,
+                panels: ['ana-table', 'ana-source', 'ana-plots', 'ana-activity'],
+                arrange: {
+                    'ana-source': { ref: 'ana-table', dir: 'left', size: 240 },
+                    'ana-plots': { ref: 'ana-table', dir: 'right', size: 460 },
+                    'ana-activity': { ref: 'ana-table', dir: 'below', size: 330 },
+                } },
+            { id: 'soundscape', title: 'Soundscape', icon: AudioWaveform, optional: true,
+                panels: ['snd-picture', 'snd-source', 'snd-index', 'snd-thirds', 'snd-table'],
+                arrange: {
+                    'snd-source': { ref: 'snd-picture', dir: 'left', size: 240 },
+                    'snd-index': { ref: 'snd-picture', dir: 'below', size: 380 },
+                    'snd-thirds': { ref: 'snd-index', dir: 'right', size: 520 },
+                    'snd-table': { ref: 'snd-thirds', dir: 'within' },
+                },
+                front: ['snd-thirds'] },
+        ];
+    }
+
+    panels(): PanelDef[] {
+        const analyse = (id: string, title: string, part: 'sourceEl' | 'tableEl' | 'plotsEl' | 'activityEl'): PanelDef => ({
+            id, title, mount: (host) => { void this.analyse().then((v) => host.appendChild(v[part])).catch((e) => { host.textContent = String(e?.message || e); }); },
+        });
+        const sound = (id: string, title: string, part: 'sourceEl' | 'pictureEl' | 'indexEl' | 'thirdsEl' | 'tableEl'): PanelDef => ({
+            id, title, mount: (host) => { void this.soundscape().then((v) => host.appendChild(v[part])).catch((e) => { host.textContent = String(e?.message || e); }); },
+        });
+        return [
+            sound('snd-picture', 'Spectrum over time', 'pictureEl'), sound('snd-source', 'Source', 'sourceEl'), sound('snd-index', 'Index', 'indexEl'),
+            sound('snd-thirds', 'Third octaves', 'thirdsEl'), sound('snd-table', 'Pieces', 'tableEl'),
+            analyse('ana-table', 'Calls', 'tableEl'), analyse('ana-source', 'Source', 'sourceEl'),
+            analyse('ana-plots', 'Plots', 'plotsEl'), analyse('ana-activity', 'Activity', 'activityEl'),
+        ];
+    }
+
+    analyse(): Promise<AnalyseView> {
+        return (this.#analyse ??= (async () => {
+            const [{ AnalyseView }, clips] = await Promise.all([import('../../ui/panels/analyse/analyse-view.ts'), this.#o.clips()]);
+            const o = this.#o;
+            const at = () => { const v = this.#view(); return [v.projectRoot, v.filter || {}] as const; };
+            return new AnalyseView({
+                root: () => this.#view().projectRoot,
+                viewKey: () => JSON.stringify(o.view()?.filter || {}),
+                runs: async () => {
+                    const [projectRoot, filter] = at();
+                    const runs = await o.invoke<{ id: number; model: string; paramsJson: string | null; detections: number }[]>('review_runs', { projectRoot, filter });
+                    return runs.map((r) => ({ id: r.id, label: runLabel(r), detections: r.detections }));
+                },
+                calls: async (source, floorHz, limit) => { await o.flush(); return catalogApi.analysisCalls(...at(), source, floorHz, limit); },
+                activity: (source, top) => catalogApi.analysisActivity(...at(), source, top),
+                measure: (source, floorHz) => this.start('measure', { source, floorHz }),
+                measuring: () => this.#busy('measure'),
+                name: o.name,
+                open: (c) => { clips.stop(); o.open(c.recordingId, c.t0, c.t1); },
+                save: async (name, text) => { await o.save(name, text, 'text/csv'); },
+                clips,
+                prefs: { get: () => o.prefs.get('signavis.lite.analyse'), set: (v) => o.prefs.set('signavis.lite.analyse', v) },
+            });
+        })());
+    }
+
+    soundscape(): Promise<SoundscapeView> {
+        return (this.#sound ??= (async () => {
+            const { SoundscapeView } = await import('../../ui/panels/soundscape/soundscape-view.ts');
+            const o = this.#o;
+            return new SoundscapeView({
+                viewKey: () => JSON.stringify(o.view()?.filter || {}),
+                count: () => o.view()?.total ?? 0,
+                rows: (segmentS) => { const v = this.#view(); return catalogApi.soundscapeRows(v.projectRoot, v.filter || {}, segmentS); },
+                compute: (segmentS) => this.start('soundscape', { segmentS }),
+                computing: () => this.#busy('soundscape'),
+                open: (id, t0, t1) => o.open(id, t0, t1),
+                save: async (name, text) => { await o.save(name, text, 'text/csv'); },
+                prefs: { get: () => o.prefs.get('signavis.lite.soundscape'), set: (v) => o.prefs.set('signavis.lite.soundscape', v) },
+            });
+        })());
+    }
+
+    /** Analyse the calls of a source (Review, detectors). */
+    async showCalls(source: CallSource) { this.#o.reveal('ana-table'); await (await this.analyse()).show(source); }
+
+    /** A page is shown: its view reads the catalog again. */
+    shown(space: string) {
+        this.#shown = space;
+        this.#key = JSON.stringify(this.#o.view()?.filter || {});
+        if (space === 'analyse') void this.analyse().then((v) => v.shown());
+        if (space === 'soundscape') void this.soundscape().then((v) => v.shown());
+    }
+
+    #shown = '';
+    #key = '';
+    /** The filter changed while a page of the workbench is shown. */
+    viewChanged() {
+        const key = JSON.stringify(this.#o.view()?.filter || {});
+        if (key !== this.#key) { this.#key = key; this.shown(this.#shown); }
+    }
+
+    onKey(space: string, e: KeyboardEvent) {
+        if (space === 'analyse') void this.analyse().then((v) => v.onKey(e));
+    }
+
+    jobChanged(e: JobEvent) {
+        const ended = ['done', 'failed', 'cancelled'].includes(e.status);
+        if (!ended) this.#job = e; else if (this.#job?.jobId === e.jobId) this.#job = null;
+        void this.#analyse?.then((v) => v.jobChanged(ended && (e.kind === 'measure' || makesDetections(e.kind))));
+        if (e.kind === 'soundscape') void this.#sound?.then((v) => v.jobChanged(ended));
+    }
+}

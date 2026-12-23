@@ -163,3 +163,12 @@ export function planDecision(
     }
     return plan;
 }
+
+/** Name of a run in lists: model and the setting that tells runs of one model apart. */
+export function runLabel(r: { model: string; paramsJson: string | null }): string {
+    let p: any = {};
+    try { p = JSON.parse(r.paramsJson || '{}') || {}; } catch { /* plain */ }
+    const min = typeof p.minConfidence === 'number' ? p.minConfidence : typeof p.minScore === 'number' ? p.minScore : null;
+    const db = p.params && (typeof p.params.levelDb === 'number' ? `${p.params.levelDb} dB` : typeof p.params.snrDb === 'number' ? `${p.params.snrDb} dB` : '');
+    return `${r.model.replace(/ Global.*$/, '')}${min != null ? ` ≥ ${min}` : ''}${db ? ` · ${db}` : ''}${p.set ? ' · from project' : ''}`;
+}

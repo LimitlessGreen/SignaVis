@@ -6207,6 +6207,13 @@ async function installLiteSpaces() {
     .filter((p) => p.id !== 'library')   // the library is the Browse space
     .sort((a, b) => dockRank(a.id) - dockRank(b.id));
   const sideIds = sidePanels.map((p) => DOCK_ID[p.id] || p.id);
+  const { Workbench } = await import('../lite/workbench.ts');
+  const { invoke } = await import('@tauri-apps/api/core');
+  workbench = new Workbench({
+    view: () => catalogView, invoke, prefs, name: (cls) => localizeSpeciesName(cls, cls) || detectionClassName(cls) || cls, clips: clipPlayer,
+    open: (recordingId, t0, t1) => void openFromReview({ recordingId, t0, t1 }), save: (name, text, mime) => saveFile(text, name, mime),
+    flush: async () => projectAutosaver?.flush(), reveal: (id) => void spaces?.reveal(id), status: (t) => { selectionMeta.textContent = t; },
+  });
   const pageBar = document.createElement('div');   // the pages, in the middle of the status bar
   pageBar.className = 'page-bar';
   document.getElementById('appFooter').appendChild(pageBar);
@@ -6259,6 +6266,7 @@ async function installLiteSpaces() {
             'review-species': { ref: 'review-grid', dir: 'left', size: 280 },
             'review-check': { ref: 'review-grid', dir: 'right', size: 320 },
           } },
+        ...workbench.spaces(),
       ],
       panels: [
         { id: 'editor', title: 'Editor', mount: (host) => { host.appendChild(workspace); } },
@@ -6289,6 +6297,7 @@ async function installLiteSpaces() {
           mount: (host) => { void reviewSpace().then((rv) => rv && host.appendChild(rv[part])); },
           ...(id === 'review-grid' ? { onShow: () => { void reviewSpace().then((rv) => rv?.shown()); } } : {}),
         })),
+        ...workbench.panels(),
         { id: 'embeddings', title: 'Embedding map', mount: (host) => { host.appendChild(embedMapHost); },
           onShow: () => {
             if (_embedMapOpened) return;
@@ -6305,7 +6314,8 @@ async function installLiteSpaces() {
         void _clips?.then((c) => c.stop());
         // the hidden editor must not play, label or change recordings: the shown space has the keys
         setKeyTarget(id === 'annotate' ? null : id === 'review' ? (e) => _reviewView?.onKey(e)
-          : id === 'browse' ? (e) => { if (e.target === document.body) browseKey(e); } : () => {});
+          : id === 'browse' ? (e) => { if (e.target === document.body) browseKey(e); } : (e) => workbench.onKey(id, e));
+        workbench.shown(id);
         if (id === 'annotate') requestAnimationFrame(() => player?.resize?.());
         else if (player?.isPlaying) player.pause();
         syncSideButtons();
@@ -6386,6 +6396,7 @@ function reviewSpace() {
 /** The Review tab shows once the project has recordings (badge: open ones of the newest run in the view). */
 async function checkReviewAvailable() {
   if (!catalogView || !spaces) return;
+  if (catalogView.allTotal > 0) for (const id of WORKBENCH_SPACES) spaces.setAvailable(id);
   try {
     const { invoke } = await import('@tauri-apps/api/core');
     const runs = await invoke('review_runs', { projectRoot: catalogView.projectRoot, filter: catalogView.filter || {} });
@@ -6681,6 +6692,9 @@ async function installTopMenus(shell) {
 
 // ── Lite: task queue ("Run BirdNET on view", phase 4) ──
 let runBirdnetOnView = null;
+/** Pages Analyse, Soundscape and Deliver (app/lite/workbench.ts). */
+let workbench = null;
+const WORKBENCH_SPACES = ['analyse', 'soundscape'];
 let _birdnetProgress = null;   // "BirdNET 34 / 160" while a run goes on
 let jobsAnchor = null;       // top-bar button the Tasks chip goes before
 let jobsInstalled = false;
@@ -6691,7 +6705,7 @@ function ensureJobs() {
   void installJobs(jobsAnchor).catch((e) => { jobsInstalled = false; console.warn('[jobs] not available:', e); });
 }
 async function installJobs(beforeEl) {
-  const [{ JobsChip, openRunDialog }, { chipText, endText }, { invoke }, { listen }] = await Promise.all([
+  const [{ JobsChip, openRunDialog }, { chipText, endText, makesDetections }, { invoke }, { listen }] = await Promise.all([
     import('../../ui/components/jobs/jobs-chip.ts'), import('../lite/jobs.ts'),
     import('@tauri-apps/api/core'), import('@tauri-apps/api/event'),
   ]);
@@ -6705,11 +6719,13 @@ async function installJobs(beforeEl) {
   await listen('lite-jobs', ({ payload }) => {
     if (payload.projectRoot !== root()) return;
     chip.update(payload);
-    _birdnetProgress = payload.status === 'queued' ? 'BirdNET is waiting to start' : chipText(payload);
+    workbench?.jobChanged(payload);
+    if (!payload.kind || payload.kind === 'birdnet') _birdnetProgress = payload.status === 'queued' ? 'BirdNET is waiting to start' : chipText(payload);
     _reviewView?.jobChanged();
     const msg = endText(payload);
     if (msg) {
       selectionMeta.textContent = msg;
+      if (!makesDetections(payload.kind)) return;
       // new detections: facets ("Detected …"), suggestions
       catalogView?.catalogChanged();
       void catalogView?.reload();
@@ -6738,7 +6754,11 @@ async function installJobs(beforeEl) {
   // jobs a quit interrupted continue
   invoke('jobs_resume', { projectRoot: root() }).catch(() => {});
   void checkReviewAvailable();
-  catalogView?.subscribe((c) => { if (c === 'ready' && catalogView.allTotal > 0) spaces?.setAvailable('review'); });
+  catalogView?.subscribe((c) => {
+    if (c !== 'ready') return;
+    if (catalogView.allTotal > 0) for (const id of ['review', ...WORKBENCH_SPACES]) spaces?.setAvailable(id);
+    workbench?.viewChanged();
+  });
 }
 
 // ── Lite: Ctrl K search for species, recordings, actions and panels (Annotate v2, mockup B3) ──

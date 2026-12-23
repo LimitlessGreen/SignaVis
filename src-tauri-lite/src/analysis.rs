@@ -39,7 +39,12 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Sen
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct MeasureJob { pub source: Source }
+pub struct MeasureJob {
+    pub source: Source,
+    /// Calls without a frequency range are measured from here on (Hz).
+    #[serde(default)]
+    pub floor_hz: f64,
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -168,7 +173,7 @@ fn run_measure(j: MeasureJob, cat: &Arc<Mutex<Catalog>>, ids: &[i64], p: &mut Pr
     {
         let c = cat.lock().map_err(err)?;
         let want: std::collections::HashSet<i64> = ids.iter().copied().collect();
-        for call in store::calls(&c, &Filter::default(), &j.source, MEASURE_V, usize::MAX >> 1).map_err(err)?.0 {
+        for call in store::calls(&c, &Filter::default(), &j.source, MEASURE_V, j.floor_hz, usize::MAX >> 1).map_err(err)?.0 {
             if !call.measured && want.contains(&call.recording_id) { by_rec.entry(call.recording_id).or_default().push(call); }
         }
     }
@@ -182,18 +187,19 @@ fn run_measure(j: MeasureJob, cat: &Arc<Mutex<Catalog>>, ids: &[i64], p: &mut Pr
         let all = if whole { Some(audio::read_mono(path, 0.0, f64::INFINITY).map_err(err)?) } else { None };
         for c in calls {
             if cancel.load(Ordering::SeqCst) { return Err("cancelled".into()); }
+            let low = store::low_edge(c.f0, c.f1, j.floor_hz);
             let values = match &all {
-                Some((x, sr)) => m.measure(x, *sr, &measure::Selection { start: c.t0, end: c.t1, freq_min: c.f0, freq_max: c.f1 }),
+                Some((x, sr)) => m.measure(x, *sr, &measure::Selection { start: c.t0, end: c.t1, freq_min: low, freq_max: c.f1 }),
                 None => {
                     let from = (c.t0 - 6.0).max(0.0);
                     let (x, sr) = audio::read_mono(path, from, c.t1 + 6.0).map_err(err)?;
-                    m.measure(&x, sr, &measure::Selection { start: c.t0 - from, end: c.t1 - from, freq_min: c.f0, freq_max: c.f1 }).map(|mut v| {
+                    m.measure(&x, sr, &measure::Selection { start: c.t0 - from, end: c.t1 - from, freq_min: low, freq_max: c.f1 }).map(|mut v| {
                         for t in [&mut v.peak_time, &mut v.center_time, &mut v.time5, &mut v.time95] { *t += from; }
                         v
                     })
                 }
             };
-            out.push((c.item.clone(), store::box_key(c.t0, c.t1, c.f0, c.f1), values.map(|v| rounded(&v))));
+            out.push((c.item.clone(), store::box_key(c.t0, c.t1, low, c.f1), values.map(|v| rounded(&v))));
         }
         Ok(out)
     }, |c, _, rows| { store::put_measures(c, MEASURE_V, &rows).map_err(err)?; Ok(rows.len()) })
@@ -217,11 +223,11 @@ pub struct Calls { calls: Vec<store::Call>, total: i64 }
 
 /// Calls of the view with their measurements, in time order.
 #[tauri::command]
-pub async fn analysis_calls(state: tauri::State<'_, CatalogState>, project_root: String, filter: Filter, source: Source, limit: usize) -> Result<Calls, String> {
+pub async fn analysis_calls(state: tauri::State<'_, CatalogState>, project_root: String, filter: Filter, source: Source, floor_hz: f64, limit: usize) -> Result<Calls, String> {
     let cat = state.get(&project_root)?;
     blocking(move || {
         let c = cat.lock().map_err(err)?;
-        let (calls, total) = store::calls(&c, &filter, &source, MEASURE_V, limit.min(200_000)).map_err(err)?;
+        let (calls, total) = store::calls(&c, &filter, &source, MEASURE_V, floor_hz, limit.min(200_000)).map_err(err)?;
         Ok(Calls { calls, total })
     }).await
 }
@@ -447,8 +453,8 @@ pub(crate) mod tests {
 
         let source = Source::Run { run_id, min_score: 0.0 };
         let mut p = Progress::silent(job, ids.len());
-        run("measure", &serde_json::to_string(&MeasureJob { source: source.clone() }).unwrap(), &cat, &ids, &mut p).unwrap();
-        let (calls, _) = store::calls(&cat.lock().unwrap(), &Filter::default(), &source, MEASURE_V, 10).unwrap();
+        run("measure", &serde_json::to_string(&MeasureJob { source: source.clone(), floor_hz: 250.0 }).unwrap(), &cat, &ids, &mut p).unwrap();
+        let (calls, _) = store::calls(&cat.lock().unwrap(), &Filter::default(), &source, MEASURE_V, 250.0, 10).unwrap();
         assert_eq!(calls.len(), 4);
         for c in &calls {
             let v = c.values.as_ref().unwrap();
