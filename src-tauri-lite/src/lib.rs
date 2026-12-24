@@ -21,6 +21,7 @@ mod launch;
 mod menu;
 mod project_fs;
 mod updater;
+mod xc_audio;
 
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_deep_link::DeepLinkExt;
@@ -92,6 +93,7 @@ pub fn run() {
             launch::take_launch_requests,
             menu::set_recent_items,
             data_cache::prefetch_model,
+            xc_audio::xc_download,
             geo_grid::geo_grid,
             geo_grid::geo_grid_ep,
             embeddings::embed_model_status,

@@ -413,6 +413,7 @@ function showXcError(err) {
   const msg = err?.message || String(err);
   if (isNotFound) {
     if (xcNotFoundMsg) xcNotFoundMsg.textContent = msg;
+    fileLabel.textContent = recordingManager.getActive()?.filename || 'No file loaded';   // no longer "Downloading…"
     xcNotFoundManager.open();
   } else {
     showLoadError(msg, 'XC load failed');

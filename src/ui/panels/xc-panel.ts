@@ -13,6 +13,8 @@ import { softwareNameAndVersion } from '../../version.ts';
 import { getXcAudioStore, xcAudioKey } from '../../infrastructure/storage/audioBlobStore.ts';
 import ModalManager from '../components/modal/modal-manager.ts';
 import { prefs } from '../../infrastructure/storage/prefs.ts';
+import { isLite } from '../../infrastructure/tauri/runtime.ts';
+import { downloadXcAudio } from '../../infrastructure/tauri/xcDownload.ts';
 
 // Parse XC API "len" field ("m:ss" or "mm:ss" or "h:mm:ss") → seconds, or null.
 function parseXcLen(len: any) {
@@ -525,27 +527,37 @@ export class XenoCantoPanel {
 
     const notFound = (msg: any) => Object.assign(new Error(msg), { code: 'XC_NOT_FOUND' });
 
-    // Direct first: free of detours as soon as Xeno-canto sends CORS headers for downloads.
-    const sources = [{ name: 'Direct', url: directUrl }];
-    if (this.useProxies) sources.push({ name: 'SignaVis proxy', url: `${XC_PROXY_URL}/xc/${clean}` });
+    const viaFetch = async (name: string, url: string) => {
+      const ctrl = new AbortController();
+      const res = await timedFetch(url, ctrl);
+      // The proxy passes Xeno-canto's status and content type through, so both sources read the same.
+      if (res.status === 404 || res.status === 410) {
+        throw notFound(`XC${clean} not found — this recording may not exist on Xeno-Canto or has no downloadable audio.`);
+      }
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      // If the server returned an HTML page instead of audio it's effectively not found.
+      if (res.headers.get('Content-Type')?.startsWith('text/html')) {
+        throw notFound(`XC${clean} not found — Xeno-Canto returned an error page instead of audio.`);
+      }
+      return streamToBuffer(res, name, ctrl);
+    };
+    // SignaVis Lite: the Rust side downloads, CORS does not apply there.
+    const viaLite = async () => {
+      const buf = await downloadXcAudio(clean, (received, total) => onProgress?.(total > 0 ? received / total : null, received, total));
+      if (!buf) throw notFound(`XC${clean} not found — this recording may not exist on Xeno-Canto or has no downloadable audio.`);
+      return buf;
+    };
+
+    // Direct first: in the browser free of detours as soon as Xeno-canto sends CORS headers for downloads.
+    const sources = [{ name: 'Direct', load: isLite() ? viaLite : () => viaFetch('Direct', directUrl) }];
+    if (this.useProxies) sources.push({ name: 'SignaVis proxy', load: () => viaFetch('SignaVis proxy', `${XC_PROXY_URL}/xc/${clean}`) });
 
     const errors: string[] = [];
-    for (const { name, url } of sources) {
+    for (const { name, load } of sources) {
       try {
         onStatus?.(`Loading XC${clean} (${name})…`);
         onProgress?.(0, 0, 0);
-        const ctrl = new AbortController();
-        const res = await timedFetch(url, ctrl);
-        // The proxy passes Xeno-canto's status and content type through, so both sources read the same.
-        if (res.status === 404 || res.status === 410) {
-          throw notFound(`XC${clean} not found — this recording may not exist on Xeno-Canto or has no downloadable audio.`);
-        }
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        // If the server returned an HTML page instead of audio it's effectively not found.
-        if (res.headers.get('Content-Type')?.startsWith('text/html')) {
-          throw notFound(`XC${clean} not found — Xeno-Canto returned an error page instead of audio.`);
-        }
-        const buf = await streamToBuffer(res, name, ctrl);
+        const buf = await load();
         if (!buf || buf.byteLength < 10_000) throw new Error('response too small to be valid audio');
         return { xcId: clean, buffer: buf, audioUrl: directUrl };
       } catch (err) {

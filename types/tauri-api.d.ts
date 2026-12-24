@@ -8,4 +8,8 @@ declare module '@tauri-apps/api/core' {
         args?: Record<string, unknown> | Uint8Array | ArrayBuffer | number[],
         options?: { headers: Record<string, string> | Headers },
     ): Promise<T>;
+    /** Messages from a running command to the page, e.g. download progress. */
+    export class Channel<T = unknown> {
+        onmessage: (message: T) => void;
+    }
 }

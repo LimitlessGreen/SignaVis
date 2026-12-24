@@ -1,0 +1,6 @@
+# yaml-language-server: $schema=https://www.coderabbit.ai/integrations/schema.v2.json
+# One automatic review per pull request, not one per push (the free review limit is small).
+# Ask for another one with a "@coderabbitai review" comment.
+reviews:
+  auto_review:
+    auto_incremental_review: false

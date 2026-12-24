@@ -15,6 +15,8 @@ All notable changes to this project will be documented in this file.
   the app relied on are gone or need an account. Downloads now go through our
   own small proxy (`workers/xc-proxy`), which only passes on Xeno-canto audio.
   If a download still fails, the message links to the file.
+- **SignaVis Lite downloads Xeno-canto recordings directly** from Xeno-canto;
+  the proxy is only used when that fails.
 - **Empty spectrogram after an update**: a tab opened before an update could no
   longer load the spectrogram engine. The labeling app now says that a new
   version is available and saves the project before it reloads.

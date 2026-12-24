@@ -76,3 +76,44 @@ test('download: a missing recording is reported as such, other failures link to 
         assert.equal(calls.length, 1);
     });
 });
+
+/** SignaVis Lite: the Rust command `xc_download` answers with `answer(args)`. */
+async function inLite(answer, run) {
+    const invoked = [];
+    Object.assign(globalThis, {
+        window: globalThis,
+        __SIGNAVIS_LITE__: true,
+        __TAURI_INTERNALS__: {
+            transformCallback: (cb) => { globalThis.__xcProgress = cb; return 1; },
+            invoke: async (cmd, args) => { invoked.push([cmd, args.id]); return answer(args); },
+        },
+    });
+    try { return await run(invoked); } finally {
+        for (const k of ['window', '__SIGNAVIS_LITE__', '__TAURI_INTERNALS__', '__xcProgress']) delete globalThis[k];
+    }
+}
+
+test('Lite: downloads through Rust, without fetch or proxy, and reports progress', () => withFetch(audio, (calls) => inLite(
+    () => { globalThis.__xcProgress({ index: 0, message: { received: 5_000, total: 20_000 } }); return new ArrayBuffer(20_000); },
+    async (invoked) => {
+        const seen = [];
+        const res = await XenoCantoPanel.prototype._downloadAudio.call({ useProxies: true }, 'XC123', null, (...p) => seen.push(p));
+        assert.equal(res.buffer.byteLength, 20_000);
+        assert.equal(res.audioUrl, 'https://xeno-canto.org/123/download');
+        assert.deepEqual(invoked, [['xc_download', 123]]);
+        assert.deepEqual(seen.at(-1), [0.25, 5_000, 20_000]);
+        globalThis.__xcProgress({ index: 1, message: { received: 20_000, total: 20_000 } });
+        assert.deepEqual(seen.at(-1), [0.25, 5_000, 20_000], 'a late message changes nothing');
+        assert.deepEqual(calls, []);
+    })));
+
+test('Lite: the proxy is the fallback, but not for a missing recording', () => withFetch(audio, async (calls) => {
+    await inLite(() => { throw 'no answer in time'; }, async () => {
+        assert.equal((await download()).buffer.byteLength, 20_000);
+        assert.deepEqual(calls, [`${XC_PROXY_URL}/xc/123`]);
+        await assert.rejects(download(false), /Direct: no answer in time/);
+    });
+    calls.length = 0;
+    await inLite(() => { throw 'not-found'; }, () => assert.rejects(download(), { code: 'XC_NOT_FOUND' }));
+    assert.deepEqual(calls, []);
+}));
