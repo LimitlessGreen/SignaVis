@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { LabelStore, type LabelChange } from '../src/app/labeling/label-store.ts';
+import { LabelStore, labelsToStore, type LabelChange } from '../src/app/labeling/label-store.ts';
 
 type L = { id: string; name?: string };
 
@@ -103,4 +103,28 @@ test('update returns labels in the order of the ids asked for', () => {
     const { s } = setup();
     s.add([{ id: 'a' }, { id: 'b' }]);
     assert.deepEqual(s.update(['b', 'a', 'b'], (l) => ({ ...l, name: 'x' })).map((l) => l.id), ['b', 'a']);
+});
+
+test('labels are stored with their own recording only', () => {
+    const l = (...ids: string[]) => ids.map((id) => ({ id }));
+    // the usual case, also when the last label was deleted
+    assert.deepEqual(labelsToStore('b', l('x'), 'b', l('x', 'y')), { labels: l('x'), claim: false });
+    assert.deepEqual(labelsToStore('b', [], 'b', l('x')), { labels: [], claim: false });
+    // recording a was slow to load and came in after b had been opened: b keeps what it has
+    assert.equal(labelsToStore('a', l('a1', 'a2'), 'b', l('b1')), null);
+    assert.equal(labelsToStore('a', l('a1'), null, null), null);
+    // b still loads and something adds a label: added to the stored ones, not in their place
+    assert.equal(labelsToStore(null, [], 'b', l('b1')), null);
+    assert.deepEqual(labelsToStore(null, l('n'), 'b', l('b1', 'b2')), { labels: l('b1', 'b2', 'n'), claim: false });
+    assert.deepEqual(labelsToStore(null, l('b1', 'n'), 'b', l('b1')), { labels: l('b1', 'n'), claim: true });
+    assert.deepEqual(labelsToStore(null, l('n'), 'b', null), { labels: l('n'), claim: true });
+});
+
+test('a recording that is active but still loading does not hold the labels', () => {
+    const { s } = setup();
+    assert.equal(s.holds(null), false);
+    s.load([{ id: 'a' }], 'rec');
+    assert.deepEqual([s.holds('rec'), s.holds('other'), s.holds(undefined)], [true, false, false]);
+    s.clear();
+    assert.equal(s.holds('rec'), false);
 });

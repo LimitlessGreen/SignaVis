@@ -76,3 +76,28 @@ test('the load path drops the old render state after the channel analysis, befor
     await assert.rejects(s._onAudioLoaded({ duration: 60, sampleRate: 48000 }, 'b.wav'), stop);
     assert.deepEqual(seen, { during: [true, true, true], after: [false, false, false] });
 });
+
+test('of overlapping loads only the last one asked for comes in, whichever is ready first', async () => {
+    const engine = Object.assign(Object.create(AudioEngine.prototype), { _destroyed: false, _loadSeq: 0, audioBuffer: null });
+    const done = {}, shown = [], errors = [];
+    engine._decodeBlob = async (file, name, seq) => {
+        await new Promise((r) => { done[name] = r; });
+        engine._assertCurrent(seq);
+        engine.audioBuffer = { name, duration: 1, sampleRate: 1 };
+        return engine.audioBuffer;
+    };
+    engine._setupWaveSurfer = async () => {};
+    const s = Object.assign(Object.create(PlayerState.prototype), {
+        loadGeneration: 0, _disposed: false, d: { fileInfo: { classList: { add() {} } } }, _setTransportState() {},
+        _onAudioLoadError: (e) => errors.push(e), _onAudioLoaded: async (_r, name) => { shown.push(name); }, _engine: engine,
+    });
+    const a = s.loadFile({ name: 'a.wav' }), b = s.loadFile({ name: 'b.wav' });
+    done['b.wav'](); await b;
+    done['a.wav'](); await a;
+    assert.deepEqual([shown, engine.audioBuffer.name, errors], [['b.wav'], 'b.wav', []]);
+    // the next one still has to be fetched: what is loading must not come in meanwhile
+    const c = s.loadFile({ name: 'c.wav' });
+    s.dropPendingLoad();
+    done['c.wav'](); await c;
+    assert.deepEqual([shown, engine.audioBuffer.name, errors], [['b.wav'], 'b.wav', []]);
+});
