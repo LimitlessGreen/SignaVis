@@ -50,11 +50,19 @@ five minutes, every 30 seconds while the server computes). Browse, Review and An
   opened in Annotate or analysed there. "Delete fetched audio" removes those again. If the data folder is also
   mounted on that computer, Lite can read it directly.
 - **Run BirdNET** offers the server or this computer. Results of both with the same settings are one run.
-- Labels, decisions and changes to sites stay in the Lite project; they are not sent to the server yet.
+- Coordinates, elevation and notes of a site go both ways. If a value was changed on both sides, the server's holds
+  and Lite says what it replaced. The name of a site and sites added in Lite stay there.
+- Labels stay in the Lite project until **Share labels with the others of this project** is ticked (in the same
+  dialog). Then labels in "Mine" and what was accepted or rejected in Review go to everyone who ticked it as well,
+  within about two minutes. Any of them can change and delete them. If two people change the same label, the first
+  change holds; an edit wins over a deletion. Measurements, "unsure" and names of own layers are not shared. What
+  was shared stays on the server, also after unticking.
 - Without the server, everything copied can still be used.
 
 The compose file publishes the service on its own machine only. `SIGNAVIS_PORT=8790` in `.env` opens it to the local
 network. Lite accepts unencrypted `http://` only for addresses there; elsewhere put a reverse proxy with HTTPS in front.
+Lite and the workers trust the certificate authorities the computer trusts, so one of your own works once it is
+installed there. A certificate signed by itself does not.
 
 ## Interface
 
@@ -81,8 +89,10 @@ api GET /jobs/2
 |---|---|
 | `GET/POST /projects` | |
 | `GET/POST /projects/{id}/roots`, `POST /roots/{id}/scan` | folders; scan again whenever files were added |
-| `GET /projects/{id}/sites`, `PATCH /sites/{id}`, `GET /projects/{id}/devices` | |
-| `GET /projects/{id}/recordings` | `root`, `site`, `device`, `fromMs`, `toMs` |
+| `GET /projects/{id}/sites`, `PATCH /sites/{id}`, `GET /projects/{id}/devices` | `lat`, `lon`, `elevation`, `notes`; `null` clears. With `was` (the values the change starts from) it is refused (409) if someone else changed them |
+| `GET /projects/{id}/recordings` | `root`, `site`, `device`, `fromMs`, `toMs`; `before`: only smaller ids |
+| `GET /projects/{id}/recordings/blocks` | a stamp for every 1000 ids: which part of the list changed |
+| `GET/POST /projects/{id}/labels` | shared labels: changes after number `after`; send up to 1000 changes, one answer each |
 | `GET /recordings/{id}/audio` | the file, with Range |
 | `GET /recordings/{id}/clip` | `t0`, `t1`: a piece as WAV |
 | `GET /recordings/{id}/picture` | `w`, `h`, `maxHz`, `t0`, `t1`: a spectrogram as bytes |
