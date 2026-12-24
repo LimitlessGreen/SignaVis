@@ -5,6 +5,10 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- **SignaVis server** (`server/`, first version): a coordinator that indexes
+  recordings on a file server and queues BirdNET jobs, and workers on any number
+  of machines that compute them with the same code and settings as SignaVis Lite.
+  Used over HTTP for now; Lite cannot connect to it yet.
 - **Lite: hear what you decide.** Selecting a tile in Review plays it, Space plays
   or stops, and A / X / U go straight on to the next open one, which plays too.
   Decisions can be typed faster than they are stored; Ctrl Z takes them back one

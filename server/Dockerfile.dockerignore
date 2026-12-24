@@ -1,0 +1,5 @@
+*
+!server
+!src-tauri/crates
+**/target
+**/.env
