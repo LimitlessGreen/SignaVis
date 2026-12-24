@@ -654,6 +654,17 @@ async fn people_share_their_labels() {
     assert_eq!(ben.get::<String>("SELECT json_extract(extra_json, '$.label') FROM label WHERE uid = 'a1'"), "Parus major", "not in Ann's language");
     for who in [&ann, &ben, &ann, &ben] { let r = who.sync().await; assert!(r.is_empty(), "nothing goes back and forth: {r:?}"); }
 
+    // Ben opens the recording: the editor measures the labels, which is no change
+    ben.sql("UPDATE label SET extra_json = json_set(extra_json, '$.snr', 3.5, '$.measure', json('{\"v\": 2}')), updated_at = updated_at + 1");
+    let r = ben.sync().await;
+    assert!(r.is_empty(), "{r:?}");
+    // the measurements stay as long as the box is the same
+    let snr = "SELECT group_concat(uid || COALESCE(json_extract(extra_json, '$.snr') || json_extract(extra_json, '$.measure.v'), '-'), ' ') FROM (SELECT * FROM label ORDER BY uid)";
+    ann.sql("UPDATE label SET annotator = 'Ann', updated_at = updated_at + 1 WHERE uid = 'a2'");
+    ann.sync().await;
+    assert_eq!(ben.sync().await.labels_received, 1);
+    assert_eq!(ben.get::<String>(snr), "a13.52 a23.52 a33.52");
+
     // the same label changed by both: the first one holds, and the second one hears of it
     ben.label("a1", 5.0, "Parus major", None);
     ann.label("a1", 7.0, "Parus major", None);

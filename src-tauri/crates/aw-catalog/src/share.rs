@@ -53,9 +53,13 @@ pub struct Answer { pub uid: String, pub rev: Option<i64>, pub other: Option<Row
 
 const OWN: &str = "own";
 const NO_DET: &str = "det:0";
+/// What the editor measures in every label of a recording it opens. Each computer can do that itself, and
+/// it says nothing about who changed a label.
+const MEASURED: [&str; 2] = ["measure", "snr"];
 
 fn neutral(mut extra: Value) -> Value {
     if extra.get("scientificName").and_then(Value::as_str).is_some_and(|s| !s.is_empty()) { if let Some(o) = extra.as_object_mut() { o.remove("label"); } }
+    if let Some(o) = extra.as_object_mut() { for k in MEASURED { o.remove(k); } }
     if let Some(id) = extra.pointer_mut("/adoptedFrom/id") { if id.as_str().is_some_and(|s| s.starts_with("det:")) { *id = NO_DET.into(); } }
     extra
 }
@@ -81,6 +85,7 @@ fn stamp(l: &Label) -> String {
 }
 
 /// The label object for this computer. `name`: what the species is called here.
+/// Measurements it already has stay; what `neutral` left out comes from `name` and `det`.
 fn local_extra(neutral: &Value, name: Option<&str>, det: Option<i64>) -> String {
     let mut x = neutral.clone();
     if x.get("label").is_none() {
@@ -167,8 +172,12 @@ fn take(tx: &Transaction, link: i64, row: &Row, rep: &mut Report) -> Result<()> 
     let stamp = stamp(l);
     if mine.as_ref().is_none_or(|m| m.stamp != stamp) {
         if changed_here { rep.overruled += 1; }
-        let name: Option<String> = tx.query_row("SELECT extra_json FROM label WHERE uid = ?1 AND class = ?2", [&row.uid, &l.class], |r| r.get::<_, Option<String>>(0)).optional()?.flatten()
-            .and_then(|x| serde_json::from_str::<Value>(&x).ok()?.get("label")?.as_str().map(String::from));
+        let (old, same_class, same_box): (Value, bool, bool) = tx.query_row("SELECT extra_json, class = ?2, recording_id = ?3 AND t0 = ?4 AND t1 = ?5 AND f0 IS ?6 AND f1 IS ?7 FROM label WHERE uid = ?1",
+            params![row.uid, l.class, recording, l.t0, l.t1, l.f0, l.f1], |r| Ok((r.get::<_, Option<String>>(0)?, r.get(1)?, r.get(2)?))).optional()?
+            .map(|(x, c, b)| (x.and_then(|x| serde_json::from_str(&x).ok()).unwrap_or_default(), c, b)).unwrap_or_default();
+        let name = old.get("label").and_then(Value::as_str).filter(|_| same_class);
+        let mut extra = l.extra.clone();
+        if let (true, Some(o)) = (same_box, extra.as_object_mut()) { for k in MEASURED { if let Some(v) = old.get(k) { o.insert(k.into(), v.clone()); } } }
         let det = match &l.det { Some(d) => find_detection(tx, recording, d)?, None => None };
         tx.execute("INSERT OR IGNORE INTO label_set(uid, name, kind, created_at, updated_at) VALUES (?1, 'Mine', 'annotation', ?2, ?2)", params![OWN, now_ms()])?;
         tx.prepare_cached(
@@ -178,7 +187,7 @@ fn take(tx: &Transaction, link: i64, row: &Row, rep: &mut Report) -> Result<()> 
                class = excluded.class, polarity = excluded.polarity, source = excluded.source, run_id = excluded.run_id, detection_id = excluded.detection_id, annotator = excluded.annotator,
                extra_json = excluded.extra_json, layer = excluded.layer, updated_at = excluded.updated_at")?
             .execute(params![row.uid, OWN, recording, l.t0, l.t1, l.f0, l.f1, l.class, l.polarity, l.source, det.map(|d| d.1), det.map(|d| d.0), l.annotator,
-                local_extra(&l.extra, name.as_deref(), det.map(|d| d.0)), l.layer, row.created_at, now_ms()])?;
+                local_extra(&extra, name, det.map(|d| d.0)), l.layer, row.created_at, now_ms()])?;
         if let Some((d, _)) = det { review(tx, d, &l.polarity)?; }
         rep.labels_received += 1;
     }
@@ -321,8 +330,11 @@ mod tests {
         let named: Value = serde_json::from_str(&local_extra(&sent, Some("Tawny Owl"), None)).unwrap();
         assert_eq!((named["label"].as_str(), named["adoptedFrom"]["id"].as_str()), (Some("Tawny Owl"), Some(NO_DET)));
         let label = |extra| Label { recording: 1, t0: 0.0, t1: 1.0, f0: None, f1: None, class: "Strix aluco".into(), polarity: "present".into(), source: "manual".into(), layer: None, annotator: None, det: None, extra };
-        assert_eq!(stamp(&label(neutral(serde_json::from_str(&theirs).unwrap()))), stamp(&label(sent)));
+        assert_eq!(stamp(&label(neutral(serde_json::from_str(&theirs).unwrap()))), stamp(&label(sent.clone())));
         assert_eq!(stamp(&label(serde_json::from_str(r#"{"a":1,"b":[{"c":1,"d":2}]}"#).unwrap())), stamp(&label(serde_json::from_str(r#"{"b":[{"d":2,"c":1}],"a":1}"#).unwrap())));
+        // the editor measures every label of a recording it opens: that is not a change
+        let measured = json!({"id": "a", "scientificName": "Strix aluco", "start": 0.30000000000000004, "adoptedFrom": {"id": "det:12", "setId": "run:x"}, "snr": -2.6, "measure": {"v": 2, "fftSize": 512}});
+        assert_eq!(neutral(measured), sent);
         // a name nobody can look up is part of the label; ids of other sets are left alone
         let free = json!({"label": "unknown trill", "adoptedFrom": {"id": "bn_1"}});
         assert_eq!(neutral(free.clone()), free);
