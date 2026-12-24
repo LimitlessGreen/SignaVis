@@ -119,15 +119,24 @@ pub fn project_stat(root: String, path: String) -> Result<Option<FileInfo>, Stri
     }
 }
 
-/// File bytes as a raw response. A missing file is the error "not-found".
+/// File bytes as a raw response. A missing file is the error "not-found"; audio of a server project that
+/// was cleared from this computer is fetched again.
 #[tauri::command]
-pub fn project_read(root: String, path: String) -> Result<Response, String> {
+pub async fn project_read(state: tauri::State<'_, crate::catalog::CatalogState>, root: String, path: String) -> Result<Response, String> {
     let full = resolve(&root, &path)?;
-    match std::fs::read(&full) {
-        Ok(bytes) => Ok(Response::new(bytes)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err("not-found".into()),
-        Err(e) => Err(format!("read {}: {e}", full.display())),
-    }
+    let cat = if Path::new(&path).starts_with(aw_catalog::server::CACHE_DIR) { Some(state.get(&root)?) } else { None };
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(cat) = cat.filter(|_| !full.exists()) {
+            let known = [full.to_string_lossy().into_owned()];
+            let id = aw_catalog::recordings_by_paths(&*cat.lock().map_err(|e| e.to_string())?, &known, &aw_catalog::machine_name()).map_err(|e| e.to_string())?.first().copied();
+            if let Some(id) = id { crate::server_source::local_file(&cat, id)?; }
+        }
+        match std::fs::read(&full) {
+            Ok(bytes) => Ok(Response::new(bytes)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err("not-found".into()),
+            Err(e) => Err(format!("read {}: {e}", full.display())),
+        }
+    }).await.map_err(|e| e.to_string())?
 }
 
 /// Raw body = file content; headers `x-root` and `x-path` (percent-encoded).

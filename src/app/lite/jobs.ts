@@ -11,15 +11,19 @@ export interface JobEvent {
 export interface JobRow {
     id: number; kind: string; status: JobStatus; progress: number; label: string; total: number;
     createdAt: number; startedAt: number | null; finishedAt: number | null; errors: number;
+    /** Computed by a SignaVis server. */
+    server?: { link: number; name: string; done: number; workers: number };
 }
 
 export interface BirdnetParams { minConfidence: number; overlap: number; useGeo: boolean; geoThreshold: number }
 export const BIRDNET_DEFAULTS: BirdnetParams = { minConfidence: 0.25, overlap: 0, useGeo: true, geoThreshold: 0.03 };
 
-const n = (x: number) => x.toLocaleString('en-US').replace(/,/g, ' ');
+/** Number with thin spaces between the thousands. */
+export const n = (x: number) => x.toLocaleString('en-US').replace(/,/g, ' ');
 
 /** What each kind of task is called, and what it makes. */
 const KINDS: Record<string, { name: string; verb: string; one?: string; many?: string; skipped?: string }> = {
+    scan: { name: 'Reading folder', verb: 'read' },
     birdnet: { name: 'BirdNET', verb: 'analysed', one: 'detection', many: 'detections' },
     measure: { name: 'Measurements', verb: 'worked on', one: 'call measured', many: 'calls measured' },
     soundscape: { name: 'Soundscape', verb: 'analysed' },
@@ -43,9 +47,10 @@ export function chipText(e: JobEvent | null): string | null {
 
 /** One line for the job list. */
 export function jobLine(j: JobRow, live?: JobEvent | null): string {
-    const what = `${jobName(j.kind)} on ${j.label || 'view'} (${n(j.total)})`;
+    const what = `${jobName(j.kind)} on ${j.label || 'view'} (${n(j.total)})${j.server ? ` · on the server, ${j.server.name}` : ''}`;
     switch (j.status) {
-        case 'running': return live ? `${what} · ${n(live.done)} / ${n(live.total)}${live.skipped ? ` (${n(live.skipped)} ${kindOf(j.kind).skipped ?? 'already done'})` : ''}` : `${what} · running`;
+        case 'running': if (j.server) return `${what} · ${n(j.server.done)} / ${n(j.total)}${j.server.workers ? '' : ' · no worker is on it'}`;
+            return live ? `${what} · ${n(live.done)} / ${n(live.total)}${live.skipped ? ` (${n(live.skipped)} ${kindOf(j.kind).skipped ?? 'already done'})` : ''}` : `${what} · running`;
         case 'queued': return `${what} · waiting`;
         case 'done': return `${what} · done${j.errors ? ` · ${j.errors} errors` : ''}`;
         case 'cancelled': return `${what} · cancelled at ${Math.round(j.progress * 100)} %`;

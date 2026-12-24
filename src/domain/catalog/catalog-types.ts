@@ -85,9 +85,9 @@ export interface BnlScan { bundles: BnlBundle[]; registrations: BnlRegistration[
 export interface SourceInfo {
     id: number;
     uid: string;
-    /** Transport: a folder you chose, an online folder (WebDAV mirror), phones uploading to Lite. */
-    kind: 'folder' | 'webdav' | 'phones';
-    /** How files are read: 'profile' (path patterns) or 'birdnet-live'. */
+    /** Transport: a folder you chose, an online folder (WebDAV mirror), phones uploading to Lite, a SignaVis server. */
+    kind: 'folder' | 'webdav' | 'phones' | 'server';
+    /** How files are read: 'profile' (path patterns), 'birdnet-live' or 'server'. */
     format: string;
     name: string;
     rootId: number;

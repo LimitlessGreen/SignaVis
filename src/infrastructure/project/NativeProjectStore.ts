@@ -303,10 +303,11 @@ export class NativeProjectStore implements IProjectStore {
     }
 
     async readAudio(path: string): Promise<File | null> {
-        const stat = await this.#stat(path);
-        if (!stat) return null;
+        // Read first: audio of a server project may only be fetched now, and has no file before.
         const bytes = await this.#read(path);
         if (!bytes) return null;
+        const stat = await this.#stat(path);
+        if (!stat) return null;
         const name = path.split('/').pop() || path;
         const ext = name.split('.').pop()?.toLowerCase() || '';
         return new File([bytes], name, { type: MIME[ext] || '', lastModified: stat.lastModified });

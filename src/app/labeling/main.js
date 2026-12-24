@@ -4361,9 +4361,11 @@ if (isLite()) {
   };
   /** The file of a catalog row, or null (load error shown) when its folder is not on this computer. */
   async function catalogRowPath(root, id) {
-    const path = await catalogApi.recordingPath(root, id);
+    let why = '';
+    // A recording on a server is fetched first (progress in the status line); that can fail.
+    const path = await catalogApi.recordingPath(root, id).catch((e) => { why = String(e?.message || e); return null; });
     if (!path) {
-      const msg = 'This recording\'s source folder is not located on this computer.';
+      const msg = why || 'This recording\'s source folder is not located on this computer.';
       showLoadError(msg, 'Cannot open');
       // The file label is not shown outside Annotate (e.g. Ctrl K from Browse): say it in a dialog there.
       if (spaces && spaces.active !== 'annotate') void appAlert(msg, { title: 'Cannot open' });
@@ -6815,15 +6817,17 @@ function ensureJobs() {
   void installJobs(jobsAnchor).catch((e) => { jobsInstalled = false; console.warn('[jobs] not available:', e); });
 }
 async function installJobs(beforeEl) {
-  const [{ JobsChip, openRunDialog }, { chipText, endText, makesDetections }, { invoke }, { listen }] = await Promise.all([
+  const [{ JobsChip, openRunDialog }, { chipText, endText, makesDetections }, { invoke }, { listen }, { serverApi }, { changedCatalog, reportText, ServerJobs }] = await Promise.all([
     import('../../ui/components/jobs/jobs-chip.ts'), import('../lite/jobs.ts'),
     import('@tauri-apps/api/core'), import('@tauri-apps/api/event'),
+    import('../../infrastructure/tauri/serverApi.ts'), import('../lite/server-link.ts'),
   ]);
   const root = () => catalogView?.projectRoot;
+  const serverJobs = new ServerJobs((r) => serverApi.jobs(r), () => chip.refresh());
   const chip = new JobsChip({
-    list: () => invoke('jobs_list', { projectRoot: root() }),
-    cancel: (id) => invoke('jobs_cancel', { projectRoot: root(), id }),
-    errors: (id) => invoke('jobs_errors', { projectRoot: root(), id }),
+    list: async () => [...await invoke('jobs_list', { projectRoot: root() }), ...serverJobs.get(root())].sort((a, b) => b.createdAt - a.createdAt),
+    cancel: (j) => j.server ? serverApi.cancelJob(root(), j.server.link, j.id).then(() => serverJobs.refresh(root())) : invoke('jobs_cancel', { projectRoot: root(), id: j.id }),
+    errors: (j) => j.server ? serverApi.jobErrors(root(), j.server.link, j.id) : invoke('jobs_errors', { projectRoot: root(), id: j.id }),
   });
   beforeEl.parentElement?.insertBefore(chip.el, beforeEl);
   await listen('lite-jobs', ({ payload }) => {
@@ -6839,20 +6843,41 @@ async function installJobs(beforeEl) {
       runsChangedInCatalog();
     }
   });
+  // Copies of server projects: made in the background, or from the "SignaVis server" form.
+  await serverApi.onSync((e) => {
+    if (e.projectRoot !== root() || !e.finished) return;
+    if (e.report && changedCatalog(e.report)) {
+      selectionMeta.textContent = `${e.name}: ${reportText(e.report)}`;
+      runsChangedInCatalog();
+    }
+    void serverJobs.refresh(root());
+  });
+  await serverApi.onFile((e) => {
+    selectionMeta.textContent = e.finished ? (e.bytes ? `${e.name} is here` : `${e.name} could not be fetched`)
+      : `Fetching ${e.name} from the server · ${Math.round((e.bytes / Math.max(1, e.size)) * 100)} %`;
+  });
   runBirdnetOnView = async () => {
     const r = root();
     if (!r || !catalogView) return;
-    const status = await invoke('birdnet_model_status');
+    const [status, there] = await Promise.all([invoke('birdnet_model_status'), serverApi.count(r, catalogView.filter).catch(() => [])]);
     const label = catalogView.active?.name || (Object.keys(catalogView.filter || {}).length ? 'filtered view' : 'all recordings');
-    const params = await openRunDialog({
+    const choice = await openRunDialog({
       count: catalogView.total, label, modelPresent: status.present,
+      onServer: there.length ? { count: there.reduce((n, s) => n + s.count, 0), name: there.map((s) => s.name).join(', ') } : null,
       download: async (progress) => {
         const un = await listen('lite-birdnet-model', ({ payload }) => progress(payload.file, payload.total ? payload.bytes / payload.total : null));
         try { await invoke('birdnet_model_download'); } finally { un(); }
       },
     });
-    if (!params) return;
+    if (!choice) return;
+    const { params } = choice;
     try {
+      if (choice.where === 'server') {
+        const n = await serverApi.runBirdnet(r, catalogView.filter, label, params);
+        selectionMeta.textContent = `BirdNET queued on the server for ${n} recordings; results appear here as they are ready`;
+        void serverJobs.refresh(r);
+        return;
+      }
       await invoke('jobs_birdnet_start', { projectRoot: r, filter: catalogView.filter, label, params });
       selectionMeta.textContent = `BirdNET queued for ${catalogView.total} recordings`;
     } catch (e) { selectionMeta.textContent = `BirdNET: ${e?.message || e}`; }

@@ -49,7 +49,7 @@ export function projectMenu(c: ProjectMenuContext): MenuEntry[] {
         ] : []),
         { separator: true },
         { heading: 'Recordings' },
-        ...(folder ? [{ id: 'catalog-import', label: 'Add recordings…', hint: 'folder, online, phones' }] : []),
+        ...(folder ? [{ id: 'catalog-import', label: 'Add recordings…', hint: 'folder, online, phones, server' }] : []),
         { id: 'add-file', label: 'Open audio file…', hint: 'Ctrl O' },
         ...(c.canRecord ? [{ id: 'record', label: 'Record from microphone…' }] : []),
         { id: 'add-xc', label: 'Xeno-canto recording…', hint: 'number or link' },

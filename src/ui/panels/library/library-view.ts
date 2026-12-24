@@ -30,6 +30,7 @@ import { showContextMenu } from '../../components/context-menu/context-menu.ts';
 import { ImportDialog, bnlImportSummary, timeZones } from './import-dialog.ts';
 import { EntitiesDialog } from './entities-dialog.ts';
 import { ReceiveDialog } from './receive-dialog.ts';
+import { ServerDialog } from './server-dialog.ts';
 import { AddRecordings, type AddWay } from './add-recordings.ts';
 import { SelectionPanel } from './selection-panel.ts';
 import { StatsDialog } from './stats-dialog.ts';
@@ -38,8 +39,8 @@ import { ExpandedView } from './expanded-view.ts';
 import { DatasetDialog } from './dataset-dialog.ts';
 
 /** Origin of recordings: icon and description per source kind. */
-const SOURCE_ICON: Record<string, string> = { folder: '🗀', webdav: '☁', phones: '📱' };
-const SOURCE_KIND: Record<string, string> = { folder: 'Folder or ZIP', webdav: 'Online folder (WebDAV)', phones: 'Phones (BirdNET Live upload)' };
+const SOURCE_ICON: Record<string, string> = { folder: '🗀', webdav: '☁', phones: '📱', server: '🖧' };
+const SOURCE_KIND: Record<string, string> = { folder: 'Folder or ZIP', webdav: 'Online folder (WebDAV)', phones: 'Phones (BirdNET Live upload)', server: 'SignaVis server' };
 
 const esc = (s: unknown) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
 const ROW_H = 26;
@@ -185,7 +186,7 @@ export class LibraryView {
             <button class="btn btn--sm btn--ghost" data-act="open-entities" title="Sites, recorders and deployments: names, coordinates, habitat, model, merge duplicates">Sites &amp; recorders…</button>
             <button class="btn btn--sm btn--ghost" data-act="open-map" title="Sites, recordings with their own position (mobile, GPS), GPS tracks; filter by area">Map…</button>
             <button class="btn btn--sm btn--ghost" data-act="open-stats" title="Coverage per site and week, recorder gaps, files, labels, detections">Statistics…</button>
-            <button class="btn btn--sm btn--primary" data-act="open-import" title="From a folder or ZIP, a shared online folder, or straight from phones">+ Add<span class="lib-add-long"> recordings…</span></button>
+            <button class="btn btn--sm btn--primary" data-act="open-import" title="From a folder or ZIP, a shared online folder, phones, or a SignaVis server">+ Add<span class="lib-add-long"> recordings…</span></button>
             ${o.embedded ? '' : '<button class="btn btn--sm btn--ghost" data-act="close" title="Close (Esc)">✕</button>'}
           </header>
           <div class="lib-body">
@@ -1171,7 +1172,9 @@ export class LibraryView {
         const row = this.#v.rows[i];
         if (!row) return;
         this.#v.select(i);
-        const path = await catalogApi.recordingPath(this.#o.projectRoot, row.id);
+        let path: string | null = null;
+        try { path = await catalogApi.recordingPath(this.#o.projectRoot, row.id); }
+        catch (e) { this.#setStats(`Cannot open: ${(e as Error)?.message || e}`); return; }   // on a server that cannot be reached
         if (!path) {
             this.#setStats('This recording\'s source folder is not located on this computer.');
             return;
@@ -1349,6 +1352,7 @@ export class LibraryView {
 
     #onAddWay(w: AddWay) {
         if (w.kind === 'phones') { this.#showReceive(); return; }
+        if (w.kind === 'server') { this.showServers(); return; }
         let path = w.kind === 'folder' ? w.path : undefined;
         if (path && /\.zip$/i.test(path)) {
             // A session ZIP of BirdNET Live: its folder is the source (other session ZIPs there come along).
@@ -1380,6 +1384,13 @@ export class LibraryView {
 
     /** "Phones": receive BirdNET Live uploads, invite phones (mockup S5). */
     showPhones() { this.#showReceive(); }
+
+    /** Projects of SignaVis servers: connect one, see how far their copies are. */
+    showServers() {
+        const dlg = new ServerDialog({ projectRoot: this.#o.projectRoot });
+        this.#showHost('SignaVis server', dlg.el);
+        this.#hostDispose = () => dlg.dispose();
+    }
 
     #showReceive() {
         const dlg = new ReceiveDialog({
