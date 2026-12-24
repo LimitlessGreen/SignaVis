@@ -111,19 +111,18 @@ pub(crate) fn each<T: Send>(
     work: impl Fn(i64, &Path, &AtomicBool) -> Result<T, String> + Sync,
     mut keep: impl FnMut(&mut Catalog, i64, T) -> Result<usize, String>,
 ) -> Result<bool, String> {
-    let machine = machine_name();
     let cancel = p.cancel.clone();
     let next = std::sync::atomic::AtomicUsize::new(0);
     let (tx, rx) = std::sync::mpsc::sync_channel::<(i64, Option<String>, Result<T, String>)>(workers());
     std::thread::scope(|s| {
         for _ in 0..workers().min(ids.len().max(1)) {
-            let (tx, next, work, cancel, machine, cat) = (tx.clone(), &next, &work, &cancel, &machine, cat.clone());
+            let (tx, next, work, cancel, cat) = (tx.clone(), &next, &work, &cancel, cat.clone());
             s.spawn(move || {
                 while !cancel.load(Ordering::SeqCst) {
                     let Some(&id) = ids.get(next.fetch_add(1, Ordering::SeqCst)) else { break };
-                    let path = cat.lock().map_err(err).and_then(|c| aw_catalog::recording_path(&c, id, machine).map_err(err));
-                    let name = path.as_ref().ok().and_then(|p| p.as_ref()?.file_name().map(|n| n.to_string_lossy().into_owned()));
-                    let r = path.and_then(|p| p.ok_or("file not located on this computer".to_string())).and_then(|p| {
+                    let path = crate::server_source::local_file(&cat, id);
+                    let name = path.as_ref().ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
+                    let r = path.and_then(|p| {
                         // a broken file must not take the whole task down
                         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(id, &p, cancel))).unwrap_or_else(|_| Err("analysis failed on this file".into()))
                     });
@@ -367,15 +366,13 @@ fn run_template(j: TemplateJob, cat: &Arc<Mutex<Catalog>>, ids: &[i64], p: &mut 
 pub struct FileRef { pub recording_id: Option<i64>, pub path: Option<String> }
 
 fn locate(cat: &Arc<Mutex<Catalog>>, r: &FileRef) -> Result<PathBuf, String> {
-    let c = cat.lock().map_err(err)?;
-    let machine = machine_name();
     let id = match (r.recording_id, &r.path) {
         (Some(id), _) => Some(id),
         // only files the project knows: the page must not read others
-        (None, Some(p)) => aw_catalog::recordings_by_paths(&c, std::slice::from_ref(p), &machine).map_err(err)?.first().copied(),
+        (None, Some(p)) => aw_catalog::recordings_by_paths(&*cat.lock().map_err(err)?, std::slice::from_ref(p), &machine_name()).map_err(err)?.first().copied(),
         _ => None,
     };
-    id.and_then(|id| aw_catalog::recording_path(&c, id, &machine).ok().flatten()).ok_or_else(|| "the recording is not in the project's catalog".into())
+    crate::server_source::local_file(cat, id.ok_or("the recording is not in the project's catalog")?)
 }
 
 /// What the detector finds in one recording: to try settings before they run on the view.

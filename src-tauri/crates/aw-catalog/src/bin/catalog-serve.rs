@@ -222,7 +222,10 @@ fn handle(st: &mut State, cmd: &str, a: Args) -> R {
             let root = a.project_root.clone().unwrap();
             let m = std::sync::Mutex::new(st.cats.remove(&root).unwrap());
             let spec = a.spec.ok_or("spec missing")?;
-            let out = aw_catalog::thumb::thumbs(&m, &a.ids, spec, &machine_name());
+            let out = aw_catalog::thumb::thumbs(&m, &a.ids, spec, &machine_name(), |place, spec| match place {
+                aw_catalog::server::Place::Here(p) => aw_catalog::thumb::render(p, spec).map_err(|e| e.to_string()),
+                _ => Err("file not located on this computer".into()),
+            });
             st.cats.insert(root, m.into_inner().map_err(|x| x.to_string())?);
             j(serde_json::to_value(out))
         }

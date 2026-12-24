@@ -187,6 +187,15 @@ pub fn place(cat: &Catalog, recording_id: i64, machine: &str) -> Result<Place> {
     })
 }
 
+/// Ids on the servers of those of `ids` that are there, by link.
+pub fn remote_ids(cat: &Catalog, ids: &[i64]) -> Result<HashMap<i64, Vec<i64>>> {
+    let mut st = cat.conn.prepare_cached("SELECT x.link_id, x.remote_id FROM server_recording x JOIN recording r ON r.id = x.recording_id JOIN asset a ON a.id = r.asset_id
+                                          WHERE x.recording_id = ?1 AND a.status != 'missing'")?;
+    let mut out: HashMap<i64, Vec<i64>> = HashMap::new();
+    for id in ids { if let Some((l, r)) = st.query_row([id], |r| Ok((r.get(0)?, r.get(1)?))).optional()? { out.entry(l).or_default().push(r); } }
+    Ok(out)
+}
+
 /// A path from the server that cannot lead out of the folder it is put into.
 fn is_safe(rel: &str) -> bool {
     !rel.is_empty() && !rel.contains('\\') && Path::new(rel).components().all(|c| matches!(c, Component::Normal(_)))

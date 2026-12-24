@@ -86,7 +86,7 @@ pub fn resolve_source(input: &str) -> Result<ResolvedSource, String> {
 fn host_name(host: &str) -> String { host.rsplit_once('@').map_or(host, |(_, h)| h).split(':').next().unwrap_or(host).to_string() }
 
 /// Same rule as the BirdNET Live app: private IPv4, link-local, localhost, .local/.lan.
-fn is_lan_host(host: &str) -> bool {
+pub(crate) fn is_lan_host(host: &str) -> bool {
     let h = host_name(host).to_ascii_lowercase();
     if h == "localhost" || h.ends_with(".local") || h.ends_with(".lan") { return true; }
     match h.parse::<std::net::Ipv4Addr>() {

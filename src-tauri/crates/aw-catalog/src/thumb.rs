@@ -6,7 +6,7 @@
 //! per-frequency 20th percentile removed (steady noise and hum fade), scaled to 0..255. Row 0 is the top
 //! (highest frequency). Results are cached in the `thumb` table.
 
-use crate::{Catalog, Result, now_ms};
+use crate::{Catalog, Result, now_ms, server::Place};
 use rusqlite::{OptionalExtension, params};
 use std::fs::File;
 use std::path::Path;
@@ -68,28 +68,28 @@ pub fn store(cat: &Catalog, t: &Thumb, key_hz: f64) -> Result<()> {
 
 pub fn clear(cat: &Catalog) -> Result<usize> { Ok(cat.conn.execute("DELETE FROM thumb", [])?) }
 
-/// Thumbnails for several recordings: cached ones from the catalog, the rest rendered from the
-/// files on this machine (`machine`, see `root_location`). The catalog lock is only held for the
-/// database steps, never while decoding.
-pub fn thumbs(cat: &std::sync::Mutex<Catalog>, ids: &[i64], spec: ThumbSpec, machine: &str) -> Vec<ThumbResult> {
+/// Thumbnails for several recordings: cached ones from the catalog, the rest from `draw`, given where the
+/// audio is as seen from this machine (`machine`, see `root_location`). The catalog lock is only held for
+/// the database steps, never while decoding.
+pub fn thumbs(cat: &std::sync::Mutex<Catalog>, ids: &[i64], spec: ThumbSpec, machine: &str,
+              draw: impl Fn(&Place, ThumbSpec) -> std::result::Result<(Vec<u8>, f64), String>) -> Vec<ThumbResult> {
     let spec = spec.clamp();
     let fail = |id, e: String| ThumbResult { recording_id: id, thumb: None, error: Some(e) };
     ids.iter().map(|&id| {
         let looked = cat.lock().map_err(|e| e.to_string()).and_then(|c| {
             let hit = cached(&c, id, spec).map_err(|e| e.to_string())?;
-            let path = if hit.is_none() { crate::recording_path(&c, id, machine).map_err(|e| e.to_string())? } else { None };
-            Ok((hit, path))
+            let place = if hit.is_none() { crate::server::place(&c, id, machine).map_err(|e| e.to_string())? } else { Place::Nowhere };
+            Ok((hit, place))
         });
-        let (hit, path) = match looked { Ok(x) => x, Err(e) => return fail(id, e) };
+        let (hit, place) = match looked { Ok(x) => x, Err(e) => return fail(id, e) };
         if let Some(t) = hit { return ThumbResult { recording_id: id, thumb: Some(t), error: None }; }
-        let Some(path) = path else { return fail(id, "file not located on this computer".into()) };
-        match render(&path, spec) {
+        match draw(&place, spec) {
             Ok((data, max_hz)) => {
                 let t = Thumb { recording_id: id, w: spec.w, h: spec.h, max_hz, data };
                 if let Ok(c) = cat.lock() { let _ = store(&c, &t, spec.max_hz); }
                 ThumbResult { recording_id: id, thumb: Some(t), error: None }
             }
-            Err(e) => fail(id, e.to_string()),
+            Err(e) => fail(id, e),
         }
     }).collect()
 }

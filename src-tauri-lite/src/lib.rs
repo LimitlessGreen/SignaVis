@@ -16,6 +16,7 @@ mod catalog;
 mod data_cache;
 mod drop_server;
 mod receiver;
+mod server_source;
 mod online_sources;
 mod embed_map;
 mod hdbscan;
@@ -181,6 +182,18 @@ pub fn run() {
             online_sources::online_set_interval,
             online_sources::online_sync_now,
             online_sources::online_disconnect,
+            server_source::server_projects,
+            server_source::server_connect,
+            server_source::server_links,
+            server_source::server_sync,
+            server_source::server_sync_cancel,
+            server_source::server_disconnect,
+            server_source::server_clear_audio,
+            server_source::server_count,
+            server_source::server_run_birdnet,
+            server_source::server_jobs,
+            server_source::server_job_cancel,
+            server_source::server_job_errors,
             jobs::birdnet_model_status,
             jobs::birdnet_model_download,
             jobs::jobs_birdnet_start,
@@ -315,7 +328,10 @@ pub fn run() {
             let background = std::env::args().any(|a| a == receiver::BACKGROUND_ARG);
             let probe = std::env::var_os(PROBE_ENV).is_some();
             let stay_hidden = !probe && receiver::on_startup(app.handle(), background);
-            if !probe { online_sources::spawn_worker(app.handle().clone()); }
+            if !probe {
+                online_sources::spawn_worker(app.handle().clone());
+                server_source::spawn_worker(app.handle().clone());
+            }
             if !stay_hidden { open_main_window(app.handle())?; }
             Ok(())
         })

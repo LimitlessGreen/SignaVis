@@ -14,7 +14,7 @@
 // or SIGNAVIS_BIRDNET_MODEL_DIR (development).
 // ═══════════════════════════════════════════════════════════════════════
 
-use aw_catalog::{Catalog, machine_name, query::Filter, runs::{self, BirdnetParams}};
+use aw_catalog::{Catalog, query::Filter, runs::{self, BirdnetParams}};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -358,7 +358,6 @@ fn run_birdnet_job(app: &tauri::AppHandle, cat: &Arc<Mutex<Catalog>>, project_ro
     ev.done = ev.skipped;
     let opts = aw_birdnet::Options { overlap: params.overlap, min_confidence: params.min_confidence,
         geo_threshold: if params.use_geo { params.geo_threshold } else { 0.0 }, batch: 8 };
-    let machine = machine_name();
     let mut geo_cache: HashMap<(i64, i64, u32), Vec<f32>> = HashMap::new();
     let mut last_emit = Instant::now() - Duration::from_secs(1);
     for id in todo {
@@ -369,12 +368,9 @@ fn run_birdnet_job(app: &tauri::AppHandle, cat: &Arc<Mutex<Catalog>>, project_ro
             let _ = app.emit(JOBS_EVENT, ev);
             return Ok(());
         }
-        let (path, tgt) = {
-            let c = cat.lock().map_err(err)?;
-            (aw_catalog::recording_path(&c, id, &machine).map_err(err)?, runs::target(&c, id).map_err(err)?)
-        };
+        let tgt = runs::target(&*cat.lock().map_err(err)?, id).map_err(err)?;
         let result = (|| -> Result<Vec<runs::Det>, String> {
-            let path = path.ok_or("file not located on this machine")?;
+            let path = crate::server_source::local_file(cat, id)?;
             ev.current = path.file_name().map(|n| n.to_string_lossy().into_owned());
             let (pcm, sr) = crate::embeddings::decode_mono(&path)?;
             let geo = match (&tgt, params.use_geo && bn.has_geo()) {
