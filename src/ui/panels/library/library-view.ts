@@ -1173,12 +1173,11 @@ export class LibraryView {
         if (!row) return;
         this.#v.select(i);
         let path: string | null = null;
+        // the large preview covers the line above the list
+        const say = (text: string) => { this.#setStats(text); this.#expand.note(row, text); };
         try { path = await catalogApi.recordingPath(this.#o.projectRoot, row.id); }
-        catch (e) { this.#setStats(`Cannot open: ${(e as Error)?.message || e}`); return; }   // on a server that cannot be reached
-        if (!path) {
-            this.#setStats('This recording\'s source folder is not located on this computer.');
-            return;
-        }
+        catch (e) { say(`Cannot open: ${(e as Error)?.message || e}`); return; }   // on a server that cannot be reached
+        if (!path) { say('This recording\'s source folder is not located on this computer.'); return; }
         await this.#o.openRecording(path, row);
     }
 

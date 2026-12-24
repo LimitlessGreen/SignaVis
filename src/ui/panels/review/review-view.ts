@@ -122,7 +122,9 @@ export class ReviewView {
         const gen = ++this.#gen;
         this.#runs = await this.#api.runs().catch(() => []);
         if (gen !== this.#gen) return;
-        if (!this.#runs.length) { this.#dropTiles(); this.#renderStart(); return; }
+        // pictures that could not be had (drive or server away) get another try
+        for (const [id, img] of this.#images) if (!img) this.#images.delete(id);
+        if (!this.#runs.length) { this.#dropTiles(); this.#api.badge?.(0); this.#renderStart(); return; }
         const run = this.#runs.find((r) => r.id === this.#run?.id) || this.#runs[0];
         if (run.id !== this.#run?.id) this.#dropTiles();
         this.#run = run;

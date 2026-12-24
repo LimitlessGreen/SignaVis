@@ -120,6 +120,11 @@ export class ExpandedView {
 
     get isOpen() { return !this.el.hidden; }
 
+    /** Say something about the recording shown, e.g. why it cannot be opened. */
+    note(row: CatalogRow, text: string) {
+        if (this.isOpen && this.#row?.id === row.id) { this.#msg = { text, bad: true }; this.#renderDs(false, false); }
+    }
+
     // ── listening ─────────────────────────────────────────────────
 
     toggleSound() { if (this.#sound) this.#sound.stop(); else this.#play(); }

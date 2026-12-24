@@ -6420,11 +6420,15 @@ function reviewSpace() {
       clips,
       autoplay: { get: () => prefs.get(REVIEW_AUTOPLAY_KEY) !== '0', set: (on) => { prefs.set(REVIEW_AUTOPLAY_KEY, on ? '1' : '0'); } },
       viewKey: () => JSON.stringify(f()),
-      badge: (open) => spaces?.setSpaceBadge?.('review', open ? (open > 999 ? `${Math.round(open / 1000)} k` : String(open)) : ''),
+      badge: reviewBadge,
     });
     return _reviewView;
   })();
   return _reviewViewP;
+}
+
+function reviewBadge(open) {
+  spaces?.setSpaceBadge?.('review', open ? (open > 999 ? `${Math.round(open / 1000)} k` : String(open)) : '');
 }
 
 /** The Review tab shows once the project has recordings (badge: open ones of the newest run in the view). */
@@ -6435,9 +6439,7 @@ async function checkReviewAvailable() {
     const { invoke } = await import('@tauri-apps/api/core');
     const runs = await invoke('review_runs', { projectRoot: catalogView.projectRoot, filter: catalogView.filter || {} });
     if (runs.length || catalogView.allTotal > 0) spaces.setAvailable('review');
-    if (!runs.length) return;
-    const open = runs[0].open;
-    spaces.setSpaceBadge?.('review', open ? (open > 999 ? `${Math.round(open / 1000)} k` : String(open)) : '');
+    reviewBadge(runs[0]?.open ?? 0);
   } catch (e) { console.warn('[review] runs', e); }
 }
 
@@ -6844,8 +6846,12 @@ async function installJobs(beforeEl) {
     }
   });
   // Copies of server projects: made in the background, or from the "SignaVis server" form.
+  const serverTrouble = new Map();   // said once, not every five minutes
   await serverApi.onSync((e) => {
     if (e.projectRoot !== root() || !e.finished) return;
+    const key = `${e.projectRoot}\n${e.link}`;
+    if (e.error && serverTrouble.get(key) !== e.error) selectionMeta.textContent = `${e.name}: ${e.error}`;
+    serverTrouble.set(key, e.error);
     if (e.report && changedCatalog(e.report)) {
       selectionMeta.textContent = `${e.name}: ${reportText(e.report)}`;
       runsChangedInCatalog();
