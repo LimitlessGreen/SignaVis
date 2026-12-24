@@ -55,6 +55,20 @@ static APP: OnceLock<AppHandle> = OnceLock::new();
 
 fn err(e: impl std::fmt::Display) -> String { e.to_string() }
 
+/// Why there is no connection. A certificate is a matter for the administrator, not of the address.
+fn unreachable(e: &dyn std::error::Error) -> String {
+    let mut last = e;
+    while let Some(c) = last.source() { last = c; }
+    let why = last.to_string();
+    if let Some(c) = why.split("invalid peer certificate: ").nth(1) {
+        if c.starts_with("UnknownIssuer") { return "This computer does not trust the certificate of the server. If your institute has its own certificate authority, install it on this computer and start Lite again.".into(); }
+        if c.contains("CaUsedAsEndEntity") { return "The server has made its certificate itself. It needs one from a certificate authority, which can be your institute's own.".into(); }
+        return format!("The certificate of the server is not valid: {c}. Ask whoever runs the server.");
+    }
+    if why.contains("InvalidContentType") { return "There is something at this address, but it does not speak HTTPS. In a local network, try http://.".into(); }
+    "The server does not answer. Is the address right, and this computer in its network?".into()
+}
+
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
     tauri::async_runtime::spawn_blocking(f).await.map_err(err)?
 }
@@ -98,7 +112,7 @@ impl Http {
 
     async fn send(&self, r: reqwest::RequestBuilder) -> Result<reqwest::Response, String> {
         let res = r.bearer_auth(&self.token).send().await.map_err(|e| {
-            if e.is_connect() || e.is_timeout() { "The server does not answer. Is the address right, and this computer in its network?".to_string() } else { err(e.without_url()) }
+            if e.is_connect() || e.is_timeout() { unreachable(&e) } else { err(e.without_url()) }
         })?;
         let status = res.status();
         if status.is_success() { return Ok(res); }
@@ -505,6 +519,20 @@ mod tests {
         assert_eq!(ok("HTTPS://x.org/signavis/api/v1/"), "https://x.org/signavis");
         assert_eq!(ok("http://nas.local:8790"), "http://nas.local:8790");
         for bad in ["", "http://", "http://example.org", "ftp://10.0.0.1", "https://sv_abc@x.org", "a b"] { assert!(normalize(bad).is_err(), "{bad}"); }
+    }
+
+    #[test]
+    fn why_there_is_no_connection() {
+        #[derive(Debug)]
+        struct E(&'static str, Option<Box<E>>);
+        impl std::fmt::Display for E { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { f.write_str(self.0) } }
+        impl std::error::Error for E { fn source(&self) -> Option<&(dyn std::error::Error + 'static)> { self.1.as_deref().map(|e| e as _) } }
+        let why = |s| unreachable(&E("error sending request", Some(Box::new(E(s, None)))));
+        assert!(why("invalid peer certificate: UnknownIssuer").contains("does not trust"));
+        assert!(why("invalid peer certificate: Other(OtherError(CaUsedAsEndEntity))").contains("made its certificate itself"));
+        assert!(why("invalid peer certificate: certificate expired: verification time 1 (UNIX), but certificate is not valid after 0").contains("certificate expired"));
+        assert!(why("received corrupt message of type InvalidContentType").contains("does not speak HTTPS"));
+        assert!(why("Connection refused (os error 111)").contains("does not answer"));
     }
 
     /// One server thread: answers `n` requests with what `f` makes of the request line.

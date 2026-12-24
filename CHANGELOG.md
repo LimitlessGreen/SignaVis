@@ -71,6 +71,8 @@ All notable changes to this project will be documented in this file.
   Recordings; the status bar no longer shows version and commit (see ? › About).
 
 ### Fixed
+- **Lite: servers and online folders with a certificate of your own institute**
+  work over HTTPS: certificate authorities installed on the computer count.
 - **Lite: saving in Annotate writes only the labels that changed.** It used to
   replace all labels of a recording, also ones added elsewhere in the meantime.
 - **Lite: BirdNET runs again on recordings that moved.** With the location filter,

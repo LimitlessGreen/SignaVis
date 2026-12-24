@@ -32,7 +32,7 @@ tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 serde      = { version = "1", features = ["derive"] }
 serde_json = "1"
 walkdir    = "2"
-reqwest    = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+reqwest    = { version = "0.12", default-features = false, features = ["rustls-tls", "rustls-tls-native-roots"] }  # also authorities installed on the computer: institutes have their own
 tokio      = { version = "1", features = ["fs", "sync"] }
 half       = "2"
 sha2       = "0.10"
