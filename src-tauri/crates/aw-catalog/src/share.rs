@@ -132,8 +132,13 @@ fn local_recording(conn: &Connection, link: i64, remote: i64) -> Result<Option<i
     Ok(conn.prepare_cached("SELECT recording_id FROM server_recording WHERE link_id = ?1 AND remote_id = ?2")?.query_row([link, remote], |r| r.get(0)).optional()?)
 }
 
+/// CROSS JOIN: SQLite keeps this order and starts from the recording's few detections. Otherwise it starts
+/// from the run and reads all of its detections of the class, for every single label.
+const FIND_DETECTION: &str = "SELECT d.id, d.run_id FROM detection d CROSS JOIN run u ON u.id = d.run_id
+    WHERE d.recording_id = ?1 AND u.uid = ?2 AND d.t0 = ?3 AND d.t1 = ?4 AND d.class = ?5 LIMIT 1";
+
 fn find_detection(conn: &Connection, recording: i64, d: &DetRef) -> Result<Option<(i64, i64)>> {
-    Ok(conn.prepare_cached("SELECT d.id, d.run_id FROM detection d JOIN run u ON u.id = d.run_id WHERE d.recording_id = ?1 AND u.uid = ?2 AND d.t0 = ?3 AND d.t1 = ?4 AND d.class = ?5 LIMIT 1")?
+    Ok(conn.prepare_cached(FIND_DETECTION)?
         .query_row(params![recording, d.run, d.t0, d.t1, d.class], |r| Ok((r.get(0)?, r.get(1)?))).optional()?)
 }
 
@@ -338,6 +343,15 @@ mod tests {
         // a name nobody can look up is part of the label; ids of other sets are left alone
         let free = json!({"label": "unknown trill", "adoptedFrom": {"id": "bn_1"}});
         assert_eq!(neutral(free.clone()), free);
+    }
+
+    /// With many labels this is the search that counts: 18 ms each instead of 0.05 with a million detections.
+    #[test]
+    fn a_detection_is_looked_up_by_its_recording() {
+        let cat = crate::Catalog::open_in_memory().unwrap();
+        let plan: Vec<String> = cat.conn.prepare(&format!("EXPLAIN QUERY PLAN {FIND_DETECTION}")).unwrap()
+            .query_map(params![1, "r", 0.0, 3.0, "x"], |r| r.get(3)).unwrap().map(|r| r.unwrap()).collect();
+        assert!(plan[0].contains("detection_recording"), "{plan:?}");
     }
 
     /// Numbers must come back from JSON as they went in, or labels would be sent back and forth for ever.
