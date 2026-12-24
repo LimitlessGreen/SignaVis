@@ -69,6 +69,8 @@ All notable changes to this project will be documented in this file.
   Recordings; the status bar no longer shows version and commit (see ? › About).
 
 ### Fixed
+- **Lite: saving in Annotate writes only the labels that changed.** It used to
+  replace all labels of a recording, also ones added elsewhere in the meantime.
 - **Lite: BirdNET runs again on recordings that moved.** With the location filter,
   results depend on coordinates and week. After either was corrected, a new run
   skipped these recordings as already analysed. Sites & recorders says how many

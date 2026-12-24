@@ -212,7 +212,7 @@ mod tests {
         set_reviews(&mut cat, &[(ids[2], Some("rejected".into())), (ids[1], Some("unsure".into()))]).unwrap();
         let l = LabelRow { uid: "a".into(), t0: 0.0, t1: 3.0, f0: None, f1: None, class: "Strix aluco".into(), polarity: "present".into(),
             source: "accepted".into(), layer: None, annotator: None, run_id: None, detection_id: Some(ids[0]), extra_json: "{}".into() };
-        put_labels(&mut cat, "own", "Mine", &[PutItem { rec: RecRef { source: "xc".into(), xc_id: Some("XC1".into()), ..Default::default() }, labels: vec![l] }], "m").unwrap();
+        put_labels(&mut cat, "own", "Mine", &[PutItem { rec: RecRef { source: "xc".into(), xc_id: Some("XC1".into()), ..Default::default() }, labels: vec![l], remove: vec![] }], "m").unwrap();
 
         let sp = species(&cat, &f, run, 0.0).unwrap();
         assert_eq!(sp.iter().map(|s| (s.class.as_str(), s.detections, s.open, s.accepted, s.rejected, s.unsure)).collect::<Vec<_>>(),

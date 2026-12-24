@@ -1703,8 +1703,8 @@ async function loadFromCatalogOnOpen(entry) {
   const isRun = (l) => String(l?.setId || '').startsWith('run:');
   const active = entry.id === recordingManager.activeId;
   const list = active ? state.labels : (entry.annotations || []);
-  const hasOwn = list.some(isOwnLabel);
-  const next = [...list.filter((l) => !isRun(l) && (hasOwn || !isOwnLabel(l))), ...(hasOwn ? [] : got.own ?? []), ...(got.run ? got.run.labels : list.filter(isRun))];
+  const have = new Set(list.filter(isOwnLabel).map((l) => String(l.id)));
+  const next = [...list.filter((l) => !isRun(l)), ...(got.own ?? []).filter((l) => !have.has(String(l.id))), ...(got.run ? got.run.labels : list.filter(isRun))];
   if (active) labelStore.replaceAll(next);
   else recordingManager.update(entry.id, { annotations: next });
   syncToPlayer();
@@ -6570,13 +6570,19 @@ function runsChangedInCatalog() {
 /** Project recordings whose labels may have changed in the catalog: take its state into the editor. */
 async function reloadProjectRecordings() {
   if (!projectStore?.reloadFromCatalog) return;
-  saveCurrentAnnotationsIfNeeded();
-  const entries = recordingManager.getAll();
-  const fresh = await projectStore.reloadFromCatalog(entries.map(toProjectRecording)).catch(() => []);
+  let entries, fresh = null;
+  // What is edited while the catalog answers must not be lost: save it and ask again.
+  for (let i = 0; i < 5 && !fresh; i++) {
+    saveCurrentAnnotationsIfNeeded();
+    await projectAutosaver?.flush();
+    entries = recordingManager.getAll();
+    fresh = await projectStore.reloadFromCatalog(entries.map(toProjectRecording), () => !projectAutosaver?.hasUnsavedChanges).catch(() => []);
+  }
+  if (!fresh?.some((got) => got && !got.same)) return;
   const isRun = (l) => String(l?.setId || '').startsWith('run:');
   entries.forEach((entry, i) => {
     const got = fresh[i];
-    if (!got) return;
+    if (!got || got.same) return;
     if (got.run && !state.labelSets.has(got.run.set.id)) state.labelSets.set(got.run.set.id, got.run.set);
     const active = entry.id === recordingManager.activeId;
     const list = active ? state.labels : (entry.annotations || []);

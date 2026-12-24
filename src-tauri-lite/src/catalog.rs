@@ -670,7 +670,7 @@ pub async fn catalog_import_run(state: tauri::State<'_, CatalogState>, project_r
     }).await
 }
 
-/// Replace the own labels of each given recording (see aw_catalog::labels). Per item: stored or not.
+/// Write what changed about the own labels of each given recording (see aw_catalog::labels). Per item: stored or not.
 #[tauri::command]
 pub async fn catalog_labels_put(
     state: tauri::State<'_, CatalogState>, project_root: String, set_uid: String, set_name: String,
