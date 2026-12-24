@@ -152,7 +152,7 @@ CREATE TABLE IF NOT EXISTS run_coverage (           -- which recordings a run ha
     PRIMARY KEY (run_id, recording_id)
 );
 CREATE TABLE IF NOT EXISTS detection (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,   -- never given out twice: labels name the detection they came from
     run_id INTEGER NOT NULL REFERENCES run(id) ON DELETE CASCADE,
     recording_id INTEGER NOT NULL REFERENCES recording(id) ON DELETE CASCADE,
     t0 REAL NOT NULL, t1 REAL NOT NULL, f0 REAL, f1 REAL,

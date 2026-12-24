@@ -405,4 +405,57 @@ mod fk_tests {
             [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap();
         assert_eq!(left, (0, 1, 1, None));
     }
+
+    /// A label names the detection it came from (`det:<id>` in the editor): the id must never become another detection.
+    #[test]
+    fn ids_of_removed_detections_do_not_come_back() {
+        let mut cat = Catalog::open_in_memory().unwrap();
+        cat.conn.execute("INSERT INTO recording(uid, source) VALUES ('r', 'url')", []).unwrap();
+        let rec = cat.conn.last_insert_rowid();
+        let find = |cat: &mut Catalog, model: &str, class: &str| -> (i64, i64) {
+            let run = ensure_run(cat, &RunSpec { kind: "detector".into(), model: model.into(), model_version: None, params_json: "{}".into() }).unwrap();
+            store_results(cat, run, rec, &[Det { t0: 0.0, t1: 3.0, f0: None, f1: None, class: class.into(), score: 0.5 }]).unwrap();
+            (run, cat.conn.query_row("SELECT id FROM detection WHERE run_id = ?1", [run], |r| r.get(0)).unwrap())
+        };
+        let (run, owl) = find(&mut cat, "a", "owl");
+        delete_run(&mut cat, run).unwrap();
+        let (_, wren) = find(&mut cat, "b", "wren");
+        assert_ne!(owl, wren);
+    }
+
+    #[test]
+    fn older_catalogs_stop_reusing_ids_as_well() {
+        let dir = std::env::temp_dir().join(format!("aw-det-ids-{}", crate::new_uid()));
+        let file = dir.join("catalog.sqlite");
+        {
+            let cat = Catalog::open(&file).unwrap();
+            cat.conn.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE detection;
+                CREATE TABLE detection (id INTEGER PRIMARY KEY, run_id INTEGER NOT NULL REFERENCES run(id) ON DELETE CASCADE,
+                    recording_id INTEGER NOT NULL REFERENCES recording(id) ON DELETE CASCADE, t0 REAL NOT NULL, t1 REAL NOT NULL, f0 REAL, f1 REAL,
+                    class TEXT NOT NULL, score REAL NOT NULL, review TEXT);
+                INSERT INTO recording(id, uid, source) VALUES (1, 'r', 'url');
+                INSERT INTO run(id, uid, kind, model, status, created_at) VALUES (1, 'u', 'detector', 'm', 'open', 0);
+                INSERT INTO detection VALUES (7, 1, 1, 0, 3, NULL, NULL, 'owl', 0.5, 'unsure');
+                INSERT INTO label_set(id, uid, name, kind, created_at, updated_at) VALUES (1, 'own', 'Mine', 'annotation', 0, 0);
+                INSERT INTO label(uid, label_set_id, recording_id, t0, t1, class, polarity, source, run_id, detection_id, extra_json, created_at, updated_at) VALUES
+                    ('a', 1, 1, 0, 3, 'owl', 'present', 'accepted', 1, 7, '{\"adoptedFrom\":{\"id\":\"det:7\"}}', 0, 0),
+                    ('b', 1, 1, 3, 6, 'owl', 'present', 'accepted', NULL, NULL, '{\"adoptedFrom\":{\"id\":\"det:90\"}}', 0, 0),
+                    ('c', 1, 1, 3, 6, 'owl', 'present', 'accepted', NULL, NULL, '{\"adoptedFrom\":{\"id\":null}}', 0, 0),
+                    ('d', 1, 1, 3, 6, 'owl', 'present', 'manual', NULL, NULL, NULL, 0, 0);").unwrap();
+        }
+        for _ in 0..2 {   // the second time there is nothing left to do
+            let cat = Catalog::open(&file).unwrap();
+            let kept: (i64, String, String, i64) = cat.conn.query_row("SELECT d.id, d.class, d.review, l.detection_id FROM detection d JOIN label l ON l.uid = 'a'", [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap();
+            assert_eq!(kept, (7, "owl".into(), "unsure".into(), 7));
+            let n: (i64, i64, i64) = cat.conn.query_row("SELECT (SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND tbl_name = 'detection'),
+                (SELECT COUNT(*) FROM pragma_foreign_key_check), (SELECT foreign_keys FROM pragma_foreign_keys)", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+            assert_eq!(n, (2, 0, 1));
+        }
+        let mut cat = Catalog::open(&file).unwrap();
+        store_results(&mut cat, 1, 1, &[Det { t0: 0.0, t1: 3.0, f0: None, f1: None, class: "wren".into(), score: 0.5 }]).unwrap();
+        let id: i64 = cat.conn.query_row("SELECT id FROM detection", [], |r| r.get(0)).unwrap();
+        assert_eq!(id, 91, "labels still name detections up to 90");
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }
