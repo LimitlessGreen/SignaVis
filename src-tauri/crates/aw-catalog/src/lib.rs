@@ -22,6 +22,7 @@ pub mod query;
 pub mod review;
 pub mod runs;
 pub mod scan;
+pub mod server;
 pub mod sources;
 pub mod stats;
 pub mod suggest;
@@ -70,6 +71,7 @@ const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
     ("detection", "t_ms", "INTEGER"),
     // Same for all batches of one import call (a BirdNET Live import writes one per session).
     ("import_batch", "run_key", "TEXT"),
+    ("run_coverage", "server_done_at", "INTEGER"),
 ];
 
 /// Recorder wall time of a recording (ms, as if UTC): stored since `wall_ms` exists; for older rows
@@ -88,6 +90,14 @@ fn migrate(conn: &Connection) -> Result<()> {
         let has: bool = conn.query_row(
             "SELECT COUNT(*) > 0 FROM pragma_table_info(?1) WHERE name = ?2", params![table, col], |r| r.get(0))?;
         if !has { conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {col} {decl}"))?; }
+    }
+    // The kinds of sources are a CHECK, which only a new table can change.
+    let old_kinds: bool = conn.query_row("SELECT sql NOT LIKE '%''server''%' FROM sqlite_master WHERE type = 'table' AND name = 'source'", [], |r| r.get(0))?;
+    if old_kinds {
+        let new = SCHEMA.split("CREATE TABLE IF NOT EXISTS source (").nth(1).and_then(|s| s.split(");").next()).ok_or("schema of source")?;
+        // Foreign keys off: dropping the table must not empty those that refer to it.
+        conn.execute_batch(&format!("PRAGMA foreign_keys = OFF; BEGIN; CREATE TABLE source_new ({new}); INSERT INTO source_new SELECT * FROM source;
+                                     DROP TABLE source; ALTER TABLE source_new RENAME TO source; COMMIT; PRAGMA foreign_keys = ON;"))?;
     }
     sources::backfill(conn)?;
     Ok(())

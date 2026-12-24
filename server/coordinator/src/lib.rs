@@ -20,11 +20,14 @@ pub struct App {
     pub data_dir: Arc<PathBuf>,
     pub lease_seconds: u32,
     pub scan_queued: Arc<tokio::sync::Notify>,
+    /// Pieces of audio decoded at a time, for clients that listen and look.
+    pub decoding: Arc<tokio::sync::Semaphore>,
 }
 
 impl App {
     pub fn new(pool: deadpool_postgres::Pool, data_dir: PathBuf, lease_seconds: u32) -> Self {
-        Self { pool, data_dir: Arc::new(data_dir), lease_seconds, scan_queued: Default::default() }
+        Self { pool, data_dir: Arc::new(data_dir), lease_seconds, scan_queued: Default::default(),
+            decoding: Arc::new(tokio::sync::Semaphore::new(std::thread::available_parallelism().map_or(2, |n| n.get().div_ceil(2)))) }
     }
 
     /// Scans and the watch over leases; run until the process ends.

@@ -480,3 +480,97 @@ async fn lost_leases_count_against_the_recording_they_were_lost_at() {
     assert_eq!(s.get(&format!("/jobs/{job}/errors")).await[0]["recording"], next["id"]);
     s.done().await;
 }
+
+// ── A client with a copy (SignaVis Lite) ──────────────────────────────────
+
+/// What Lite does over HTTP, with the code that Lite uses.
+struct LiteClient { base: String, token: String, http: Client, rt: tokio::runtime::Handle }
+impl LiteClient {
+    fn send(&self, r: reqwest::RequestBuilder) -> aw_catalog::Result<Vec<u8>> {
+        self.rt.block_on(async { Ok(r.bearer_auth(&self.token).send().await?.error_for_status()?.bytes().await?.to_vec()) })
+    }
+}
+impl aw_catalog::server::Remote for LiteClient {
+    fn get(&self, path: &str) -> aw_catalog::Result<Vec<u8>> { self.send(self.http.get(format!("{}{path}", self.base))) }
+    fn post(&self, path: &str, body: &Value) -> aw_catalog::Result<Vec<u8>> { self.send(self.http.post(format!("{}{path}", self.base)).json(body)) }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_keeps_a_copy() {
+    use aw_catalog::{Catalog, server};
+    use std::sync::{Arc, Mutex, atomic::AtomicBool};
+    let Some(s) = server().await else { return };
+    let (p, root) = s.project(5).await;
+    let remote = Arc::new(LiteClient { base: s.base.clone(), token: s.user.clone(), http: s.http.clone(), rt: tokio::runtime::Handle::current() });
+    let cat = Arc::new(Mutex::new(Catalog::open_in_memory().unwrap()));
+    let state: server::State = serde_json::from_value(s.get(&format!("/projects/{p}/state")).await).unwrap();
+    let link = server::connect(&cat.lock().unwrap(), &s.base, &state, None, "m").unwrap();
+    let copy = || {
+        let (cat, remote, dir) = (cat.clone(), remote.clone(), s.data.join("lite"));
+        async move {
+            tokio::task::spawn_blocking(move || server::Sync { cat: &cat, link, remote: &*remote, project_dir: &dir, machine: "m", cancel: &AtomicBool::new(false) }.run(&mut |_| {}).unwrap()).await.unwrap()
+        }
+    };
+    let get = |sql: &str| cat.lock().unwrap().conn.query_row(sql, [], |r| r.get::<_, String>(0)).unwrap();
+
+    let r = copy().await;
+    assert_eq!((r.new, r.results), (5, 0));
+    assert_eq!(get("SELECT group_concat(x) FROM (SELECT s.name || ' ' || r.duration_s || ' ' || r.start_ms x FROM recording r JOIN site s ON s.id = r.site_id ORDER BY r.start_ms LIMIT 2)"),
+        "S1 1.0 1714518000000,S2 1.0 1714518060000");
+    assert!(copy().await.is_empty());
+
+    // results come as they are delivered, also of recordings without a find
+    let job = s.birdnet(p, json!({})).await;
+    let task = s.claim("w1", "BirdNET").await;
+    for (i, r) in recs(&task).iter().take(3).enumerate() { assert_eq!(s.deliver(&task, r, i).await, StatusCode::NO_CONTENT); }
+    let r = copy().await;
+    assert_eq!((r.new + r.changed, r.results, r.detections, r.open_jobs), (0, 3, 3, 1));
+    for (i, r) in recs(&task).iter().skip(3).enumerate() { assert_eq!(s.deliver(&task, r, i).await, StatusCode::NO_CONTENT); }
+    let r = copy().await;
+    assert_eq!((r.results, r.detections, r.open_jobs), (2, 1, 0));
+    assert_eq!(s.get(&format!("/jobs/{job}")).await["status"], "done");
+    // the key of the run is the one Lite computes for the same settings: it will not compute them again
+    let spec = aw_catalog::runs::BirdnetParams::default().spec("BirdNET", true);
+    {
+        let c = cat.lock().unwrap();
+        let run = aw_catalog::runs::ensure_run(&c, &spec).unwrap();
+        let all: Vec<i64> = c.conn.prepare("SELECT id FROM recording").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+        assert_eq!((aw_catalog::runs::list_runs(&c).unwrap().len(), aw_catalog::runs::uncovered(&c, run, &all).unwrap().len()), (1, 0));
+    }
+
+    // a new position of a site drops the results made with it; a file with other content its own; a file goes
+    let site = s.get(&format!("/projects/{p}/sites")).await[1]["id"].clone();
+    s.ok(&s.user, Method::PATCH, &format!("/sites/{site}"), json!({"lat": 51.9, "lon": 8.7})).await;
+    s.write("rec/S1/20240501_000000.wav", 2.0);
+    std::fs::remove_file(s.data.join("rec/S1/20240501_000200.wav")).unwrap();
+    s.scan(&root).await;
+    let r = copy().await;
+    assert_eq!((r.new, r.changed, r.missing, r.dropped), (0, 1, 1, 2), "{r:?}");
+    assert_eq!(get("SELECT group_concat(name || ':' || COALESCE(lat, '-')) FROM (SELECT name, lat FROM site ORDER BY name)"), "S1:-,S2:51.9");
+    assert_eq!(get("SELECT CAST(COUNT(*) AS TEXT) FROM run_coverage"), "2", "changed: 1, new position: 2 of 5; the missing file keeps its own");
+    assert!(copy().await.is_empty());
+    s.done().await;
+}
+
+#[tokio::test]
+async fn pieces_of_a_recording_without_the_file() {
+    let Some(s) = server().await else { return };
+    let (p, _) = s.project(1).await;
+    let id = s.get(&format!("/projects/{p}/recordings")).await[0]["id"].clone();
+    let get = |path: String, token: String| { let r = s.http.get(format!("{}/recordings/{id}/{path}", s.base)).bearer_auth(token); async move { r.send().await.unwrap() } };
+    let wav = get("clip?t0=0.25&t1=0.75".into(), s.user.clone()).await;
+    assert_eq!((wav.status(), wav.headers()["content-type"].to_str().unwrap()), (StatusCode::OK, "audio/wav"));
+    assert_eq!(wav.bytes().await.unwrap().len(), 44 + 4000 * 2);
+    for part in ["", "&t0=0&t1=0.5"] {
+        let pic = get(format!("picture?w=40&h=20&maxHz=12000{part}"), s.user.clone()).await;
+        assert_eq!((pic.status(), pic.headers()["x-width"].to_str().unwrap(), pic.headers()["x-max-hz"].to_str().unwrap()), (StatusCode::OK, "40", "4000"));
+        assert_eq!(pic.bytes().await.unwrap().len(), 800);
+    }
+    for bad in ["clip?t0=1&t1=1", "clip?t0=NaN&t1=1", "picture?w=40&h=20&maxHz=12000&t0=0", "picture?w=40&h=20&maxHz=12000&t0=0&t1=9999"] {
+        assert_eq!(get(bad.into(), s.user.clone()).await.status(), StatusCode::BAD_REQUEST, "{bad}");
+    }
+    assert_eq!(get("clip?t0=0&t1=1".into(), s.worker.clone()).await.status(), StatusCode::FORBIDDEN);
+    std::fs::write(s.data.join("rec/S1/20240501_000000.wav"), b"no audio").unwrap();
+    assert_eq!(get("clip?t0=0&t1=1".into(), s.user.clone()).await.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    s.done().await;
+}

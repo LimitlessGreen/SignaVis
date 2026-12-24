@@ -125,7 +125,7 @@ pub(crate) fn drop_detections(conn: &rusqlite::Connection, run_id: i64, recordin
 
 pub(crate) fn mark_covered(conn: &rusqlite::Connection, run_id: i64, recording_id: i64) -> Result<()> {
     conn.execute("INSERT INTO run_coverage(run_id, recording_id, done_at) VALUES (?1, ?2, ?3)
-                  ON CONFLICT(run_id, recording_id) DO UPDATE SET done_at = excluded.done_at", params![run_id, recording_id, now_ms()])?;
+                  ON CONFLICT(run_id, recording_id) DO UPDATE SET done_at = excluded.done_at, server_done_at = NULL", params![run_id, recording_id, now_ms()])?;
     Ok(())
 }
 
@@ -133,15 +133,24 @@ pub(crate) fn mark_covered(conn: &rusqlite::Connection, run_id: i64, recording_i
 /// an interrupted job never leaves half a recording).
 pub fn store_results(cat: &mut Catalog, run_id: i64, recording_id: i64, dets: &[Det]) -> Result<()> {
     let tx = cat.conn.transaction()?;
-    let last = last_detection_id(&tx)?;
+    put_results(&tx, run_id, recording_id, dets, None)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// The same within a transaction. `server_done_at`: copied from a server, which finished it then.
+pub(crate) fn put_results(tx: &rusqlite::Connection, run_id: i64, recording_id: i64, dets: &[Det], server_done_at: Option<i64>) -> Result<()> {
+    let last = last_detection_id(tx)?;
     {
         let mut ins = tx.prepare_cached(
             "INSERT INTO detection(run_id, recording_id, t0, t1, f0, f1, class, score) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)")?;
         for d in dets { ins.execute(params![run_id, recording_id, d.t0, d.t1, d.f0, d.f1, d.class, d.score])?; }
     }
-    drop_detections(&tx, run_id, recording_id, last)?;
-    mark_covered(&tx, run_id, recording_id)?;
-    tx.commit()?;
+    drop_detections(tx, run_id, recording_id, last)?;
+    mark_covered(tx, run_id, recording_id)?;
+    if server_done_at.is_some() {
+        tx.prepare_cached("UPDATE run_coverage SET done_at = ?3, server_done_at = ?3 WHERE run_id = ?1 AND recording_id = ?2")?.execute(params![run_id, recording_id, server_done_at])?;
+    }
     Ok(())
 }
 

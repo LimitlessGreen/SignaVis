@@ -148,6 +148,7 @@ CREATE TABLE IF NOT EXISTS run_coverage (           -- which recordings a run ha
     run_id INTEGER NOT NULL REFERENCES run(id) ON DELETE CASCADE,
     recording_id INTEGER NOT NULL REFERENCES recording(id) ON DELETE CASCADE,
     done_at INTEGER,                   -- when the run finished this recording (ms)
+    server_done_at INTEGER,            -- copied from a server, which finished it then; NULL: computed here
     PRIMARY KEY (run_id, recording_id)
 );
 CREATE TABLE IF NOT EXISTS detection (
@@ -233,13 +234,13 @@ CREATE TABLE IF NOT EXISTS thumb (
 );
 
 -- Where recordings come from (plan: SignaVis-lab/plans/import-sources/plan.md). One source per root:
--- kind = transport (folder / webdav / phones), format = how files are read (profile / birdnet-live).
+-- kind = transport (folder / webdav / phones / server), format = how files are read (profile / birdnet-live / server).
 -- No secrets here: passwords stay in the system keychain.
 CREATE TABLE IF NOT EXISTS source (
     id          INTEGER PRIMARY KEY,
     uid         TEXT NOT NULL UNIQUE,
     root_id     INTEGER NOT NULL UNIQUE REFERENCES root(id) ON DELETE CASCADE,
-    kind        TEXT NOT NULL CHECK (kind IN ('folder', 'webdav', 'phones')),
+    kind        TEXT NOT NULL CHECK (kind IN ('folder', 'webdav', 'phones', 'server')),
     format      TEXT NOT NULL,
     name        TEXT NOT NULL,
     config_json TEXT,
@@ -278,3 +279,56 @@ CREATE TABLE IF NOT EXISTS soundscape (
     segments_json TEXT NOT NULL,     -- [] = digital silence
     PRIMARY KEY (recording_id, segment_s)
 );
+
+-- Projects on a SignaVis server that this catalog follows (server.rs). The token stays in the keychain.
+CREATE TABLE IF NOT EXISTS server_link (
+    id               INTEGER PRIMARY KEY,
+    address          TEXT NOT NULL,
+    project          INTEGER NOT NULL,           -- id on the server
+    project_uid      TEXT NOT NULL UNIQUE,
+    name             TEXT NOT NULL,
+    mounts_json      TEXT NOT NULL DEFAULT '{}', -- machine -> the server's data folder as seen there
+    active           INTEGER NOT NULL DEFAULT 1, -- 0: disconnected, the copy stays
+    recordings_stamp TEXT,                       -- state of the recordings last copied completely
+    last_sync_ms     INTEGER,
+    last_error       TEXT,
+    created_at       INTEGER NOT NULL
+);
+-- Rows here and their ids there. `stamp`: the server's row as last seen; only a changed one is written again.
+CREATE TABLE IF NOT EXISTS server_root (
+    root_id   INTEGER PRIMARY KEY REFERENCES root(id) ON DELETE CASCADE,
+    link_id   INTEGER NOT NULL REFERENCES server_link(id) ON DELETE CASCADE,
+    remote_id INTEGER NOT NULL,
+    UNIQUE (link_id, remote_id)
+);
+CREATE TABLE IF NOT EXISTS server_site (
+    link_id   INTEGER NOT NULL REFERENCES server_link(id) ON DELETE CASCADE,
+    remote_id INTEGER NOT NULL,
+    site_id   INTEGER NOT NULL REFERENCES site(id) ON DELETE CASCADE,
+    stamp     TEXT NOT NULL,
+    PRIMARY KEY (link_id, remote_id)
+);
+CREATE INDEX IF NOT EXISTS server_site_site ON server_site(site_id);
+CREATE TABLE IF NOT EXISTS server_device (
+    link_id   INTEGER NOT NULL REFERENCES server_link(id) ON DELETE CASCADE,
+    remote_id INTEGER NOT NULL,
+    device_id INTEGER NOT NULL REFERENCES device(id) ON DELETE CASCADE,
+    stamp     TEXT NOT NULL,
+    PRIMARY KEY (link_id, remote_id)
+);
+CREATE INDEX IF NOT EXISTS server_device_device ON server_device(device_id);
+CREATE TABLE IF NOT EXISTS server_recording (
+    recording_id INTEGER PRIMARY KEY REFERENCES recording(id) ON DELETE CASCADE,
+    link_id      INTEGER NOT NULL REFERENCES server_link(id) ON DELETE CASCADE,
+    remote_id    INTEGER NOT NULL,
+    stamp        TEXT NOT NULL,
+    UNIQUE (link_id, remote_id)
+);
+CREATE TABLE IF NOT EXISTS server_run (
+    link_id   INTEGER NOT NULL REFERENCES server_link(id) ON DELETE CASCADE,
+    remote_id INTEGER NOT NULL,
+    run_id    INTEGER REFERENCES run(id) ON DELETE SET NULL,   -- NULL: deleted here, not copied again
+    stamp     TEXT,                                            -- state last copied completely
+    PRIMARY KEY (link_id, remote_id)
+);
+CREATE INDEX IF NOT EXISTS server_run_run ON server_run(run_id);
