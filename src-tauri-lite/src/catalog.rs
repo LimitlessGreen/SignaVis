@@ -388,6 +388,13 @@ pub async fn catalog_save_site(state: tauri::State<'_, CatalogState>, project_ro
     blocking(move || ent::save_site(&*cat.lock().map_err(err)?, site_id, &fields).map_err(err)).await
 }
 
+/// Recordings whose results come from a location filter set to another place or week than they have now.
+#[tauri::command]
+pub async fn catalog_moved_since(state: tauri::State<'_, CatalogState>, project_root: String) -> Result<usize, String> {
+    let cat = state.get(&project_root)?;
+    blocking(move || aw_catalog::runs::moved_since(&*cat.lock().map_err(err)?).map_err(err)).await
+}
+
 #[tauri::command]
 pub async fn catalog_device_fields(state: tauri::State<'_, CatalogState>, project_root: String, device_id: i64) -> Result<DeviceFields, String> {
     let cat = state.get(&project_root)?;

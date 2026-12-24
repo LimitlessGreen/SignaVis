@@ -398,10 +398,11 @@ async fn results(_: User, State(app): State<App>, Path(id): Path<i64>, Json(b): 
     if b.recordings.len() > MAX_RESULTS { return Err(ApiError::BadRequest(format!("recordings: at most {MAX_RESULTS}"))); }
     let c = app.pool.get().await?;
     must_exist(&c, "run", id).await?;
-    list(&c, r#"SELECT v.recording_id recording, v.done_at "doneAt",
+    // Position and time are what they were computed with: a change drops the results that depend on it.
+    list(&c, r#"SELECT v.recording_id recording, v.done_at "doneAt", COALESCE(r.lat, s.lat) lat, COALESCE(r.lon, s.lon) lon, r.start_ms "startMs", r.local_offset_min "localOffsetMin",
                   (SELECT COALESCE(jsonb_agg(jsonb_build_object('t0', d.t0, 't1', d.t1, 'f0', d.f0, 'f1', d.f1, 'class', d.class, 'score', d.score) ORDER BY d.id), '[]')
                    FROM detection d WHERE d.recording_id = v.recording_id AND d.run_id = v.run_id) detections
-                FROM run_coverage v WHERE v.run_id = $1 AND v.recording_id = ANY($2) ORDER BY v.recording_id"#, &[&id, &b.recordings]).await
+                FROM run_coverage v JOIN recording r ON r.id = v.recording_id LEFT JOIN site s ON s.id = r.site_id WHERE v.run_id = $1 AND v.recording_id = ANY($2) ORDER BY v.recording_id"#, &[&id, &b.recordings]).await
 }
 
 // ── Workers ───────────────────────────────────────────────────────────

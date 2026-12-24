@@ -68,6 +68,10 @@ All notable changes to this project will be documented in this file.
   Recordings; the status bar no longer shows version and commit (see ? › About).
 
 ### Fixed
+- **Lite: BirdNET runs again on recordings that moved.** With the location filter,
+  results depend on coordinates and week. After either was corrected, a new run
+  skipped these recordings as already analysed. Sites & recorders says how many
+  there are.
 - **Lite: finds of a new run no longer count as accepted** because of labels that
   came from a deleted run. Projects are converted when they are opened.
 - **Lite: the number on Review goes away** when there is nothing left to review.

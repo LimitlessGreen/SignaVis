@@ -227,6 +227,7 @@ pub fn run() {
             catalog::catalog_set_device_clocks,
             catalog::catalog_site_fields,
             catalog::catalog_save_site,
+            catalog::catalog_moved_since,
             catalog::catalog_device_fields,
             catalog::catalog_save_device,
             catalog::catalog_delete_entity,

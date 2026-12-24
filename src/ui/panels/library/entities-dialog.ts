@@ -33,6 +33,8 @@ export class EntitiesDialog {
     #sites: Entry<SiteFields>[] = [];
     #devices: Entry<DeviceFields>[] = [];
     #deployments: DeploymentInfo[] = [];
+    /** Recordings whose BirdNET results belong to other coordinates or another week. */
+    #moved = 0;
 
     constructor(o: EntitiesDialogOptions) {
         this.#o = o;
@@ -47,7 +49,8 @@ export class EntitiesDialog {
     async load() {
         const root = this.#o.projectRoot;
         try {
-            const [sites, devices, deployments] = await Promise.all([catalogApi.sites(root), catalogApi.devices(root), catalogApi.deployments(root)]);
+            const [sites, devices, deployments, moved] = await Promise.all([catalogApi.sites(root), catalogApi.devices(root), catalogApi.deployments(root), catalogApi.movedSince(root)]);
+            this.#moved = moved;
             this.#sites = await Promise.all(sites.map(async (s) => ({ id: s.id, recordings: s.recordings, fields: await catalogApi.siteFields(root, s.id) })));
             this.#devices = await Promise.all(devices.map(async (d) => ({ id: d.id, recordings: d.recordings, fields: await catalogApi.deviceFields(root, d.id) })));
             this.#deployments = deployments;
@@ -72,6 +75,7 @@ export class EntitiesDialog {
         else body = this.#renderDeployments();
         this.el.innerHTML = `<div class="lib-row lib-tabs">${tab('site', 'Sites', this.#sites.length)}${tab('device', 'Recorders', this.#devices.length)}
             ${tab('deployment', 'Deployments', this.#deployments.length)}<span class="lib-spacer"></span><span class="lib-hint" data-k="status"></span></div>
+          ${this.#moved ? `<p class="lib-hint" data-k="moved">${this.#moved === 1 ? '1 recording was' : `${this.#moved.toLocaleString()} recordings were`} analysed with BirdNET’s location filter set to other coordinates or another time of the year. Run BirdNET again: only ${this.#moved === 1 ? 'it is' : 'they are'} computed anew.</p>` : ''}
           <div class="lib-import-preview">${body}</div>`;
     }
 
@@ -189,7 +193,7 @@ export class EntitiesDialog {
                 else (next as unknown as Record<string, string>)[f] = t.value;
                 await catalogApi.saveSite(root, e.id, next);
                 e.fields = await catalogApi.siteFields(root, e.id);
-                if (f === 'coords') this.#render();
+                if (f === 'coords') { this.#moved = await catalogApi.movedSince(root); this.#render(); }
             } else if (tr.dataset.device) {
                 const e = this.#devices.find((x) => x.id === Number(tr.dataset.device))!;
                 const next = { ...e.fields, [f]: t.value };

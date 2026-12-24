@@ -358,7 +358,8 @@ fn run_birdnet_job(app: &tauri::AppHandle, cat: &Arc<Mutex<Catalog>>, project_ro
     ev.done = ev.skipped;
     let opts = aw_birdnet::Options { overlap: params.overlap, min_confidence: params.min_confidence,
         geo_threshold: if params.use_geo { params.geo_threshold } else { 0.0 }, batch: 8 };
-    let mut geo_cache: HashMap<(i64, i64, u32), Vec<f32>> = HashMap::new();
+    // Recordings of one place and week share a geo call.
+    let mut geo_cache: HashMap<String, Vec<f32>> = HashMap::new();
     let mut last_emit = Instant::now() - Duration::from_secs(1);
     for id in todo {
         if cancel.load(Ordering::SeqCst) {
@@ -369,24 +370,22 @@ fn run_birdnet_job(app: &tauri::AppHandle, cat: &Arc<Mutex<Catalog>>, project_ro
             return Ok(());
         }
         let tgt = runs::target(&*cat.lock().map_err(err)?, id).map_err(err)?;
+        let place = tgt.as_ref().filter(|_| params.use_geo && bn.has_geo()).map(|t| t.place());
         let result = (|| -> Result<Vec<runs::Det>, String> {
             let path = crate::server_source::local_file(cat, id)?;
             ev.current = path.file_name().map(|n| n.to_string_lossy().into_owned());
             let (pcm, sr) = crate::embeddings::decode_mono(&path)?;
-            let geo = match (&tgt, params.use_geo && bn.has_geo()) {
-                (Some(t), true) if t.lat.is_some() && t.lon.is_some() => {
-                    let (lat, lon) = (t.lat.unwrap(), t.lon.unwrap());
-                    let week = t.start_ms.map(|s| aw_birdnet::geo_week_at(s, t.local_offset_min.unwrap_or(0)));
-                    // positions to ~100 m share one geo call
-                    let key = ((lat * 1000.0).round() as i64, (lon * 1000.0).round() as i64, week.unwrap_or(0));
-                    if !geo_cache.contains_key(&key) {
-                        geo_cache.insert(key, bn.geo_scores(lat as f32, lon as f32, week).map_err(err)?);
+            let geo = match (&place, tgt.as_ref().and_then(|t| Some((t, t.lat?, t.lon?)))) {
+                (Some(key), Some((t, lat, lon))) => {
+                    if !geo_cache.contains_key(key) {
+                        let week = t.start_ms.map(|s| aw_birdnet::geo_week_at(s, t.local_offset_min.unwrap_or(0)));
+                        geo_cache.insert(key.clone(), bn.geo_scores(lat as f32, lon as f32, week).map_err(err)?);
                     }
-                    geo_cache.get(&key).cloned()
+                    geo_cache.get(key)
                 }
                 _ => None,
             };
-            let det = bn.analyze(&pcm, sr, geo.as_deref(), &opts).map_err(err)?;
+            let det = bn.analyze(&pcm, sr, geo.map(|g| g.as_slice()), &opts).map_err(err)?;
             Ok(det.into_iter().map(|d| runs::Det {
                 t0: d.start, t1: d.end, f0: None, f1: None, class: bn.labels()[d.class].scientific.clone(), score: d.confidence as f64,
             }).collect())
@@ -394,7 +393,7 @@ fn run_birdnet_job(app: &tauri::AppHandle, cat: &Arc<Mutex<Catalog>>, project_ro
         {
             let mut c = cat.lock().map_err(err)?;
             match result {
-                Ok(dets) => { ev.detections += dets.len(); runs::store_results(&mut c, run_id, id, &dets).map_err(err)?; }
+                Ok(dets) => { ev.detections += dets.len(); runs::store_results_at(&mut c, run_id, id, &dets, place.as_deref()).map_err(err)?; }
                 Err(e) => { ev.errors += 1; runs::job_error(&c, job.id, Some(id), &e).map_err(err)?; }
             }
             ev.done += 1;
@@ -418,6 +417,17 @@ fn run_birdnet_job(app: &tauri::AppHandle, cat: &Arc<Mutex<Catalog>>, project_ro
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The catalog notes places without knowing the model: its weeks must be the model's.
+    #[test]
+    fn the_catalog_counts_weeks_as_birdnet_does() {
+        for day in 0..1500i64 {
+            for offset in [-600, 0, 120] {
+                let t = runs::RecTarget { id: 1, start_ms: Some(day * 86_400_000 + 80_000_000), local_offset_min: Some(offset), lat: Some(-1.0004), lon: Some(8.5) };
+                assert_eq!(t.place(), format!("-1000 8500 {}", aw_birdnet::geo_week_at(t.start_ms.unwrap(), offset)));
+            }
+        }
+    }
 
     #[test]
     fn jobs_of_every_project_are_claimed_and_cancelled_ones_are_not() {

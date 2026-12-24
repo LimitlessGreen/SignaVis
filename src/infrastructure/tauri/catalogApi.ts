@@ -81,6 +81,8 @@ export const catalogApi = {
         call<ClockReport>('catalog_set_device_clocks', { projectRoot, deviceId, periods }),
     siteFields: (projectRoot: string, siteId: number) => call<SiteFields>('catalog_site_fields', { projectRoot, siteId }),
     saveSite: (projectRoot: string, siteId: number | null, fields: SiteFields) => call<number>('catalog_save_site', { projectRoot, siteId, fields }),
+    /** Recordings whose results come from a location filter set to another place or week than they have now. */
+    movedSince: (projectRoot: string) => call<number>('catalog_moved_since', { projectRoot }),
     deviceFields: (projectRoot: string, deviceId: number) => call<DeviceFields>('catalog_device_fields', { projectRoot, deviceId }),
     saveDevice: (projectRoot: string, deviceId: number | null, fields: DeviceFields) => call<number>('catalog_save_device', { projectRoot, deviceId, fields }),
     deleteEntity: (projectRoot: string, table: 'site' | 'device', id: number) => call<void>('catalog_delete_entity', { projectRoot, table, id }),

@@ -79,7 +79,7 @@ struct RemoteRecording {
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct RemoteResults { recording: i64, done_at: i64, detections: Vec<runs::Det> }
+struct RemoteResults { recording: i64, done_at: i64, lat: Option<f64>, lon: Option<f64>, start_ms: Option<i64>, local_offset_min: Option<i64>, detections: Vec<runs::Det> }
 
 fn stamp_of(v: &impl Serialize) -> String {
     format!("{:016x}", xxhash_rust::xxh3::xxh3_64(&serde_json::to_vec(v).unwrap_or_default()))
@@ -398,7 +398,9 @@ impl Sync<'_> {
                 let tx = c.conn.transaction()?;
                 for r in &found {
                     let Some(&here) = ids.get(&r.recording) else { continue };
-                    runs::put_results(&tx, run_id, here, &r.detections, Some(r.done_at))?;
+                    // where the recording is there, which can differ from here
+                    let place = runs::RecTarget { id: here, start_ms: r.start_ms, local_offset_min: r.local_offset_min, lat: r.lat, lon: r.lon }.place();
+                    runs::put_results(&tx, run_id, here, &r.detections, Some(&place), Some(r.done_at))?;
                     rep.results += 1;
                     rep.detections += r.detections.len();
                 }

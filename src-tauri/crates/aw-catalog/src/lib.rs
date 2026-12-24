@@ -72,6 +72,7 @@ const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
     // Same for all batches of one import call (a BirdNET Live import writes one per session).
     ("import_batch", "run_key", "TEXT"),
     ("run_coverage", "server_done_at", "INTEGER"),
+    ("run_coverage", "place", "TEXT"),
 ];
 
 /// Recorder wall time of a recording (ms, as if UTC): stored since `wall_ms` exists; for older rows
@@ -118,7 +119,9 @@ fn migrate(conn: &Connection) -> Result<()> {
         conn.execute_batch("DROP TABLE thumb")?;
         conn.execute_batch(SCHEMA)?;
     }
+    let no_places: bool = conn.query_row("SELECT COUNT(*) = 0 FROM pragma_table_info('run_coverage') WHERE name = 'place'", [], |r| r.get(0))?;
     for (table, col, decl) in ADDED_COLUMNS { add_column(conn, table, col, decl)?; }
+    if no_places { runs::backfill_places(conn)?; }
     // The kinds of sources are a CHECK, which only a new table can change.
     if table_lacks(conn, "source", "'server'")? { rebuild(conn, "source", "")?; }
     // Ids of removed detections were given out again, although labels (`adoptedFrom`) still name them.

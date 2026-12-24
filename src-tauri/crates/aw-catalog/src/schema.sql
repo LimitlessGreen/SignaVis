@@ -149,6 +149,7 @@ CREATE TABLE IF NOT EXISTS run_coverage (           -- which recordings a run ha
     recording_id INTEGER NOT NULL REFERENCES recording(id) ON DELETE CASCADE,
     done_at INTEGER,                   -- when the run finished this recording (ms)
     server_done_at INTEGER,            -- copied from a server, which finished it then; NULL: computed here
+    place TEXT,                        -- runs with the location filter: position and week it was set to (runs.rs); NULL: not known
     PRIMARY KEY (run_id, recording_id)
 );
 CREATE TABLE IF NOT EXISTS detection (
