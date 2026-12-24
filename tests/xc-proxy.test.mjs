@@ -102,6 +102,8 @@ test('Lite: downloads through Rust, without fetch or proxy, and reports progress
         assert.equal(res.audioUrl, 'https://xeno-canto.org/123/download');
         assert.deepEqual(invoked, [['xc_download', 123]]);
         assert.deepEqual(seen.at(-1), [0.25, 5_000, 20_000]);
+        globalThis.__xcProgress({ index: 1, message: { received: 20_000, total: 20_000 } });
+        assert.deepEqual(seen.at(-1), [0.25, 5_000, 20_000], 'a late message changes nothing');
         assert.deepEqual(calls, []);
     })));
 

@@ -12,11 +12,15 @@ export async function downloadXcAudio(
 ): Promise<ArrayBuffer | null> {
     const { invoke, Channel } = await import('@tauri-apps/api/core');
     const channel = new Channel<{ received: number; total: number }>();
-    channel.onmessage = ({ received, total }) => onProgress?.(received, total);
+    // Messages take their own way: one can still arrive when the file is already here.
+    let done = false;
+    channel.onmessage = ({ received, total }) => { if (!done) onProgress?.(received, total); };
     try {
         return await invoke<ArrayBuffer>('xc_download', { id: Number(id), onProgress: channel });
     } catch (e) {
         if (String(e) === 'not-found') return null;
         throw new Error(String(e));
+    } finally {
+        done = true;
     }
 }
