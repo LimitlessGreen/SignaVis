@@ -293,7 +293,10 @@ CREATE TABLE IF NOT EXISTS server_link (
     recordings_stamp TEXT,                       -- state of the recordings last copied completely
     last_sync_ms     INTEGER,
     last_error       TEXT,
-    created_at       INTEGER NOT NULL
+    created_at       INTEGER NOT NULL,
+    share_labels     INTEGER NOT NULL DEFAULT 0, -- own labels go to the server, those of others come here
+    labels_rev       INTEGER NOT NULL DEFAULT 0, -- last change of a label on the server that was taken
+    labels_seen      TEXT                        -- number and times of the own labels when all were sent
 );
 -- Rows here and their ids there. `stamp`: the server's row as last seen; only a changed one is written again.
 CREATE TABLE IF NOT EXISTS server_root (
@@ -327,6 +330,18 @@ CREATE TABLE IF NOT EXISTS server_recording (
     stamp        TEXT NOT NULL,
     UNIQUE (link_id, remote_id)
 );
+-- Labels as the server has them (share.rs).
+CREATE TABLE IF NOT EXISTS server_label (
+    link_id      INTEGER NOT NULL REFERENCES server_link(id) ON DELETE CASCADE,
+    uid          TEXT NOT NULL,
+    recording_id INTEGER REFERENCES recording(id) ON DELETE CASCADE,  -- goes with it: that does not delete the label there
+    rev          INTEGER NOT NULL,               -- its last change there
+    sent         TEXT NOT NULL,                  -- stamp of the label here at that time; '': there was none
+    det          TEXT,                           -- the detection it decides about: run (uid), t0, t1, class
+    waiting      TEXT,                           -- the server's row while its recording is not here yet
+    PRIMARY KEY (link_id, uid)
+);
+CREATE INDEX IF NOT EXISTS server_label_recording ON server_label(recording_id);
 -- State of each block of recording ids last copied completely.
 CREATE TABLE IF NOT EXISTS server_block (
     link_id INTEGER NOT NULL REFERENCES server_link(id) ON DELETE CASCADE,

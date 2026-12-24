@@ -17,6 +17,8 @@ export const serverApi = {
     links: (projectRoot: string) => call<ServerLink[]>('server_links', { projectRoot }),
     sync: (projectRoot: string, link: number) => call<SyncReport>('server_sync', { projectRoot, link }),
     cancelSync: (projectRoot: string, link: number) => call<void>('server_sync_cancel', { projectRoot, link }),
+    /** Share the own labels on its recordings with everyone who does, or stop. */
+    shareLabels: (projectRoot: string, link: number, on: boolean) => call<void>('server_share_labels', { projectRoot, link, on }),
     disconnect: (projectRoot: string, link: number) => call<void>('server_disconnect', { projectRoot, link }),
     clearAudio: (projectRoot: string, link: number) => call<void>('server_clear_audio', { projectRoot, link }),
     /** How many recordings of the view a server could compute. */

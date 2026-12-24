@@ -13,6 +13,8 @@ All notable changes to this project will be documented in this file.
   fetched piece by piece. Run BirdNET lets you choose the server or this
   computer, and Tasks shows what the server is working on. Coordinates,
   elevation and notes of a site changed in Lite are sent to the server.
+  Labels stay in your project unless you choose to share them with the others who
+  work on it: then everyone sees what the others accept, reject and draw.
 - **Lite: hear what you decide.** Selecting a tile in Review plays it, Space plays
   or stops, and A / X / U go straight on to the next open one, which plays too.
   Decisions can be typed faster than they are stored; Ctrl Z takes them back one

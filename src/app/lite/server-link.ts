@@ -3,7 +3,7 @@
 import { n, type JobRow } from './jobs.ts';
 
 export interface ServerProject { id: number; uid: string; name: string }
-export interface SyncStep { what: 'recordings' | 'results'; done: number; total: number }
+export interface SyncStep { what: 'recordings' | 'results' | 'labels'; done: number; total: number }
 export interface ServerLink {
     id: number; address: string; project: number; name: string;
     /** Off: disconnected, the copy stays. */
@@ -12,12 +12,16 @@ export interface ServerLink {
     mount: string | null;
     recordings: number; lastSyncMs: number | null; lastError: string | null;
     copying: boolean; step: SyncStep | null; cachedBytes: number;
+    /** Own labels are shared with the others of the project; how many own labels are on its recordings. */
+    shareLabels: boolean; labels: number;
 }
 export interface SyncReport {
     new: number; changed: number; missing: number; refused: number; results: number; detections: number; dropped: number;
     openJobs: number; cancelled: boolean;
     /** Sites changed here and sent, and those changed there. */
     sitesSent: number; sitesChanged: number;
+    /** Labels sent, changed here by news from others, and tied to detections that came after them. */
+    labelsSent: number; labelsReceived: number; labelsTied: number;
     /** Sentences about changes that were not taken over. */
     notes: string[];
 }
@@ -31,13 +35,15 @@ export interface ServerJob {
 
 const many = (x: number, one: string) => `${n(x)} ${one}${x === 1 ? '' : 's'}`;
 
+/** The editor has to read its labels again. */
+export const changedLabels = (r: SyncReport | null) => !!r && r.labelsReceived + r.labelsTied > 0;
 /** Something in the catalog is different now: views have to be read again. */
-export const changedCatalog = (r: SyncReport | null) => !!r && r.new + r.changed + r.missing + r.results + r.dropped + r.sitesChanged > 0;
+export const changedCatalog = (r: SyncReport | null) => !!r && r.new + r.changed + r.missing + r.results + r.dropped + r.sitesChanged + r.labelsReceived + r.labelsTied > 0;
 /** The user should hear of it, whether views changed or not. */
-export const worthSaying = (r: SyncReport | null) => changedCatalog(r) || !!r && r.sitesSent + r.notes.length > 0;
+export const worthSaying = (r: SyncReport | null) => changedCatalog(r) || !!r && r.sitesSent + r.labelsSent + r.notes.length > 0;
 
 export function stepText(s: SyncStep | null): string {
-    return s ? `Copying ${s.what}: ${n(s.done)} of ${n(s.total)}` : 'Asking the server…';
+    return s ? `${s.what === 'labels' ? 'Sending' : 'Copying'} ${s.what}: ${n(s.done)} of ${n(s.total)}` : 'Asking the server…';
 }
 
 /** "12 new recordings, results for 40 (310 detections)" */
@@ -46,6 +52,7 @@ export function reportText(r: SyncReport): string {
         r.new && many(r.new, 'new recording'), r.changed && `${n(r.changed)} changed`, r.missing && `${n(r.missing)} no longer on the server`,
         r.results && `results for ${many(r.results, 'recording')} (${many(r.detections, 'detection')})`, r.dropped && `outdated results of ${n(r.dropped)} removed`,
         r.sitesChanged && many(r.sitesChanged, 'changed site'), r.sitesSent && `${many(r.sitesSent, 'site')} sent to the server`,
+        r.labelsReceived && `${many(r.labelsReceived, 'label')} from others`, r.labelsSent && `${many(r.labelsSent, 'label')} shared`,
         r.refused && `${n(r.refused)} left out: their file names are not possible here`,
     ].filter(Boolean);
     const text = parts.length ? parts.join(', ') : 'Everything is up to date';

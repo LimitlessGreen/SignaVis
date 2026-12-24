@@ -186,6 +186,7 @@ pub fn run() {
             server_source::server_connect,
             server_source::server_links,
             server_source::server_sync,
+            server_source::server_share_labels,
             server_source::server_sync_cancel,
             server_source::server_disconnect,
             server_source::server_clear_audio,

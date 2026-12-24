@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { changedCatalog, jobRow, reportText, ServerJobs, stepText, worthSaying } from '../src/app/lite/server-link.ts';
+import { changedCatalog, changedLabels, jobRow, reportText, ServerJobs, stepText, worthSaying } from '../src/app/lite/server-link.ts';
 import { jobLine } from '../src/app/lite/jobs.ts';
 
 const rep = (o = {}) => ({ new: 0, changed: 0, missing: 0, refused: 0, results: 0, detections: 0, dropped: 0, openJobs: 0, cancelled: false,
-    sitesSent: 0, sitesChanged: 0, notes: [], ...o });
+    sitesSent: 0, sitesChanged: 0, labelsSent: 0, labelsReceived: 0, labelsTied: 0, notes: [], ...o });
 
 test('a copy says what it brought', () => {
     assert.equal(reportText(rep()), 'Everything is up to date.');
@@ -12,15 +12,18 @@ test('a copy says what it brought', () => {
     assert.equal(reportText(rep({ new: 1, cancelled: true })), 'Stopped. So far: 1 new recording.');
     assert.equal(reportText(rep({ sitesSent: 1, notes: ['Moor: kept'] })), '1 site sent to the server. Moor: kept.');
     assert.equal(stepText({ what: 'results', done: 50, total: 1234 }), 'Copying results: 50 of 1 234');
+    assert.equal(reportText(rep({ labelsReceived: 1, labelsSent: 12 })), '1 label from others, 12 labels shared.');
+    assert.equal(stepText({ what: 'labels', done: 0, total: 900 }), 'Sending labels: 0 of 900');
     assert.equal(stepText(null), 'Asking the server…');
 });
 
 test('views are read again only when something changed', () => {
     assert.equal(changedCatalog(null), false);
     assert.equal(changedCatalog(rep({ openJobs: 2, refused: 1 })), false);
-    assert.equal(changedCatalog(rep({ sitesSent: 1 })), false);
+    assert.equal(changedCatalog(rep({ sitesSent: 1, labelsSent: 1 })), false);
+    assert.deepEqual([changedLabels(null), changedLabels(rep({ results: 1, labelsSent: 1 })), changedLabels(rep({ labelsReceived: 1 })), changedLabels(rep({ labelsTied: 1 }))], [false, false, true, true]);
     assert.deepEqual([worthSaying(null), worthSaying(rep()), worthSaying(rep({ sitesSent: 1 })), worthSaying(rep({ notes: ['x'] })), worthSaying(rep({ new: 1 }))], [false, false, true, true, true]);
-    for (const k of ['new', 'changed', 'missing', 'results', 'dropped', 'sitesChanged']) assert.equal(changedCatalog(rep({ [k]: 1 })), true, k);
+    for (const k of ['new', 'changed', 'missing', 'results', 'dropped', 'sitesChanged', 'labelsReceived', 'labelsTied']) assert.equal(changedCatalog(rep({ [k]: 1 })), true, k);
 });
 
 test('server jobs in the task list', () => {

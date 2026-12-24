@@ -23,6 +23,7 @@ pub mod review;
 pub mod runs;
 pub mod scan;
 pub mod server;
+pub mod share;
 pub mod sources;
 pub mod stats;
 pub mod suggest;
@@ -75,6 +76,9 @@ const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
     ("run_coverage", "place", "TEXT"),
     ("server_site", "there_json", "TEXT"),
     ("server_site", "here_json", "TEXT"),
+    ("server_link", "share_labels", "INTEGER NOT NULL DEFAULT 0"),
+    ("server_link", "labels_rev", "INTEGER NOT NULL DEFAULT 0"),
+    ("server_link", "labels_seen", "TEXT"),
 ];
 
 /// Recorder wall time of a recording (ms, as if UTC): stored since `wall_ms` exists; for older rows

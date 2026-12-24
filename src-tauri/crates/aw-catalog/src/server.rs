@@ -36,7 +36,7 @@ pub trait Remote {
     fn patch(&self, path: &str, body: &serde_json::Value) -> Result<Vec<u8>>;
 }
 
-fn read<T: DeserializeOwned>(body: Vec<u8>) -> Result<T> {
+pub(crate) fn read<T: DeserializeOwned>(body: Vec<u8>) -> Result<T> {
     serde_json::from_slice(&body).map_err(|e| format!("The server's answer is not understood ({e}). Is it a SignaVis server of the same version?").into())
 }
 
@@ -83,7 +83,7 @@ struct RemoteRecording {
 #[serde(rename_all = "camelCase")]
 struct RemoteResults { recording: i64, done_at: i64, lat: Option<f64>, lon: Option<f64>, start_ms: Option<i64>, local_offset_min: Option<i64>, detections: Vec<runs::Det> }
 
-fn stamp_of(v: &impl Serialize) -> String {
+pub(crate) fn stamp_of(v: &impl Serialize) -> String {
     format!("{:016x}", xxhash_rust::xxh3::xxh3_64(&serde_json::to_vec(v).unwrap_or_default()))
 }
 
@@ -105,15 +105,20 @@ pub struct Link {
     pub recordings: i64,
     pub last_sync_ms: Option<i64>,
     pub last_error: Option<String>,
+    /// Own labels are shared with the others of the project.
+    pub share_labels: bool,
+    /// Own labels on its recordings.
+    pub labels: i64,
 }
 
 pub fn links(cat: &Catalog, machine: &str) -> Result<Vec<Link>> {
     let mut st = cat.conn.prepare(
-        "SELECT id, address, project, name, active, mounts_json, (SELECT COUNT(*) FROM server_recording x WHERE x.link_id = l.id), last_sync_ms, last_error
+        "SELECT id, address, project, name, active, mounts_json, (SELECT COUNT(*) FROM server_recording x WHERE x.link_id = l.id), last_sync_ms, last_error, share_labels,
+                (SELECT COUNT(*) FROM label b JOIN label_set e ON e.id = b.label_set_id AND e.uid = 'own' JOIN server_recording x ON x.recording_id = b.recording_id WHERE x.link_id = l.id)
          FROM server_link l ORDER BY id")?;
     let v = st.query_map([], |r| Ok(Link {
         id: r.get(0)?, address: r.get(1)?, project: r.get(2)?, name: r.get(3)?, active: r.get(4)?,
-        mount: mounts(&r.get::<_, String>(5)?).remove(machine), recordings: r.get(6)?, last_sync_ms: r.get(7)?, last_error: r.get(8)?,
+        mount: mounts(&r.get::<_, String>(5)?).remove(machine), recordings: r.get(6)?, last_sync_ms: r.get(7)?, last_error: r.get(8)?, share_labels: r.get(9)?, labels: r.get(10)?,
     }))?.collect::<std::result::Result<_, _>>()?;
     Ok(v)
 }
@@ -141,12 +146,19 @@ pub fn connect(cat: &Catalog, address: &str, state: &State, mount: Option<&str>,
         // connecting again compares everything anew and also brings back runs that were deleted here
         cat.conn.execute("DELETE FROM server_run WHERE link_id = ?1 AND run_id IS NULL", [id])?;
         cat.conn.execute("DELETE FROM server_block WHERE link_id = ?1", [id])?;
-        cat.conn.execute("UPDATE server_link SET recordings_stamp = NULL WHERE id = ?1", [id])?;
+        cat.conn.execute("UPDATE server_link SET recordings_stamp = NULL, labels_rev = 0, labels_seen = NULL WHERE id = ?1", [id])?;
         return Ok(id);
     }
     cat.conn.execute("INSERT INTO server_link(address, project, project_uid, name, mounts_json, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         params![address, state.id, state.uid, state.name, m, now_ms()])?;
     Ok(cat.conn.last_insert_rowid())
+}
+
+/// Share the own labels on recordings of this server project with everyone who does, or stop. What was
+/// exchanged stays on both sides.
+pub fn share_labels(cat: &Catalog, link: i64, on: bool) -> Result<()> {
+    cat.conn.execute("UPDATE server_link SET share_labels = ?2, labels_seen = NULL WHERE id = ?1", params![link, on])?;
+    Ok(())
 }
 
 /// Stop following; what was copied stays.
@@ -234,11 +246,17 @@ pub struct Report {
     /// Sites whose changes were sent to the server, and those that changed there.
     pub sites_sent: usize,
     pub sites_changed: usize,
+    /// Labels sent, changed or deleted here by the server's news, and tied to detections that came after them.
+    pub labels_sent: usize,
+    pub labels_received: usize,
+    pub labels_tied: usize,
+    #[serde(skip)]
+    pub(crate) overruled: usize,
     /// What the user should know: changes that were not taken over.
     pub notes: Vec<String>,
 }
 impl Report {
-    pub fn is_empty(&self) -> bool { self.new + self.changed + self.missing + self.results + self.dropped + self.sites_sent + self.sites_changed + self.notes.len() == 0 }
+    pub fn is_empty(&self) -> bool { self.new + self.changed + self.missing + self.results + self.dropped + self.sites_sent + self.sites_changed + self.labels_sent + self.labels_received + self.labels_tied + self.notes.len() == 0 }
 }
 
 /// What is kept the same on both sides about a site. Names come from the folders.
@@ -272,7 +290,7 @@ fn settle<T: PartialEq + Clone>(there: &T, here: &T, seen: (&T, &T)) -> (T, bool
     }
 }
 
-/// How far a copy is: `what` is "recordings" or "results".
+/// How far a copy is: `what` is "recordings", "results" or "labels".
 #[derive(Debug, Clone, Serialize)]
 pub struct Step { pub what: &'static str, pub done: usize, pub total: usize }
 
@@ -304,11 +322,20 @@ impl Sync<'_> {
         for run in &state.runs {
             if !self.results(run, &mut rep, progress)? { return Ok(Report { cancelled: true, ..rep }); }
         }
+        // Last: labels are tied to detections.
+        crate::share::exchange(self, &mut rep, progress)?;
         Ok(rep)
     }
 
-    fn with<T>(&self, f: impl FnOnce(&mut Catalog) -> Result<T>) -> Result<T> { f(&mut *self.cat.lock().map_err(|e| e.to_string())?) }
-    fn stopped(&self) -> bool { self.cancel.load(Ordering::SeqCst) }
+    /// Only the labels, if they are shared: one small request when nothing has changed.
+    pub fn labels(&self, progress: &mut dyn FnMut(Step)) -> Result<Report> {
+        let mut rep = Report::default();
+        crate::share::exchange(self, &mut rep, progress)?;
+        Ok(rep)
+    }
+
+    pub(crate) fn with<T>(&self, f: impl FnOnce(&mut Catalog) -> Result<T>) -> Result<T> { f(&mut *self.cat.lock().map_err(|e| e.to_string())?) }
+    pub(crate) fn stopped(&self) -> bool { self.cancel.load(Ordering::SeqCst) }
 
     /// Send what was changed here about sites since the last time. True: something was sent.
     fn send_sites(&self, state: &State, rep: &mut Report) -> Result<bool> {
@@ -639,6 +666,9 @@ impl Frame {
         let (site, device) = (self.site(conn, r.site)?, self.device(conn, r.device)?);
         self.used_devices.extend(device);
         let Some(root) = self.roots.get_mut(&r.root) else { return Ok(Put::Later) };
+        // Another file held this path, or one whose recording was removed here: it gets its own path when its turn comes.
+        conn.prepare_cached("UPDATE asset SET rel_path = rel_path || ' (before, ' || id || ')', status = 'missing' WHERE root_id = ?1 AND rel_path = ?2
+                             AND id IS NOT (SELECT asset_id FROM recording WHERE uid = ?3)")?.execute(params![root.id, r.path, r.uid])?;
         let here = match &linked { Some((id, _)) => Some(*id), None => conn.query_row("SELECT id FROM recording WHERE uid = ?1", [&r.uid], |x| x.get(0)).optional()? };
         let (id, new) = match here {
             Some(id) => {
@@ -893,6 +923,20 @@ mod tests {
         c.fake.site.borrow_mut()["id"] = json!(8);
         c.sync();
         assert_eq!(c.get::<String>("SELECT s.name FROM recording r JOIN site s ON s.id = r.site_id WHERE r.uid = 'r3'"), "Moor");
+    }
+
+    /// Files renamed one after the other on the server, or listed again after their recording was removed here.
+    #[test]
+    fn a_path_can_go_to_another_recording() {
+        let c = Copy::new(Catalog::open_in_memory().unwrap());
+        c.sync();
+        { let mut r = c.fake.recs.borrow_mut(); r[0]["path"] = json!("b.wav"); r[1]["path"] = json!("a.wav"); }
+        assert_eq!(c.sync().changed, 2);
+        let paths = || c.get::<String>("SELECT group_concat(uid || ' ' || rel_path || ' ' || status) FROM (SELECT r.uid, a.rel_path, a.status FROM recording r JOIN asset a ON a.id = r.asset_id ORDER BY r.uid)");
+        assert_eq!(paths(), "r1 b.wav ok,r2 a.wav ok");
+        c.sql("DELETE FROM recording WHERE uid = 'r1'");
+        connect(&c.cat.lock().unwrap(), "http://server", &read(c.fake.get("/state").unwrap()).unwrap(), None, "m").unwrap();
+        assert_eq!((c.sync().new, paths().as_str()), (1, "r1 b.wav ok,r2 a.wav ok"));
     }
 
     #[test]

@@ -29,6 +29,8 @@ const TICK: Duration = Duration::from_secs(15);
 /// How often a project is compared with the server; while it computes something, more often.
 const EVERY: Duration = Duration::from_secs(5 * 60);
 const EVERY_WITH_JOBS: Duration = Duration::from_secs(30);
+/// Labels alone, where they are shared: a small request, and people wait for each other's.
+const EVERY_LABELS: Duration = Duration::from_secs(60);
 
 type Cat = Arc<Mutex<Catalog>>;
 /// Project folder and link.
@@ -44,6 +46,7 @@ struct Shared {
     copying: Mutex<HashMap<Key, Copying>>,
     /// When the background worker looks at a project again.
     next: Mutex<HashMap<Key, Instant>>,
+    next_labels: Mutex<HashMap<Key, Instant>>,
     /// One fetch per file at a time.
     files: Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>,
 }
@@ -239,8 +242,11 @@ struct SyncEvent { project_root: String, link: i64, name: String, step: Option<s
 
 fn link_of(cat: &Mutex<Catalog>, link: i64) -> Result<Link, String> { server::link(&*cat.lock().map_err(err)?, link, &machine_name()).map_err(err) }
 
-/// Copy what changed on the server; one at a time per project. Waits: for threads only.
-fn sync(app: &AppHandle, cat: &Cat, root: &str, link: i64) -> Result<server::Report, String> {
+#[derive(Clone, Copy, PartialEq)]
+enum What { All, Labels }
+
+/// Copy what changed on the server, or only exchange labels; one at a time per project. Waits: for threads only.
+fn sync(app: &AppHandle, cat: &Cat, root: &str, link: i64, what: What) -> Result<server::Report, String> {
     let key = (root.to_string(), link);
     let l = link_of(cat, link)?;
     if !l.active { return Err("This server project is disconnected.".into()); }
@@ -253,13 +259,22 @@ fn sync(app: &AppHandle, cat: &Cat, root: &str, link: i64) -> Result<server::Rep
     let event = |step, report, error, finished| { let _ = app.emit(SERVER_EVENT, SyncEvent { project_root: root.into(), link, name: l.name.clone(), step, report, error, finished }); };
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let http = Http::stored(&l.address)?;
-        server::Sync { cat, link, remote: &http, project_dir: Path::new(root), machine: &machine_name(), cancel: &cancel }.run(&mut |step| {
+        let machine = machine_name();
+        let s = server::Sync { cat, link, remote: &http, project_dir: Path::new(root), machine: &machine, cancel: &cancel };
+        let mut progress = |step: server::Step| {
             if let Ok(mut c) = SHARED.copying.lock() { if let Some(c) = c.get_mut(&key) { c.step = Some(step.clone()); } }
             event(Some(step), None, None, false);
-        }).map_err(err)
+        };
+        match what { What::All => s.run(&mut progress), What::Labels => s.labels(&mut progress) }.map_err(err)
     })).unwrap_or_else(|_| Err("copying stopped unexpectedly".into()));
     if let Ok(mut c) = SHARED.copying.lock() { c.remove(&key); }
     let soon = if r.as_ref().is_ok_and(|r| r.open_jobs > 0) { EVERY_WITH_JOBS } else { EVERY };
+    if let Ok(mut n) = SHARED.next_labels.lock() { n.insert(key.clone(), Instant::now() + EVERY_LABELS); }
+    if what == What::Labels {
+        // Nobody needs to hear that nothing has changed; that the server is away, the next complete copy says.
+        if r.as_ref().is_ok_and(|r| !r.is_empty()) { event(None, r.as_ref().ok().cloned(), None, true); }
+        return r;
+    }
     if let Ok(mut n) = SHARED.next.lock() { n.insert(key, Instant::now() + soon); }
     if !r.as_ref().is_ok_and(|r| r.cancelled) {
         if let Ok(c) = cat.lock() { let _ = server::mark(&c, link, r.as_ref().err().map(|e| e.as_str())); }
@@ -284,7 +299,9 @@ pub fn spawn_worker(app: AppHandle) {
             let links = cat.lock().ok().and_then(|c| server::links(&c, &machine_name()).ok()).unwrap_or_default();
             for l in links.into_iter().filter(|l| l.active) {
                 let due = SHARED.next.lock().is_ok_and(|n| n.get(&(root.clone(), l.id)).is_none_or(|t| Instant::now() >= *t));
-                if due { if let Err(e) = sync(&app, &cat, &root, l.id) { eprintln!("[server] {}: {e}", l.name); } }
+                let labels_due = l.share_labels && SHARED.next_labels.lock().is_ok_and(|n| n.get(&(root.clone(), l.id)).is_none_or(|t| Instant::now() >= *t));
+                let what = if due { What::All } else if labels_due { What::Labels } else { continue };
+                if let Err(e) = sync(&app, &cat, &root, l.id, what) { eprintln!("[server] {}: {e}", l.name); }
             }
         }
     }).expect("thread");
@@ -357,7 +374,14 @@ pub async fn server_links(state: tauri::State<'_, CatalogState>, project_root: S
 #[tauri::command]
 pub async fn server_sync(app: AppHandle, state: tauri::State<'_, CatalogState>, project_root: String, link: i64) -> Result<server::Report, String> {
     let cat = state.get(&project_root)?;
-    blocking(move || sync(&app, &cat, &project_root, link)).await
+    blocking(move || sync(&app, &cat, &project_root, link, What::All)).await
+}
+
+/// Share the own labels on recordings of a server project with the others there, or stop.
+#[tauri::command]
+pub async fn server_share_labels(state: tauri::State<'_, CatalogState>, project_root: String, link: i64, on: bool) -> Result<(), String> {
+    let cat = state.get(&project_root)?;
+    blocking(move || server::share_labels(&*cat.lock().map_err(err)?, link, on).map_err(err)).await
 }
 
 #[tauri::command]

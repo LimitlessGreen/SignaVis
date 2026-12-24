@@ -82,6 +82,7 @@ export class ServerDialog {
             case 'project': this.#project = Number(t.value); break;
             case 'audio': this.#mounted = t.value === 'mount'; this.#render(); break;
             case 'mount': this.#mount = t.value; break;
+            case 'share': void this.#share(Number(t.dataset.id), t.checked); break;
         }
     }
 
@@ -130,6 +131,16 @@ export class ServerDialog {
         }
     }
 
+    async #share(id: number, on: boolean) {
+        const l = this.#links.find((x) => x.id === id);
+        if (!l) return;
+        const mine = l.labels ? `${l.labels === 1 ? 'The label' : `The ${l.labels.toLocaleString()} labels`} you have on its recordings` : 'What you label on its recordings';
+        if (on && !confirm(`${mine} will be visible and editable for everyone who shares labels in “${l.name}”, with your annotator name. Theirs will appear among yours.\n\nWhat was shared once stays on the server, also if you stop. Share?`)) { this.#renderLinks(); return; }
+        try { await serverApi.shareLabels(this.#o.projectRoot, id, on); } catch (e) { this.#status = `${e}`; this.#render(); }
+        await this.#load();
+        if (on) void this.#sync(id);
+    }
+
     async #sync(id: number) {
         const l = this.#links.find((x) => x.id === id);
         if (l) { l.copying = true; l.step = null; }
@@ -150,6 +161,8 @@ export class ServerDialog {
             <small class="lib-muted">${esc(l.address)} · ${l.recordings.toLocaleString()} recording${l.recordings === 1 ? '' : 's'}${l.active ? '' : ' · disconnected'}</small>
             <small${l.lastError && l.active && !l.copying ? ' class="lib-error" role="alert"' : ''}>${esc(state)}</small>
             <small class="lib-muted">Audio: ${l.mount ? `read from ${esc(l.mount)}` : `fetched when needed${l.cachedBytes ? `, ${esc(formatBytes(l.cachedBytes))} on this computer` : ''}`}</small>
+            ${l.active ? `<label class="lib-check" title="Labels in “Mine” and what was accepted or rejected in Review. What is changed or deleted here is changed for everyone who shares.">
+              <input type="checkbox" data-k="share" ${id}${l.shareLabels ? ' checked' : ''}${l.copying ? ' disabled' : ''}> Share labels with the others of this project</label>` : ''}
             <div class="lib-row">${!l.active ? '' : l.copying ? `<button class="btn btn--sm" data-act="srv-stop" ${id}>Stop</button>` : `<button class="btn btn--sm" data-act="srv-sync" ${id}>Copy now</button>`}
               ${l.cachedBytes && !l.copying ? `<button class="btn btn--sm btn--ghost" data-act="srv-clear" ${id} title="Fetched files are deleted here and fetched again when needed">Delete fetched audio</button>` : ''}
               ${l.active ? `<button class="btn btn--sm btn--ghost" data-act="srv-off" ${id} title="Stop following; recordings, results and labels stay">Disconnect</button>` : ''}</div></div>`;
@@ -184,7 +197,7 @@ export class ServerDialog {
             <p class="lib-import-status" role="status">${esc(this.#status)}</p>
             <p class="lib-hint">Recordings, sites and results are copied into this project and kept up to date while Lite runs; the audio stays on the server.
               Coordinates, elevation and notes of a site that you change here change there, too, for everyone.
-              Your labels and decisions stay in this project: they are not sent to the server.</p>
+              Your labels and decisions stay in this project unless you choose to share them.</p>
           </div>
           <div class="lib-import-preview lib-online"></div>`;
         this.#renderLinks();

@@ -1,7 +1,7 @@
 //! HTTP interface, `/api/v1`. JSON with camelCase keys; errors are `{"error": "…"}`.
 
-use crate::{App, auth::{Admin, Anyone, User, Worker}, data, error::{ApiError, unique}, queue::{self, ApiResult, NewJob}};
-use aw_catalog::{clip, new_uid, now_ms, profile_spec::ProfileSpec, runs::BirdnetParams, thumb::{self, ThumbSpec}};
+use crate::{App, labels as shared, auth::{Admin, Anyone, User, Worker}, data, error::{ApiError, unique}, queue::{self, ApiResult, NewJob}};
+use aw_catalog::{clip, new_uid, now_ms, profile_spec::ProfileSpec, runs::BirdnetParams, share::{Answer, Change, Row}, thumb::{self, ThumbSpec}};
 use axum::{Json, Router, extract::{DefaultBodyLimit, Path, Query, Request, State}, http::{StatusCode, header}, response::{IntoResponse, Response}, routing::{get, patch, post}};
 use deadpool_postgres::Client;
 use serde::Deserialize;
@@ -29,6 +29,7 @@ pub fn router(app: App) -> Router {
         .route("/projects/{id}/devices", get(devices))
         .route("/projects/{id}/recordings", get(recordings))
         .route("/projects/{id}/recordings/blocks", get(blocks))
+        .route("/projects/{id}/labels", get(labels).post(change_labels).layer(DefaultBodyLimit::max(DELIVERY_LIMIT)))
         .route("/projects/{id}/jobs", get(jobs).post(create_job))
         .route("/projects/{id}/runs", get(runs))
         .route("/roots/{id}/scan", post(scan))
@@ -216,11 +217,8 @@ async fn update_site(_: User, State(app): State<App>, Path(id): Path<i64>, Json(
     tx.execute("LOCK TABLE task IN EXCLUSIVE MODE", &[]).await?;
     let old = tx.query_opt("SELECT lat, lon, elevation, notes FROM site WHERE id = $1 FOR UPDATE", &[&id]).await?.ok_or(ApiError::NotFound("site"))?;
     let (lat, lon, elevation, notes): (Option<f64>, Option<f64>, Option<f64>, Option<String>) = (old.get(0), old.get(1), old.get(2), old.get(3));
-    if let Some(was) = &s.was {
-        if was.lat.is_some_and(|x| x != lat) || was.lon.is_some_and(|x| x != lon) || was.elevation.is_some_and(|x| x != elevation) || was.notes.as_ref().is_some_and(|x| *x != notes) {
-            return Err(ApiError::Conflict("someone else has changed this site in the meantime".into()));
-        }
-    }
+    let changed = |was: &SiteUpdate| was.lat.is_some_and(|x| x != lat) || was.lon.is_some_and(|x| x != lon) || was.elevation.is_some_and(|x| x != elevation) || was.notes.as_ref().is_some_and(|x| *x != notes);
+    if s.was.as_deref().is_some_and(changed) { return Err(ApiError::Conflict("someone else has changed this site in the meantime".into())); }
     let old = lat.zip(lon);
     let new = position.unwrap_or(old);
     // Workers use positions to about 100 m: a smaller correction changes no result.
@@ -450,6 +448,24 @@ async fn results(_: User, State(app): State<App>, Path(id): Path<i64>, Json(b): 
                   (SELECT COALESCE(jsonb_agg(jsonb_build_object('t0', d.t0, 't1', d.t1, 'f0', d.f0, 'f1', d.f1, 'class', d.class, 'score', d.score) ORDER BY d.id), '[]')
                    FROM detection d WHERE d.recording_id = v.recording_id AND d.run_id = v.run_id) detections
                 FROM run_coverage v JOIN recording r ON r.id = v.recording_id LEFT JOIN site s ON s.id = r.site_id WHERE v.run_id = $1 AND v.recording_id = ANY($2) ORDER BY v.recording_id"#, &[&id, &b.recordings]).await
+}
+
+// ── Labels ────────────────────────────────────────────────────────────
+
+/// Labels that people of the project share, by change: `after` = last `rev` seen. Without `label`: deleted.
+async fn labels(_: User, State(app): State<App>, Path(project): Path<i64>, Query(q): Query<PageQuery>) -> ApiResult<Json<Vec<Row>>> {
+    let c = app.pool.get().await?;
+    must_exist(&c, "project", project).await?;
+    let (after, limit) = page(q.after, q.limit);
+    Ok(Json(shared::since(&c, project, after, limit).await?))
+}
+
+#[derive(Deserialize)]
+struct Changes { changes: Vec<Change> }
+
+/// Add, change and delete labels, at most 1000 at a time; one answer each (see `labels.rs`).
+async fn change_labels(User(who): User, State(app): State<App>, Path(project): Path<i64>, Json(b): Json<Changes>) -> ApiResult<Json<Vec<Answer>>> {
+    Ok(Json(shared::change(&mut app.pool.get().await?, project, &who, &b.changes).await?))
 }
 
 // ── Workers ───────────────────────────────────────────────────────────

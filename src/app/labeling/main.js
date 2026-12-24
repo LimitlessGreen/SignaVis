@@ -6825,7 +6825,7 @@ function ensureJobs() {
   void installJobs(jobsAnchor).catch((e) => { jobsInstalled = false; console.warn('[jobs] not available:', e); });
 }
 async function installJobs(beforeEl) {
-  const [{ JobsChip, openRunDialog }, { chipText, endText, makesDetections }, { invoke }, { listen }, { serverApi }, { changedCatalog, reportText, ServerJobs, worthSaying }] = await Promise.all([
+  const [{ JobsChip, openRunDialog }, { chipText, endText, makesDetections }, { invoke }, { listen }, { serverApi }, { changedCatalog, changedLabels, reportText, ServerJobs, worthSaying }] = await Promise.all([
     import('../../ui/components/jobs/jobs-chip.ts'), import('../lite/jobs.ts'),
     import('@tauri-apps/api/core'), import('@tauri-apps/api/event'),
     import('../../infrastructure/tauri/serverApi.ts'), import('../lite/server-link.ts'),
@@ -6852,14 +6852,19 @@ async function installJobs(beforeEl) {
     }
   });
   // Copies of server projects: made in the background, or from the "SignaVis server" form.
-  const serverTrouble = new Map();   // said once, not every five minutes
+  const serverTrouble = new Map(), serverSaid = new Map();   // said once, not every few minutes
   await serverApi.onSync((e) => {
     if (e.projectRoot !== root() || !e.finished) return;
     const key = `${e.projectRoot}\n${e.link}`;
     if (e.error && serverTrouble.get(key) !== e.error) selectionMeta.textContent = `${e.name}: ${e.error}`;
     serverTrouble.set(key, e.error);
-    if (worthSaying(e.report)) selectionMeta.textContent = `${e.name}: ${reportText(e.report)}`;
+    if (e.report) {
+      const text = worthSaying(e.report) ? `${e.name}: ${reportText(e.report)}` : '';
+      if (text && (serverSaid.get(key) !== text || changedCatalog(e.report))) selectionMeta.textContent = text;
+      serverSaid.set(key, text);
+    }
     if (changedCatalog(e.report)) runsChangedInCatalog();
+    if (changedLabels(e.report)) void reloadProjectRecordings();
     void serverJobs.refresh(root());
   });
   await serverApi.onFile((e) => {
