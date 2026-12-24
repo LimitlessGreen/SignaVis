@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 use tauri::http::header;
 use tauri::ipc::{Channel, Response};
 
-/// Same limits as the web download: time to connect, and time without any data.
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
+/// Same limits as the web download: time until the server answers, and time without any data.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(8);
 const STALL_TIMEOUT: Duration = Duration::from_secs(15);
 /// Report progress at most this often (the page repaints no faster either).
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
@@ -28,20 +28,15 @@ pub struct Progress {
     total: u64,
 }
 
-fn client(https_only: bool, stall: Duration) -> reqwest::Result<reqwest::Client> {
+fn client(https_only: bool) -> reqwest::Result<reqwest::Client> {
     reqwest::Client::builder()
         .user_agent(concat!("SignaVis-Lite/", env!("CARGO_PKG_VERSION"), " (+https://github.com/LimitlessGreen/SignaVis)"))
         .https_only(https_only)
-        .connect_timeout(CONNECT_TIMEOUT)
-        .read_timeout(stall)
         .build()
 }
 
 /// reqwest only says "error sending request"; the cause is what helps.
 fn describe(e: reqwest::Error) -> String {
-    if e.is_timeout() {
-        return "no answer in time".into();
-    }
     let mut cause: &dyn std::error::Error = &e;
     while let Some(next) = cause.source() {
         cause = next;
@@ -49,8 +44,16 @@ fn describe(e: reqwest::Error) -> String {
     cause.to_string()
 }
 
-async fn fetch(client: &reqwest::Client, url: &str, mut progress: impl FnMut(Progress)) -> Result<Vec<u8>, String> {
-    let mut res = client.get(url).send().await.map_err(describe)?;
+async fn in_time<T>(limit: Duration, work: impl std::future::Future<Output = reqwest::Result<T>>) -> Result<T, String> {
+    match tokio::time::timeout(limit, work).await {
+        Ok(r) => r.map_err(describe),
+        Err(_) => Err("no answer in time".into()),
+    }
+}
+
+/// `limits`: until the server answers (connecting included), and without any data after that.
+async fn fetch(client: &reqwest::Client, url: &str, limits: (Duration, Duration), mut progress: impl FnMut(Progress)) -> Result<Vec<u8>, String> {
+    let mut res = in_time(limits.0, client.get(url).send()).await?;
     let status = res.status().as_u16();
     if status == 404 || status == 410 {
         return Err(NOT_FOUND.into());
@@ -66,7 +69,7 @@ async fn fetch(client: &reqwest::Client, url: &str, mut progress: impl FnMut(Pro
     let total = res.content_length().unwrap_or(0);
     let mut bytes = Vec::new();
     let mut reported: Option<Instant> = None;
-    while let Some(chunk) = res.chunk().await.map_err(describe)? {
+    while let Some(chunk) = in_time(limits.1, res.chunk()).await? {
         bytes.extend_from_slice(&chunk);
         // The first chunk counts at once: the page shows "Connecting…" until then.
         if reported.is_none_or(|t| t.elapsed() >= PROGRESS_INTERVAL) {
@@ -89,11 +92,11 @@ pub async fn xc_download(id: u32, on_progress: Channel<Progress>) -> Result<Resp
     let client = match CLIENT.get() {
         Some(c) => c,
         None => {
-            let c = client(true, STALL_TIMEOUT).map_err(describe)?;
+            let c = client(true).map_err(describe)?;
             CLIENT.get_or_init(|| c)
         }
     };
-    let bytes = fetch(client, &format!("https://xeno-canto.org/{id}/download"), |p| {
+    let bytes = fetch(client, &format!("https://xeno-canto.org/{id}/download"), (ANSWER_TIMEOUT, STALL_TIMEOUT), |p| {
         let _ = on_progress.send(p);
     })
     .await?;
@@ -124,55 +127,66 @@ mod tests {
         a
     }
 
-    fn get(url: &str, stall: Duration) -> (Result<Vec<u8>, String>, Vec<(u64, u64)>) {
+    const LIMITS: (Duration, Duration) = (ANSWER_TIMEOUT, STALL_TIMEOUT);
+    const SHORT: Duration = Duration::from_millis(300);
+
+    fn get(url: &str, limits: (Duration, Duration)) -> (Result<Vec<u8>, String>, Vec<(u64, u64)>) {
         let mut seen = Vec::new();
-        let c = client(false, stall).unwrap();
-        let res = tauri::async_runtime::block_on(fetch(&c, url, |p| seen.push((p.received, p.total))));
+        let c = client(false).unwrap();
+        let res = tauri::async_runtime::block_on(fetch(&c, url, limits, |p| seen.push((p.received, p.total))));
         (res, seen)
     }
 
     #[test]
     fn downloads_the_whole_file_and_reports_progress() {
         let body: Vec<u8> = (0..700_000u32).map(|i| i as u8).collect();
-        let (res, seen) = get(&serve(answer("200 OK", "audio/wav", body.len(), &body), Duration::ZERO), STALL_TIMEOUT);
+        let (res, seen) = get(&serve(answer("200 OK", "audio/wav", body.len(), &body), Duration::ZERO), LIMITS);
         assert_eq!(res.unwrap(), body);
         assert_eq!(seen.last(), Some(&(700_000, 700_000)));
         assert!(seen.len() < 30, "throttled: {}", seen.len());
     }
 
+    /// The server sends the rest only after the first part was reported, so nothing depends on timing.
     #[test]
-    fn slow_small_downloads_show_progress_without_a_known_length() {
+    fn progress_starts_with_the_first_data_also_without_a_known_length() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/1/download", listener.local_addr().unwrap());
-        std::thread::spawn(move || {
+        let (reported, wait) = std::sync::mpsc::channel();
+        let server = std::thread::spawn(move || {
             let (mut s, _) = listener.accept().unwrap();
             let _ = s.read(&mut [0; 4096]);
             let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\nConnection: close\r\n\r\n");
-            for _ in 0..3 {
-                let _ = s.write_all(&[1; 100]);
-                std::thread::sleep(Duration::from_millis(250));
-            }
+            let _ = s.write_all(&[1; 100]);
+            let in_time = wait.recv_timeout(Duration::from_secs(5)).is_ok();
+            let _ = s.write_all(&[1; 200]);
+            in_time
         });
-        let (res, seen) = get(&url, STALL_TIMEOUT);
+        let mut seen = Vec::new();
+        let res = tauri::async_runtime::block_on(fetch(&client(false).unwrap(), &url, LIMITS, |p| {
+            seen.push((p.received, p.total));
+            let _ = reported.send(());
+        }));
+        assert!(server.join().unwrap(), "reported before the download was complete");
         assert_eq!(res.unwrap().len(), 300);
-        assert_eq!(seen, [(100, 0), (200, 0), (300, 0), (300, 0)]);
+        assert!(seen.is_sorted() && seen.iter().all(|p| p.1 == 0), "{seen:?}");
+        assert_eq!(seen.last(), Some(&(300, 0)));
     }
 
     #[test]
     fn missing_recordings_and_error_pages_are_not_found() {
         for a in [answer("404 Not Found", "text/html", 2, b"no"), answer("200 OK", "text/html; charset=UTF-8", 2, b"no")] {
-            assert_eq!(get(&serve(a, Duration::ZERO), STALL_TIMEOUT).0.unwrap_err(), NOT_FOUND);
+            assert_eq!(get(&serve(a, Duration::ZERO), LIMITS).0.unwrap_err(), NOT_FOUND);
         }
-        assert_eq!(get(&serve(answer("503 Busy", "text/plain", 0, b""), Duration::ZERO), STALL_TIMEOUT).0.unwrap_err(), "HTTP 503");
+        assert_eq!(get(&serve(answer("503 Busy", "text/plain", 0, b""), Duration::ZERO), LIMITS).0.unwrap_err(), "HTTP 503");
     }
 
     #[test]
     fn broken_and_stalled_downloads_are_errors() {
         // Connection closed after half of the file: never hand out a truncated recording.
-        assert!(get(&serve(answer("200 OK", "audio/wav", 1000, &[1; 500]), Duration::ZERO), STALL_TIMEOUT).0.is_err());
+        assert!(get(&serve(answer("200 OK", "audio/wav", 1000, &[1; 500]), Duration::ZERO), LIMITS).0.is_err());
         let stalled = serve(answer("200 OK", "audio/wav", 1000, &[1; 500]), Duration::from_secs(3));
-        assert_eq!(get(&stalled, Duration::from_millis(300)).0.unwrap_err(), "no answer in time");
+        assert_eq!(get(&stalled, (ANSWER_TIMEOUT, SHORT)).0.unwrap_err(), "no answer in time");
         let silent = serve(Vec::new(), Duration::from_secs(3));
-        assert_eq!(get(&silent, Duration::from_millis(300)).0.unwrap_err(), "no answer in time");
+        assert_eq!(get(&silent, (SHORT, STALL_TIMEOUT)).0.unwrap_err(), "no answer in time", "connected, but no answer");
     }
 }
