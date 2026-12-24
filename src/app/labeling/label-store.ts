@@ -47,6 +47,9 @@ export class LabelStore<L extends StoredLabel = StoredLabel> {
     /** Recording the labels belong to (null: none yet, e.g. while a recording loads). */
     get entryId(): string | null { return this._entryId; }
 
+    /** The labels are those of this recording. Not while it is active but still loading: they are with its entry then. */
+    holds(entryId: string | null | undefined): boolean { return entryId != null && this._entryId === entryId; }
+
     get size(): number { return this._labels.length; }
 
     get(id: string): L | undefined { return this._labels.find((l) => l.id === id); }
@@ -136,4 +139,18 @@ export class LabelStore<L extends StoredLabel = StoredLabel> {
             try { fn(change, this); } catch (e) { console.error('[labels] listener failed', e); }
         }
     }
+}
+
+/**
+ * What to store with the active recording, given the labels on screen (`live`) and those stored with it.
+ * Null: nothing, in particular never the labels of another recording. Labels nobody owns yet are
+ * added to the stored ones; `claim`: from now on they are the recording's.
+ */
+export function labelsToStore<L extends StoredLabel>(owner: string | null, live: readonly L[], activeId: string | null, stored: readonly L[] | null | undefined): { labels: L[]; claim: boolean } | null {
+    if (!activeId) return null;
+    if (owner === activeId) return { labels: [...live], claim: false };
+    if (owner !== null || !live.length) return null;
+    const here = new Set(live.map((l) => l.id));
+    const rest = (stored ?? []).filter((l) => !here.has(l.id));
+    return { labels: [...rest, ...live], claim: !rest.length };
 }

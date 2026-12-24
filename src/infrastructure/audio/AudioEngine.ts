@@ -250,13 +250,15 @@ export class AudioEngine extends AudioEngineBase {
    * @returns {Promise<{duration: number, sampleRate: number}>}
    */
   async loadFromArrayBuffer(arrayBuffer: ArrayBuffer, name?: string) {
-    this.guano = parseGuano(arrayBuffer);
-    this.fileMetadata = readFileMetadata(arrayBuffer);
+    const seq = ++this._loadSeq;
+    const guano = parseGuano(arrayBuffer), fileMetadata = readFileMetadata(arrayBuffer);
     const recordingStart = readRecordingStart(arrayBuffer, name || '');
     const audioBuffer = await decodeArrayBuffer(arrayBuffer);
     // Waveform/peak-level pyramid in slices: built synchronously later it blocks for seconds.
     await channelPeaksAsync(channelData(audioBuffer));
-    this._assertAlive();
+    this._assertCurrent(seq);
+    this.guano = guano;
+    this.fileMetadata = fileMetadata;
     this.audioBuffer = audioBuffer;
     this.recordingStart = recordingStart;
     this.sourceBlob = null; // no file bytes behind an ArrayBuffer load
@@ -275,15 +277,16 @@ export class AudioEngine extends AudioEngineBase {
     url: string,
     onProgress?: (stage: 'download' | 'decode', loaded?: number, total?: number) => void,
   ) {
+    const seq = ++this._loadSeq;
     const response = await fetch(url);
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const blob = await downloadBlob(response, (loaded, total) => onProgress?.('download', loaded, total));
+    const blob = await downloadBlob(response, (loaded, total) => { if (seq === this._loadSeq) onProgress?.('download', loaded, total); });
     const name = decodeURIComponent(
       new URL(url, location.href).pathname.split('/').pop() || 'audio',
     );
-    this._assertAlive();
+    this._assertCurrent(seq);
     onProgress?.('decode');
-    const audioBuffer = await this._decodeBlob(blob, name);
+    const audioBuffer = await this._decodeBlob(blob, name, seq);
     // Play the downloaded bytes: a cross-origin URL on the media element would make the
     // output graph (createMediaElementSource) play silence, and it would download twice.
     await this._setupWaveSurfer(blob, name);
@@ -296,7 +299,7 @@ export class AudioEngine extends AudioEngineBase {
    * @returns {Promise<{duration: number, sampleRate: number}>}
    */
   async loadFromFile(file: File) {
-    const audioBuffer = await this._decodeBlob(file, file.name);
+    const audioBuffer = await this._decodeBlob(file, file.name, ++this._loadSeq);
     await this._setupWaveSurfer(file, file.name);
     return { duration: audioBuffer.duration, sampleRate: audioBuffer.sampleRate };
   }
@@ -308,22 +311,34 @@ export class AudioEngine extends AudioEngineBase {
     if (this._destroyed) throw new Error('The player was destroyed while loading.');
   }
 
+  /** Counts the loads: only the last one asked for may bring its recording in, whichever is ready first. */
+  _loadSeq = 0;
+
+  _assertCurrent(seq: number) {
+    this._assertAlive();
+    if (seq !== this._loadSeq) throw new Error('Another recording was opened meanwhile.');
+  }
+
+  /** A load still running no longer brings its recording in (another one is about to be opened). */
+  dropPendingLoad() { this._loadSeq++; }
+
   /**
    * Metadata + decoding from a Blob/File. Long WAVs are read slice by slice straight from the
    * blob (the raw file is never in page memory as a whole); everything else goes through one
    * ArrayBuffer. Sets guano, fileMetadata, recordingStart, sourceBlob and audioBuffer.
    */
-  async _decodeBlob(blob: Blob, name: string): Promise<AudioBuffer> {
+  async _decodeBlob(blob: Blob, name: string, seq: number): Promise<AudioBuffer> {
     const large = blob.size >= CHUNKED_DECODE_MIN_BYTES;
     const layout = large ? await readWavBlobLayout(blob) : null;
     const flac = large && !layout ? await readFlacHead(blobSource(blob)) : null;
     let audioBuffer: AudioBuffer;
     let recordingStart: RecordingStart | null;
+    let guano: typeof this.guano, fileMetadata: typeof this.fileMetadata;
     if (flac) {
       // Like WAV: block by block from the blob. Metadata lives in the head (AudioMoth comment).
       const head = await blob.slice(0, METADATA_HEAD_BYTES).arrayBuffer();
-      this.guano = parseGuano(head);
-      this.fileMetadata = readFileMetadata(head);
+      guano = parseGuano(head);
+      fileMetadata = readFileMetadata(head);
       recordingStart = readRecordingStart(head, name);
       const Ctor: any = (window as any).AudioContext || (window as any).webkitAudioContext;
       if (!Ctor) throw new Error('AudioContext is not supported by this browser.');
@@ -334,8 +349,8 @@ export class AudioEngine extends AudioEngineBase {
         ctx.close?.().catch(() => {});
       }
     } else if (layout) {
-      this.guano = parseGuano(layout.skeleton);
-      this.fileMetadata = readFileMetadata(layout.skeleton);
+      guano = parseGuano(layout.skeleton);
+      fileMetadata = readFileMetadata(layout.skeleton);
       recordingStart = readRecordingStart(layout.skeleton, name);
       const Ctor: any = (window as any).AudioContext || (window as any).webkitAudioContext;
       if (!Ctor) throw new Error('AudioContext is not supported by this browser.');
@@ -347,15 +362,17 @@ export class AudioEngine extends AudioEngineBase {
       }
     } else {
       const arrayBuffer = await blob.arrayBuffer();
-      this.guano = parseGuano(arrayBuffer);
-      this.fileMetadata = readFileMetadata(arrayBuffer);
+      guano = parseGuano(arrayBuffer);
+      fileMetadata = readFileMetadata(arrayBuffer);
       // Before decoding: decodeAudioData detaches the buffer.
       recordingStart = readRecordingStart(arrayBuffer, name);
       audioBuffer = await decodeArrayBuffer(arrayBuffer);
     }
     // Waveform/peak-level pyramid in slices: built synchronously later it blocks for seconds.
     await channelPeaksAsync(channelData(audioBuffer));
-    this._assertAlive();
+    this._assertCurrent(seq);
+    this.guano = guano;
+    this.fileMetadata = fileMetadata;
     this.audioBuffer = audioBuffer;
     this.recordingStart = recordingStart;
     this.sourceBlob = blob;

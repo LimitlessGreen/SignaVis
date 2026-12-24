@@ -71,6 +71,10 @@ All notable changes to this project will be documented in this file.
   Recordings; the status bar no longer shows version and commit (see ? › About).
 
 ### Fixed
+- **Labels stay with their recording when you switch quickly.** Opening another
+  recording while one was still loading could put the labels of the first one in
+  the place of those of the second, which were lost; its audio could also appear
+  under the wrong name.
 - **Lite: servers and online folders with a certificate of your own institute**
   work over HTTPS: certificate authorities installed on the computer count.
 - **Lite: saving in Annotate writes only the labels that changed.** It used to

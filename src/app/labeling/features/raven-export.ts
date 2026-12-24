@@ -10,7 +10,7 @@ export function createRavenExport(ctx: AppContext) {
 
     /** Labels of a recording: the live ones for the open recording, else the stored ones. */
     const entryLabels = (entry: { id: string; annotations?: AppLabel[] | null }): readonly AppLabel[] =>
-        entry.id === ctx.recordingManager.activeId ? ctx.state.labels : (entry.annotations || []);
+        ctx.labelStore.holds(entry.id) ? ctx.state.labels : (entry.annotations || []);
 
     function download(): void {
         const entry = ctx.recordingManager.getActive();
