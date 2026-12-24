@@ -75,6 +75,8 @@ All notable changes to this project will be documented in this file.
   recording while one was still loading could put the labels of the first one in
   the place of those of the second, which were lost; its audio could also appear
   under the wrong name.
+- **Fetching Xeno-canto labels keeps what you drew** in the recording meanwhile;
+  they used to replace every label in it.
 - **Lite: servers and online folders with a certificate of your own institute**
   work over HTTPS: certificate authorities installed on the computer count.
 - **Lite: saving in Annotate writes only the labels that changed.** It used to
