@@ -3,8 +3,8 @@
 For groups with many recorders: one **coordinator** knows the projects, recordings, results and jobs,
 any number of **workers** compute. Audio stays where it is, on the file server; both only read it.
 
-Status: first version. It indexes folders and runs BirdNET over them. SignaVis Lite cannot connect
-to it yet; use the HTTP interface below. Decisions: [ADR 003](../docs/architecture/adr-003-coordinator.md).
+Status: first version. It indexes folders and runs BirdNET over them. SignaVis Lite can connect to it;
+projects and folders are set up over the HTTP interface below. Decisions: [ADR 003](../docs/architecture/adr-003-coordinator.md).
 
 | Folder | What |
 |---|---|
@@ -36,6 +36,26 @@ With `--data-dir` (the same folder, mounted there) a worker reads the files dire
 them from the coordinator. The first start downloads the model (about 80 MB). Ctrl-C or SIGTERM gives the
 task back; what was finished stays.
 
+## SignaVis Lite
+
+```sh
+docker compose run --rm coordinator token create anna --role user       # one for each person
+```
+
+In Browse: **Add › From a SignaVis server**, enter address and token, **Show projects**, choose one, **Connect**.
+Lite copies recordings, sites and results into the open project and keeps them up to date while it runs (every
+five minutes, every 30 seconds while the server computes). Browse, Review and Annotate work as with a folder:
+
+- Audio stays on the server. Lite asks for the pieces it plays and shows, and fetches a whole file when it is
+  opened in Annotate or analysed there. "Delete fetched audio" removes those again. If the data folder is also
+  mounted on that computer, Lite can read it directly.
+- **Run BirdNET** offers the server or this computer. Results of both with the same settings are one run.
+- Labels, decisions and changes to sites stay in the Lite project; they are not sent to the server yet.
+- Without the server, everything copied can still be used.
+
+The compose file publishes the service on its own machine only. `SIGNAVIS_PORT=8790` in `.env` opens it to the local
+network. Lite accepts unencrypted `http://` only for addresses there; elsewhere put a reverse proxy with HTTPS in front.
+
 ## Interface
 
 `/api/v1`, JSON, `Authorization: Bearer <token>`. Lists come in pages: `?limit=` and `?after=<last id>`.
@@ -64,6 +84,10 @@ api GET /jobs/2
 | `GET /projects/{id}/sites`, `PATCH /sites/{id}`, `GET /projects/{id}/devices` | |
 | `GET /projects/{id}/recordings` | `root`, `site`, `device`, `fromMs`, `toMs` |
 | `GET /recordings/{id}/audio` | the file, with Range |
+| `GET /recordings/{id}/clip` | `t0`, `t1`: a piece as WAV |
+| `GET /recordings/{id}/picture` | `w`, `h`, `maxHz`, `t0`, `t1`: a spectrogram as bytes |
+| `GET /projects/{id}/state` | what a copy needs to see what changed |
+| `GET /runs/{id}/coverage`, `POST /runs/{id}/results` | what a run has computed; the results of up to 200 `recordings` |
 | `GET/POST /projects/{id}/jobs` | `filter`: `ids`, `roots`, `sites`, `devices`, `fromMs`, `toMs`; `priority`: higher first |
 | `GET /jobs/{id}`, `GET /jobs/{id}/errors`, `POST /jobs/{id}/cancel` | |
 | `GET /projects/{id}/runs`, `GET /runs/{id}/classes` | |

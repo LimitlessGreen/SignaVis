@@ -8,7 +8,10 @@ All notable changes to this project will be documented in this file.
 - **SignaVis server** (`server/`, first version): a coordinator that indexes
   recordings on a file server and queues BirdNET jobs, and workers on any number
   of machines that compute them with the same code and settings as SignaVis Lite.
-  Used over HTTP for now; Lite cannot connect to it yet.
+- **Lite: connect to a SignaVis server** (Browse › Add). A project of the server is
+  copied into the open one and kept up to date; its audio stays there and is
+  fetched piece by piece. Run BirdNET lets you choose the server or this
+  computer, and Tasks shows what the server is working on.
 - **Lite: hear what you decide.** Selecting a tile in Review plays it, Space plays
   or stops, and A / X / U go straight on to the next open one, which plays too.
   Decisions can be typed faster than they are stored; Ctrl Z takes them back one
@@ -65,6 +68,9 @@ All notable changes to this project will be documented in this file.
   Recordings; the status bar no longer shows version and commit (see ? › About).
 
 ### Fixed
+- **Lite: finds of a new run no longer count as accepted** because of labels that
+  came from a deleted run. Projects are converted when they are opened.
+- **Lite: the number on Review goes away** when there is nothing left to review.
 - **Lite: side columns** lost 2 to 3 px on every start.
 - **Rejected in Review, accepted in Annotate**: a rejected window next to open
   ones of the same species was joined with them and could be accepted along with
