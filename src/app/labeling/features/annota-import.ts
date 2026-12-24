@@ -48,8 +48,7 @@ export function installAnnotaImport(ctx: AppContext, deps: AnnotaImportDeps) {
             }) as { labels: AppLabel[] };
             deps.promoteXcSets(labels, nr);
             const ids = new Set(labels.map((l) => l.id));
-            if (isActive) {
-                labelStore.claim(entry.id);
+            if (labelStore.holds(entry.id)) {
                 labelStore.replaceAll([...state.labels.filter((l) => !ids.has(l.id)), ...labels]);
                 activeEntryId = entry.id;
             } else {
@@ -78,7 +77,7 @@ export function installAnnotaImport(ctx: AppContext, deps: AnnotaImportDeps) {
             // Each recording as it was: through the store if it is open now, else its stored labels
             // (the user may have switched recordings since the import)
             const restore = (id: string, anns: readonly AppLabel[]) => {
-                if (recordingManager.activeId === id && labelStore.entryId === id) labelStore.replaceAll(anns);
+                if (labelStore.holds(id)) labelStore.replaceAll(anns);
                 else recordingManager.update(id, { annotations: [...anns] });
             };
             if (activeEntryId) restore(activeEntryId, labelsBefore);
