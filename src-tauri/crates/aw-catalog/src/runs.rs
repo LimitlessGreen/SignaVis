@@ -37,6 +37,32 @@ impl RunSpec {
     }
 }
 
+/// Settings of a BirdNET run, the same in Lite and on the server.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct BirdnetParams {
+    pub min_confidence: f32,
+    pub overlap: f64,
+    /// Use the geo model with each recording's position and week (no position: not filtered).
+    pub use_geo: bool,
+    pub geo_threshold: f32,
+}
+impl Default for BirdnetParams {
+    fn default() -> Self { Self { min_confidence: 0.25, overlap: 0.0, use_geo: true, geo_threshold: 0.03 } }
+}
+
+impl BirdnetParams {
+    /// The run of these settings with model `model_id` (`has_geo`: it comes with a geo model).
+    pub fn spec(&self, model_id: &str, has_geo: bool) -> RunSpec {
+        // Rounded: f32 → JSON would write 0.029999999, and the key must not depend on float noise. Written out,
+        // because the order of keys in serde_json changes with a cargo feature any dependency can switch on.
+        let r4 = |x: f64| serde_json::json!((x * 1e4).round() / 1e4).to_string();
+        let geo = if self.use_geo && has_geo { r4(self.geo_threshold as f64) } else { "null".into() };
+        let params_json = format!(r#"{{"geo":{geo},"minConfidence":{},"overlap":{}}}"#, r4(self.min_confidence as f64), r4(self.overlap));
+        RunSpec { kind: "inference".into(), model: model_id.into(), model_version: None, params_json }
+    }
+}
+
 /// The run for `spec`, created when new.
 pub fn ensure_run(cat: &Catalog, spec: &RunSpec) -> Result<i64> {
     let key = spec.key();
@@ -245,6 +271,16 @@ mod tests {
         // empty result still counts as covered
         store_results(&mut cat, a, r2, &[]).unwrap();
         assert!(uncovered(&cat, a, &[r1, r2]).unwrap().is_empty());
+    }
+
+    /// Catalogs hold runs under these keys: a change would make every recording be computed again.
+    #[test]
+    fn birdnet_run_keys_stay_the_same() {
+        let p = BirdnetParams::default();
+        let s = p.spec("BirdNET+ V3.0", true);
+        assert_eq!(s.params_json, r#"{"geo":0.03,"minConfidence":0.25,"overlap":0.0}"#);
+        assert_eq!(s.key(), "run-063964932feb7344");
+        assert_eq!(p.spec("BirdNET+ V3.0", false).params_json, BirdnetParams { use_geo: false, ..p }.spec("BirdNET+ V3.0", true).params_json);
     }
 
     #[test]

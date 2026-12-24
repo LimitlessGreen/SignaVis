@@ -4,6 +4,7 @@
 
 pub mod clock;
 pub mod datasets;
+pub mod decode;
 pub mod detections;
 pub mod entities;
 pub mod geo;

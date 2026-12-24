@@ -603,11 +603,6 @@ async function loadAudioFile(filePath: string): Promise<void> {
 //     npm run desktop:dev                  → starts Vite + Tauri, opens window
 //     npm run desktop:dev:grpc             → same, with gRPC analysis backend
 //
-//   Platform backend (SurrealDB server, Postgres etc. via Docker):
-//     npm run platform:testenv:up          → bring up Docker Compose
-//     npm run desktop:dev:platform-local   → desktop against local platform backend
-//     npm run desktop:dev:platform-local:reset  → same, reset DB
-//
 //   Mock analysis server (no Python/BirdNET):
 //     npm run dev:analysis-mock            → starts mock server on :7999
 //

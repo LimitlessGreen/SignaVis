@@ -1,0 +1,22 @@
+[workspace]
+resolver = "3"
+members = ["protocol", "coordinator", "worker"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+
+[workspace.dependencies]
+signavis-protocol = { path = "protocol" }
+aw-catalog = { path = "../src-tauri/crates/aw-catalog" }
+aw-birdnet = { path = "../src-tauri/crates/aw-birdnet" }
+clap = { version = "4", features = ["derive", "env"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+
+[profile.release]
+strip = "debuginfo"
