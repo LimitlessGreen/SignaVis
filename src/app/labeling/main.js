@@ -260,8 +260,10 @@ document.getElementById('helpShowDailyTipsBtn')?.addEventListener('click', showD
 const _xcBar  = document.getElementById('xcDownloadBar');
 const _xcFill = document.getElementById('xcDownloadFill');
 let   _xcHideTimer = null;
+let   _xcRunning = false;
 
 function xcProgressStart() {
+  _xcRunning = true;
   clearTimeout(_xcHideTimer);
   if (_xcFill) { _xcFill.style.width = '0%'; _xcFill.style.opacity = '1'; }
 }
@@ -277,7 +279,8 @@ function xcProgressUpdate(fraction) {
   }
 }
 function xcProgressDone() {
-  if (!_xcFill) return;
+  if (!_xcFill || !_xcRunning) return;
+  _xcRunning = false;
   _xcFill.style.transition = 'width 0.2s ease';
   _xcFill.style.width = '100%';
   _xcHideTimer = setTimeout(() => {
@@ -458,6 +461,8 @@ function fmtMB(bytes) {
  * Writes to the top bar, the file label and the spectrogram overlay.
  */
 function makeXcProgress(xcId) {
+  const epoch = _activations;
+  const outdated = () => epoch !== _activations;   // another recording was opened: the display is its
   xcProgressStart();
   const title = `Downloading XC${String(xcId).replace(/^xc/i, '')}…`;
   let source = 'Direct';
@@ -470,12 +475,14 @@ function makeXcProgress(xcId) {
   show(title, { detail: 'Connecting…', progress: null });
   return {
     onStatus: (msg) => {
+      if (outdated()) return;
       // xcPanel reports "Loading XC123 (Direct)…" / "(SignaVis proxy)…" when it (re)tries a source.
       const m = /\(([^)]+)\)/.exec(msg);
       if (m && m[1] !== source) { source = m[1]; t0 = performance.now(); }
       show(title, { detail: source === 'Direct' ? 'Connecting…' : `Direct download failed — trying ${source}…`, progress: null });
     },
     onProgress: (fraction, received = 0, total = 0) => {
+      if (outdated()) return;
       xcProgressUpdate(fraction);
       if (!received) return;
       const now = performance.now();
@@ -2401,6 +2408,7 @@ async function activateRecordingEntry(entry) {
   const epoch = ++_activations;
   const outdated = () => epoch !== _activations;
   player._state?.dropPendingLoad?.();
+  xcProgressDone();   // of a download this one overtakes
   closeSimilarReview();
   try { groupReview.close(); } catch { /* before the overview exists */ }
   // 1. Save current labels into the leaving entry (guarded helper avoids
@@ -2572,11 +2580,13 @@ function snapshotLabels() {
       if (recordingManager.getById(id)) recordingManager.update(id, { annotations: anns, needsXcImport });
     }
     const active = recordingManager.activeId || null;
-    if (active === activeAt && labelsEntryId === active) {
+    if (active && !labelStore.holds(active)) {
+      labelStore.clear();   // still loading: its labels are with its entry and come in with its audio
+    } else if (active === activeAt && labelsEntryId === active) {
       labelStore.load(labels, labelsEntryId);
       syncActiveSimilar();   // the one under review stays editable
     } else {
-      // Another recording is on screen by now (or this one was still loading): `labels` belong to the one active at snapshot
+      // Another recording is on screen by now: `labels` belong to the one active at snapshot
       // time and would be saved into this one. Show this recording's own restored labels.
       const own = perEntry.find(([id]) => id === active);
       if (own) {
@@ -2602,7 +2612,8 @@ function removeRecordingWithUndo(entry) {
   forgetBirdboxResults(entry.id);
   showUndoToast(`Removed ${toXcId(entry.xcId) || entry.filename} from the session`, () => {
     recordingManager.add(snapshot);
-    if (wasActive) { recordingManager.setActive(snapshot.id); labelStore.claim(snapshot.id); }
+    // Not if another one was opened since: the labels on screen are that one's.
+    if (wasActive && !recordingManager.activeId) recordingManager.setActive(snapshot.id);
   });
 }
 
@@ -4217,10 +4228,11 @@ function labelsToSave() {
 
 function saveCurrentAnnotationsIfNeeded() {
   const activeId = recordingManager?.activeId;
-  const todo = labelsToStore(labelStore.entryId, labelsToSave(), activeId, recordingManager?.getActive()?.annotations);
+  const todo = labelsToStore(labelStore.entryId, labelsToSave(), activeId, recordingManager?.getActive()?.annotations, labelStore.savedEarly);
   if (!todo) return;
   recordingManager.saveAnnotations(todo.labels);
   if (todo.claim) labelStore.claim(activeId);
+  else labelStore.savedEarly = todo.early;
   scheduleProjectAutosave();   // saveAnnotations only updates the entry, not the project store
 }
 function _computeLockedIds() {
@@ -4401,10 +4413,10 @@ function promoteXcAnnotationSets(labels, xcId) {
 }
 
 async function importXenoCantoLabels(xcId) {
-  const askedFor = recordingManager?.activeId ?? null;
+  const askedFor = recordingManager?.activeId ?? null, held = labelStore.holds(askedFor);
   const result = await xcPanel.importLabels(xcId, state.sampleRate);
-  if ((recordingManager?.activeId ?? null) !== askedFor) {
-    // Another recording is open by now: these are fetched again when theirs is.
+  if ((recordingManager?.activeId ?? null) !== askedFor || (held && !labelStore.holds(askedFor))) {
+    // Another recording is open by now, or this one is loading again: these are fetched again when it is shown.
     if (askedFor && recordingManager.getById(askedFor)) recordingManager.update(askedFor, { needsXcImport: true });
     return { xcId: result.xcId, imported: 0 };
   }
@@ -4464,8 +4476,12 @@ async function importXenoCantoLabels(xcId) {
 
   promoteXcAnnotationSets(result.labels, result.xcId);
 
-  if (recordingManager?.activeId) labelStore.load(result.labels, recordingManager.activeId);
-  else labelStore.replaceAll(result.labels);
+  // What is there already stays, e.g. drawn while these were fetched
+  const ids = new Set(result.labels.map((l) => l.id));
+  const active = recordingManager?.getActive();
+  const all = [...(active ? labelsOf(active) : state.labels).filter((l) => !ids.has(l.id)), ...result.labels];
+  if (active) labelStore.load(all, active.id);
+  else labelStore.replaceAll(all);
   relocalizeAllLabels();
   syncToPlayer();
   return { xcId: result.xcId, imported: result.labels.length };
@@ -4642,6 +4658,16 @@ async function loadXenoCanto(input) {
   _xcLoading = true;
   try { return await _loadXenoCanto(raw); } finally { _xcLoading = false; }
 }
+/** Downloaded, but another recording was opened meanwhile: that one stays, this one joins the list. */
+function listXcRecording({ xcId, audioUrl }) {
+  if (recordingManager.findByXcId(xcId)) return;
+  recordingManager.add({ xcId, filename: `XC${xcId}.mp3`, audioUrl: audioUrl || `https://xeno-canto.org/${xcId}/download`, isBlobUrl: false, needsXcImport: true });
+}
+/** The audio of a new recording is there: show its labels, which may have come while it loaded (import, drawn). */
+function showStoredLabels(entry) {
+  saveCurrentAnnotationsIfNeeded();
+  labelStore.load((entry.annotations || []).map((a) => ({ ...a })), entry.id);
+}
 async function _loadXenoCanto(raw) {
   // Deduplicate: if this XC ID is already in the session, just switch to it.
   // The canonical parser, so a link with a query string (…/1089065?ref=2) finds it too.
@@ -4656,11 +4682,13 @@ async function _loadXenoCanto(raw) {
   if (_prep.cancel) return false;
   xcLoadBtn.disabled = true;
   xcLoadBtn.textContent = '…';
+  let epoch = _activations;
   try {
     if (!await checkXcDuration(raw)) { xcLoadBtn.disabled = false; xcLoadBtn.textContent = 'Load'; return false; }
     const _xcp2 = makeXcProgress(raw);
     xcPanel.prefetchRecording(raw); // labels/metadata load in parallel with the audio
     const audio = await xcPanel.fetchAudio(raw, _xcp2.onStatus, _xcp2.onProgress);
+    if (epoch !== _activations) { listXcRecording(audio); return false; }   // another one was opened meanwhile
     _xcp2.decoding(audio.buffer.byteLength);
     currentXcId = audio.xcId;
     updateUrlXcId(audio.xcId);
@@ -4672,12 +4700,12 @@ async function _loadXenoCanto(raw) {
       audioUrl: audio.audioUrl || `https://xeno-canto.org/${audio.xcId}/download`,
       isBlobUrl: false,
     });
-    const epoch = ++_activations;
+    epoch = ++_activations;
     labelStore.clear();
     recordingManager.setActive(_xcEntry.id);
     await loadFromArrayBuffer(audio.buffer, `XC${audio.xcId}.mp3`, 'audio/mpeg');
-    if (epoch !== _activations) { recordingManager.update(_xcEntry.id, { needsXcImport: true }); return true; }   // another one was opened meanwhile
-    labelStore.claim(_xcEntry.id);  // empty labels now belong to the new entry
+    if (epoch !== _activations) { recordingManager.update(_xcEntry.id, { needsXcImport: true }); return false; }   // another one was opened meanwhile
+    showStoredLabels(_xcEntry);
     finishRecordingLoad(_prep);
     showXcNokeyModal();
     try {
@@ -4694,8 +4722,7 @@ async function _loadXenoCanto(raw) {
     recordingExplorer.render();
     return true;
   } catch (err) {
-    xcProgressDone();
-    player.hideLoadingOverlay();
+    if (epoch === _activations) { xcProgressDone(); player.hideLoadingOverlay(); }
     showXcError(err);
     return false;
   } finally {
@@ -4816,11 +4843,13 @@ async function autoLoadFromParams(p = new URLSearchParams(window.location.search
     if (_cur && (_cur.xcId || _cur.audioUrl || _cur.path)) await activateRecordingEntry(_cur);
     return;
   }
+  let epoch = _activations;
   try {
     if (!await checkXcDuration(xcid)) return;
     const _xcp3 = makeXcProgress(xcid);
     xcPanel.prefetchRecording(xcid); // labels/metadata load in parallel with the audio
     const audio = await xcPanel.fetchAudio(xcid, _xcp3.onStatus, _xcp3.onProgress);
+    if (epoch !== _activations) { listXcRecording(audio); return; }   // another one was opened meanwhile
     _xcp3.decoding(audio.buffer.byteLength);
     currentXcId = audio.xcId;
     updateUrlXcId(audio.xcId);
@@ -4831,11 +4860,11 @@ async function autoLoadFromParams(p = new URLSearchParams(window.location.search
       audioUrl: audio.audioUrl || `https://xeno-canto.org/${audio.xcId}/download`,
       isBlobUrl: false,
     });
-    const epoch = ++_activations;
+    epoch = ++_activations;
     recordingManager.setActive(_autoEntry.id);
     await loadFromArrayBuffer(audio.buffer, `XC${audio.xcId}.mp3`, 'audio/mpeg');
     if (epoch !== _activations) { recordingManager.update(_autoEntry.id, { needsXcImport: true }); return; }   // another one was opened meanwhile
-    labelStore.claim(_autoEntry.id);  // empty labels now belong to the new entry
+    showStoredLabels(_autoEntry);
     finishRecordingLoad(_prep);
     showXcNokeyModal();
     try {
@@ -4849,8 +4878,7 @@ async function autoLoadFromParams(p = new URLSearchParams(window.location.search
       }
     }
   } catch (err) {
-    xcProgressDone();
-    player.hideLoadingOverlay();
+    if (epoch === _activations) { xcProgressDone(); player.hideLoadingOverlay(); }
     showXcError(err);
   }
 }
@@ -4941,6 +4969,7 @@ async function loadLocalAudioFile(file, extra = {}, { copyIntoProject = true } =
   // Set before loading: the 'ready' event reads it for the properties panel.
   fileLabel.textContent = file.name;
   const epoch = ++_activations;
+  xcProgressDone();
   try {
     await player.loadFile(file);
   } catch (err) {
@@ -5003,6 +5032,7 @@ async function loadDemoRecording() {
   syncToPlayer();
   fileLabel.textContent = 'signavis-demo.wav';
   const epoch = ++_activations;
+  xcProgressDone();
   await player.loadUrl('./samples/signavis-demo.wav');
   if (epoch !== _activations) return;
   const _sampleEntry = recordingManager.add({

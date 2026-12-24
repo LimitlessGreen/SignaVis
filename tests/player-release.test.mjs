@@ -95,9 +95,18 @@ test('of overlapping loads only the last one asked for comes in, whichever is re
     done['b.wav'](); await b;
     done['a.wav'](); await a;
     assert.deepEqual([shown, engine.audioBuffer.name, errors], [['b.wav'], 'b.wav', []]);
+    // overtaken only after decoding, while the player gets ready
+    let ready;
+    engine._setupWaveSurfer = (_f, name) => (name === 'd.wav' ? new Promise((r) => { ready = r; }) : Promise.resolve());
+    const d = s.loadFile({ name: 'd.wav' });
+    done['d.wav'](); await new Promise((r) => setTimeout(r));
+    const e = s.loadFile({ name: 'e.wav' });
+    done['e.wav'](); await e;
+    ready(); await d;
+    assert.deepEqual([shown, errors], [['b.wav', 'e.wav'], []]);
     // the next one still has to be fetched: what is loading must not come in meanwhile
     const c = s.loadFile({ name: 'c.wav' });
     s.dropPendingLoad();
     done['c.wav'](); await c;
-    assert.deepEqual([shown, engine.audioBuffer.name, errors], [['b.wav'], 'b.wav', []]);
+    assert.deepEqual([shown, engine.audioBuffer.name, errors], [['b.wav', 'e.wav'], 'e.wav', []]);
 });

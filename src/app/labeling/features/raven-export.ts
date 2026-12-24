@@ -15,7 +15,7 @@ export function createRavenExport(ctx: AppContext) {
     function download(): void {
         const entry = ctx.recordingManager.getActive();
         const name: string = entry?.filename || ctx.fileLabel.textContent || 'labels';
-        const text = buildRavenSelectionTable([...ctx.state.labels], {
+        const text = buildRavenSelectionTable([...(entry ? entryLabels(entry) : ctx.state.labels)], {
             sampleRate: entry?.sampleRate || ctx.state.sampleRate, setName,
             recordingStart: entry?.recordingStart || ctx.player.recordingStart,
         });
