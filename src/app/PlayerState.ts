@@ -308,7 +308,7 @@ export class PlayerState {
         });
         this._spectro.addEventListener('progress',    (e: CustomEvent<any>) => this._emit('progress',     e.detail));
         this._spectro.addEventListener('computetime', (e: CustomEvent<any>) => this._emit('computeTime',  e.detail));
-        this._spectro.addEventListener('ready',       (e: CustomEvent<any>) => this._emit('ready',        e.detail));
+        this._spectro.addEventListener('ready',       (e: CustomEvent<any>) => { if (this._shownGeneration === this.loadGeneration) this._emit('ready', e.detail); });
         this._spectro.addEventListener('error',       (e: CustomEvent<any>) => this._emit('error',        e.detail));
         this._spectro.addEventListener('unavailable', (e: CustomEvent<any>) => this._spectrogramUnavailable(e.detail));
         this._spectro.addEventListener('scalechange', (e: CustomEvent<any>) => {
@@ -929,6 +929,17 @@ export class PlayerState {
 
     /** Bumped whenever another recording starts loading: work begun on the old one can tell. */
     loadGeneration = 0;
+    /** The generation whose audio the spectrogram shows. */
+    _shownGeneration = 0;
+
+    /**
+     * Another recording is about to be opened (its file may still have to be fetched): what is
+     * loading now must not appear or be reported as ready any more.
+     */
+    dropPendingLoad() {
+        this.loadGeneration++;
+        (this._engine as { dropPendingLoad?: () => void }).dropPendingLoad?.();
+    }
 
     async _handleFileSelect(e: Event) {
         const input = e.target as HTMLInputElement | null;
@@ -939,7 +950,7 @@ export class PlayerState {
 
     async loadFile(file: File) {
         if (!file) return;
-        this.loadGeneration++;
+        const generation = ++this.loadGeneration;
 
         this.d.fileInfo!.innerHTML = `<span class="statusbar-label">${escapeHtml(file.name)}</span>`;
         this.d.fileInfo!.classList.add('loading');
@@ -947,9 +958,10 @@ export class PlayerState {
 
         try {
             const result = await this._engine.loadFromFile(file);
+            if (generation !== this.loadGeneration) return;
             await this._onAudioLoaded(result, file.name, 'file-loaded', file);
         } catch (error) {
-            if (this._disposed) return;
+            if (this._disposed || generation !== this.loadGeneration) return;   // another recording was opened meanwhile
             this._onAudioLoadError(error, 'file');
             throw error;
         }
@@ -961,7 +973,7 @@ export class PlayerState {
 
     /** @param localPath  file path behind `url` (desktop app), enables the native spectrogram. */
     async loadUrl(url: string, localPath: string | null = null) {
-        this.loadGeneration++;
+        const generation = ++this.loadGeneration;
         this.d.fileInfo!.innerHTML = `<span class="statusbar-label">Loading…</span>`;
         this.d.fileInfo!.classList.add('loading');
         this._setTransportState('loading', 'url-load');
@@ -985,6 +997,7 @@ export class PlayerState {
                     progress: total ? loaded / total : null,
                 });
             });
+            if (generation !== this.loadGeneration) return;
             const name = decodeURIComponent(
                 new URL(url, location.href).pathname.split('/').pop() || 'audio',
             );
@@ -996,7 +1009,7 @@ export class PlayerState {
                 : new File([], url, { type: 'application/x-audio-url', lastModified: 0 });
             await this._onAudioLoaded(result, name, 'url-loaded', sourceRef, localPath);
         } catch (error) {
-            if (this._disposed) return;
+            if (this._disposed || generation !== this.loadGeneration) return;   // another recording was opened meanwhile
             this._onAudioLoadError(error, 'url');
             throw error;
         }
@@ -1020,9 +1033,10 @@ export class PlayerState {
         this._setTimeExpansion(1);
         this.detectorSettings.carrierHz = 0;
         this._freqZoom.resetSilent();
-        const buffer = this._engine.audioBuffer;
+        const buffer = this._engine.audioBuffer, generation = this.loadGeneration;
         await this._updateChannelAnalysis();
-        if (this._engine.audioBuffer !== buffer) return; // another file was loaded meanwhile
+        if (this._engine.audioBuffer !== buffer || generation !== this.loadGeneration) return; // another file was loaded meanwhile
+        this._shownGeneration = generation;
         // Here, not earlier: until now a theme change still redraws the old waveforms
         this._forgetPreviousRecording();
         this._updateChannelSelect();
@@ -1059,7 +1073,7 @@ export class PlayerState {
         // until then nothing else ends the loading overlay.
         if (this._showSpectrogram) await this._generateSpectrogram();
         else if (this.d.recomputingOverlay) this.d.recomputingOverlay.hidden = true;
-        if (this._disposed) return;
+        if (this._disposed || generation !== this.loadGeneration) return;
         this._offerUltrasoundListening();
         this._drawMainWaveform();
         this._drawOverviewWaveform();

@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Fixed
+- **Labels stay with their recording when you switch quickly.** Opening another
+  recording while one was still loading could put the labels of the first one in
+  the place of those of the second, which were lost; its audio could also appear
+  under the wrong name.
+- **Fetching Xeno-canto labels keeps what you drew** in the recording meanwhile;
+  they used to replace every label in it.
 - **Xeno-canto recordings load again in the browser**: the public CORS proxies
   the app relied on are gone or need an account. Downloads now go through our
   own small proxy (`workers/xc-proxy`), which only passes on Xeno-canto audio.
