@@ -73,6 +73,8 @@ const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
     ("import_batch", "run_key", "TEXT"),
     ("run_coverage", "server_done_at", "INTEGER"),
     ("run_coverage", "place", "TEXT"),
+    ("server_site", "there_json", "TEXT"),
+    ("server_site", "here_json", "TEXT"),
 ];
 
 /// Recorder wall time of a recording (ms, as if UTC): stored since `wall_ms` exists; for older rows

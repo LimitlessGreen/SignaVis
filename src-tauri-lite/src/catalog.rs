@@ -385,7 +385,9 @@ pub async fn catalog_site_fields(state: tauri::State<'_, CatalogState>, project_
 #[tauri::command]
 pub async fn catalog_save_site(state: tauri::State<'_, CatalogState>, project_root: String, site_id: Option<i64>, fields: SiteFields) -> Result<i64, String> {
     let cat = state.get(&project_root)?;
-    blocking(move || ent::save_site(&*cat.lock().map_err(err)?, site_id, &fields).map_err(err)).await
+    let id = blocking(move || ent::save_site(&*cat.lock().map_err(err)?, site_id, &fields).map_err(err)).await?;
+    crate::server_source::soon(&project_root);
+    Ok(id)
 }
 
 /// Recordings whose results come from a location filter set to another place or week than they have now.
@@ -418,7 +420,9 @@ pub async fn catalog_delete_entity(state: tauri::State<'_, CatalogState>, projec
 #[tauri::command]
 pub async fn catalog_merge(state: tauri::State<'_, CatalogState>, project_root: String, table: String, from: Vec<i64>, into: i64) -> Result<usize, String> {
     let cat = state.get(&project_root)?;
-    blocking(move || ent::merge(&mut *cat.lock().map_err(err)?, &table, &from, into).map_err(err)).await
+    let n = blocking(move || ent::merge(&mut *cat.lock().map_err(err)?, &table, &from, into).map_err(err)).await?;
+    crate::server_source::soon(&project_root);
+    Ok(n)
 }
 
 #[tauri::command]

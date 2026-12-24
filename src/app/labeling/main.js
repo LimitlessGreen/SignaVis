@@ -6819,7 +6819,7 @@ function ensureJobs() {
   void installJobs(jobsAnchor).catch((e) => { jobsInstalled = false; console.warn('[jobs] not available:', e); });
 }
 async function installJobs(beforeEl) {
-  const [{ JobsChip, openRunDialog }, { chipText, endText, makesDetections }, { invoke }, { listen }, { serverApi }, { changedCatalog, reportText, ServerJobs }] = await Promise.all([
+  const [{ JobsChip, openRunDialog }, { chipText, endText, makesDetections }, { invoke }, { listen }, { serverApi }, { changedCatalog, reportText, ServerJobs, worthSaying }] = await Promise.all([
     import('../../ui/components/jobs/jobs-chip.ts'), import('../lite/jobs.ts'),
     import('@tauri-apps/api/core'), import('@tauri-apps/api/event'),
     import('../../infrastructure/tauri/serverApi.ts'), import('../lite/server-link.ts'),
@@ -6852,10 +6852,8 @@ async function installJobs(beforeEl) {
     const key = `${e.projectRoot}\n${e.link}`;
     if (e.error && serverTrouble.get(key) !== e.error) selectionMeta.textContent = `${e.name}: ${e.error}`;
     serverTrouble.set(key, e.error);
-    if (e.report && changedCatalog(e.report)) {
-      selectionMeta.textContent = `${e.name}: ${reportText(e.report)}`;
-      runsChangedInCatalog();
-    }
+    if (worthSaying(e.report)) selectionMeta.textContent = `${e.name}: ${reportText(e.report)}`;
+    if (changedCatalog(e.report)) runsChangedInCatalog();
     void serverJobs.refresh(root());
   });
   await serverApi.onFile((e) => {

@@ -13,6 +13,8 @@ use tower::ServiceExt as _;
 /// Detections of a day-long recording are a few MB.
 const DELIVERY_LIMIT: usize = 64 << 20;
 const MAX_PAGE: i64 = 1000;
+/// Recordings whose ids share a stamp for copies. At most a page.
+const BLOCK: i64 = aw_catalog::server::BLOCK;
 /// Coverage rows are two numbers each.
 const MAX_COVERAGE_PAGE: i64 = 50_000;
 /// Recordings per request for results.
@@ -26,6 +28,7 @@ pub fn router(app: App) -> Router {
         .route("/projects/{id}/sites", get(sites))
         .route("/projects/{id}/devices", get(devices))
         .route("/projects/{id}/recordings", get(recordings))
+        .route("/projects/{id}/recordings/blocks", get(blocks))
         .route("/projects/{id}/jobs", get(jobs).post(create_job))
         .route("/projects/{id}/runs", get(runs))
         .route("/roots/{id}/scan", post(scan))
@@ -75,18 +78,30 @@ async fn health(State(app): State<App>) -> ApiResult<&'static str> {
 /// What a client that keeps a copy of a project (SignaVis Lite) compares with its own: folders, sites and
 /// recorders as they are; for the many recordings and results a stamp that changes when any of them does.
 /// Read it first and the lists afterwards: what changes in between then shows up the next time.
+/// Of recording `r` with file `a`: other whenever anything about them is.
+const RECORDINGS_STAMP: &str = "COUNT(*) || ':' || COALESCE(SUM(hashtextextended(r::text || a::text, 0)), 0)";
+
 async fn state(_: User, State(app): State<App>, Path(project): Path<i64>) -> ApiResult<Json<Value>> {
     let c = app.pool.get().await?;
-    one(&c, "project", r#"SELECT p.id, p.uid, p.name,
+    one(&c, "project", &format!(r#"SELECT p.id, p.uid, p.name,
         (SELECT COALESCE(jsonb_agg(jsonb_build_object('id', o.id, 'uid', o.uid, 'name', o.name, 'path', o.path) ORDER BY o.id), '[]') FROM root o WHERE o.project_id = p.id) roots,
         (SELECT COALESCE(jsonb_agg(to_jsonb(s) - 'project_id' ORDER BY s.id), '[]') FROM site s WHERE s.project_id = p.id) sites,
         (SELECT COALESCE(jsonb_agg(to_jsonb(d) - 'project_id' ORDER BY d.id), '[]') FROM device d WHERE d.project_id = p.id) devices,
-        (SELECT COUNT(*) || ':' || COALESCE(SUM(hashtextextended(r::text || a::text, 0)), 0) FROM recording r JOIN asset a ON a.id = r.asset_id WHERE r.project_id = p.id) recordings,
+        (SELECT {RECORDINGS_STAMP} FROM recording r JOIN asset a ON a.id = r.asset_id WHERE r.project_id = p.id) recordings,
         (SELECT COUNT(*) FROM job j WHERE j.project_id = p.id AND j.status IN ('queued', 'running')) "openJobs",
         (SELECT COALESCE(jsonb_agg(jsonb_build_object('id', u.id, 'uid', u.uid, 'kind', u.kind, 'model', u.model, 'modelVersion', u.model_version, 'paramsJson', u.params_json,
                 'createdAt', u.created_at, 'stamp', (SELECT COUNT(*) || ':' || COALESCE(SUM(hashtextextended(v.recording_id || ' ' || v.done_at, 0)), 0) FROM run_coverage v WHERE v.run_id = u.id))
             ORDER BY u.id), '[]') FROM run u WHERE u.project_id = p.id) runs
-        FROM project p WHERE p.id = $1"#, project).await
+        FROM project p WHERE p.id = $1"#), project).await
+}
+
+/// The same stamp for each [`BLOCK`] ids: `[[block, stamp], …]`. A copy only asks again for the blocks that
+/// changed: `/recordings` with `after` = block × 1000 − 1 and `before` = (block + 1) × 1000.
+async fn blocks(_: User, State(app): State<App>, Path(project): Path<i64>) -> ApiResult<Json<Vec<(i64, String)>>> {
+    let c = app.pool.get().await?;
+    must_exist(&c, "project", project).await?;
+    Ok(Json(c.query(&format!("SELECT r.id / {BLOCK} b, {RECORDINGS_STAMP} FROM recording r JOIN asset a ON a.id = r.asset_id WHERE r.project_id = $1 GROUP BY b ORDER BY b"), &[&project]).await?
+        .iter().map(|r| (r.get(0), r.get(1))).collect()))
 }
 
 // ── Projects, folders, sites ──────────────────────────────────────────
@@ -166,24 +181,56 @@ async fn devices(_: User, State(app): State<App>, Path(project): Path<i64>) -> A
               FROM device d WHERE d.project_id = $1 ORDER BY d.name", &[&project]).await
 }
 
-/// Coordinates come as a pair: the geo model needs both.
-#[derive(Deserialize)]
-struct SiteUpdate { lat: f64, lon: f64, elevation: Option<f64>, notes: Option<String> }
+/// What is left out stays, `null` clears. Coordinates come as a pair: the geo model needs both.
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct SiteUpdate {
+    #[serde(deserialize_with = "given")] lat: Option<Option<f64>>,
+    #[serde(deserialize_with = "given")] lon: Option<Option<f64>>,
+    #[serde(deserialize_with = "given")] elevation: Option<Option<f64>>,
+    #[serde(deserialize_with = "given")] notes: Option<Option<String>>,
+    /// The values this change starts from: refused (409) if one of them is another by now.
+    was: Option<Box<SiteUpdate>>,
+}
+/// Tells `null` from a field that is not there.
+fn given<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<Option<T>>, D::Error> { Option::deserialize(d).map(Some) }
+
+impl SiteUpdate {
+    fn position(&self) -> ApiResult<Option<Option<(f64, f64)>>> {
+        match (self.lat, self.lon) {
+            (None, None) => Ok(None),
+            (Some(None), Some(None)) => Ok(Some(None)),
+            (Some(Some(lat)), Some(Some(lon))) if (-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon) => Ok(Some(Some((lat, lon)))),
+            (Some(Some(_)), Some(Some(_))) => Err(ApiError::BadRequest("lat/lon out of range".into())),
+            _ => Err(ApiError::BadRequest("lat and lon go together".into())),
+        }
+    }
+}
 
 async fn update_site(_: User, State(app): State<App>, Path(id): Path<i64>, Json(s): Json<SiteUpdate>) -> ApiResult<Json<Value>> {
-    if !(-90.0..=90.0).contains(&s.lat) || !(-180.0..=180.0).contains(&s.lon) { return Err(ApiError::BadRequest("lat/lon out of range".into())); }
+    let position = s.position()?;
+    if s.notes.iter().flatten().any(|n| n.contains('\0')) || s.elevation.flatten().is_some_and(|e| !e.is_finite()) { return Err(ApiError::BadRequest("elevation: a number, notes: text".into())); }
     let mut c = app.pool.get().await?;
     let tx = c.transaction().await?;
     // No task is handed out until this is done: none may carry the old position away unseen.
     tx.execute("LOCK TABLE task IN EXCLUSIVE MODE", &[]).await?;
-    let old = tx.query_opt("SELECT lat, lon FROM site WHERE id = $1 FOR UPDATE", &[&id]).await?.ok_or(ApiError::NotFound("site"))?;
+    let old = tx.query_opt("SELECT lat, lon, elevation, notes FROM site WHERE id = $1 FOR UPDATE", &[&id]).await?.ok_or(ApiError::NotFound("site"))?;
+    let (lat, lon, elevation, notes): (Option<f64>, Option<f64>, Option<f64>, Option<String>) = (old.get(0), old.get(1), old.get(2), old.get(3));
+    if let Some(was) = &s.was {
+        if was.lat.is_some_and(|x| x != lat) || was.lon.is_some_and(|x| x != lon) || was.elevation.is_some_and(|x| x != elevation) || was.notes.as_ref().is_some_and(|x| *x != notes) {
+            return Err(ApiError::Conflict("someone else has changed this site in the meantime".into()));
+        }
+    }
+    let old = lat.zip(lon);
+    let new = position.unwrap_or(old);
     // Workers use positions to about 100 m: a smaller correction changes no result.
-    let cell = |lat: f64, lon: f64| ((lat * 1000.0).round() as i64, (lon * 1000.0).round() as i64);
-    if old.get::<_, Option<f64>>(0).zip(old.get(1)).map(|(lat, lon)| cell(lat, lon)) != Some(cell(s.lat, s.lon)) {
+    let cell = |p: Option<(f64, f64)>| p.map(|(lat, lon)| ((lat * 1000.0).round() as i64, (lon * 1000.0).round() as i64));
+    if cell(old) != cell(new) {
         let here: Vec<i64> = tx.query("SELECT id FROM recording WHERE site_id = $1 AND (lat IS NULL OR lon IS NULL)", &[&id]).await?.iter().map(|r| r.get(0)).collect();
         queue::forget_results(&tx, &here, true).await?;
     }
-    tx.execute("UPDATE site SET lat = $2, lon = $3, elevation = COALESCE($4, elevation), notes = COALESCE($5, notes) WHERE id = $1", &[&id, &s.lat, &s.lon, &s.elevation, &s.notes]).await?;
+    tx.execute("UPDATE site SET lat = $2, lon = $3, elevation = $4, notes = $5 WHERE id = $1",
+        &[&id, &new.map(|p| p.0), &new.map(|p| p.1), &s.elevation.unwrap_or(elevation), &s.notes.unwrap_or(notes)]).await?;
     tx.commit().await?;
     one(&c, "site", &format!("{SITE} WHERE s.id = $1"), id).await
 }
@@ -202,13 +249,13 @@ const RECORDINGS: &str = "FROM recording r JOIN asset a ON a.id = r.asset_id
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct RecordingQuery { root: Option<i64>, site: Option<i64>, device: Option<i64>, from_ms: Option<i64>, to_ms: Option<i64>, after: Option<i64>, limit: Option<i64>,
+struct RecordingQuery { root: Option<i64>, site: Option<i64>, device: Option<i64>, from_ms: Option<i64>, to_ms: Option<i64>, after: Option<i64>, before: Option<i64>, limit: Option<i64>,
     /// With what is known about each file from its path and header.
     #[serde(default)]
     meta: bool,
 }
 
-/// Pages: `after` = id of the last row seen.
+/// Pages: `after` = id of the last row seen. `before`, where offered: only ids below it.
 fn page(after: Option<i64>, limit: Option<i64>) -> (i64, i64) { (after.unwrap_or(0), limit.unwrap_or(200).clamp(1, MAX_PAGE)) }
 
 async fn recordings(_: User, State(app): State<App>, Path(project): Path<i64>, Query(q): Query<RecordingQuery>) -> ApiResult<Json<Vec<Value>>> {
@@ -220,8 +267,8 @@ async fn recordings(_: User, State(app): State<App>, Path(project): Path<i64>, Q
     list(&c, &format!(r#"SELECT r.id, r.uid, a.root_id root, a.rel_path path, a.size, a.mtime, a.quick_hash "quickHash", r.duration_s "durationS", r.sample_rate "sampleRate", r.channels,
             r.start_ms "startMs", r.local_offset_min "localOffsetMin", r.header_offset_min "headerOffsetMin", r.wall_ms "wallMs", r.tz, r.site_id site, r.device_id device,
             r.lat, r.lon, r.alt, r.header_error "headerError"{meta}
-            {RECORDINGS} AND r.id > $8 ORDER BY r.id LIMIT $9"#),
-        &[&project, &None::<Vec<i64>>, &v(q.root), &v(q.site), &v(q.device), &q.from_ms, &q.to_ms, &after, &limit]).await
+            {RECORDINGS} AND r.id > $8 AND ($10::bigint IS NULL OR r.id < $10) ORDER BY r.id LIMIT $9"#),
+        &[&project, &None::<Vec<i64>>, &v(q.root), &v(q.site), &v(q.device), &q.from_ms, &q.to_ms, &after, &limit, &q.before]).await
 }
 
 /// Where the file of a recording is.

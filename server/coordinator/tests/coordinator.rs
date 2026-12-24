@@ -440,6 +440,19 @@ async fn a_new_position_of_a_site_drops_what_the_location_filter_decided() {
     for r in recs(&t) { s.deliver(&t, r, 1).await; }
     s.birdnet(p, json!({})).await;
     assert_eq!(recs(&s.claim("w1", "M").await).len(), 2, "only that site is computed again");
+
+    // single fields; what is left out stays, null clears, coordinates only as a pair
+    let patch = async |body: Value| s.call(&s.user, Method::PATCH, &format!("/sites/{site}"), body).await;
+    let (_, v) = patch(json!({"notes": "pond"})).await;
+    assert_eq!((v["lat"].as_f64(), v["notes"].as_str()), (Some(47.0), Some("pond")));
+    for bad in [json!({"lat": 1.0}), json!({"lat": 1.0, "lon": null}), json!({"lat": 91.0, "lon": 1.0}), json!({"name": "x"})] { assert!(patch(bad.clone()).await.0.is_client_error(), "{bad}"); }
+    assert_eq!(patch(json!({"notes": "x", "was": {"notes": "lake"}})).await.0, 409);
+    let (_, v) = patch(json!({"notes": null, "was": {"notes": "pond", "lat": 47.0, "elevation": null}})).await;
+    assert_eq!((v["notes"].clone(), v["lat"].as_f64()), (Value::Null, Some(47.0)));
+    s.lose_leases().await;
+    patch(json!({"lat": null, "lon": null})).await;
+    let t = s.claim("w1", "M").await;
+    assert!(recs(&t).iter().any(|r| r["lat"].is_null()), "{t}");
     s.done().await;
 }
 
@@ -493,6 +506,7 @@ impl LiteClient {
 impl aw_catalog::server::Remote for LiteClient {
     fn get(&self, path: &str) -> aw_catalog::Result<Vec<u8>> { self.send(self.http.get(format!("{}{path}", self.base))) }
     fn post(&self, path: &str, body: &Value) -> aw_catalog::Result<Vec<u8>> { self.send(self.http.post(format!("{}{path}", self.base)).json(body)) }
+    fn patch(&self, path: &str, body: &Value) -> aw_catalog::Result<Vec<u8>> { self.send(self.http.patch(format!("{}{path}", self.base)).json(body)) }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -515,6 +529,11 @@ async fn a_client_keeps_a_copy() {
 
     let r = copy().await;
     assert_eq!((r.new, r.results), (5, 0));
+    // the list in parts: what one part says is what the ids in it are
+    let blocks = s.get(&format!("/projects/{p}/recordings/blocks")).await;
+    assert_eq!((blocks[0][0].clone(), blocks[0][1].clone()), (json!(0), s.get(&format!("/projects/{p}/state")).await["recordings"].clone()));
+    let all = s.get(&format!("/projects/{p}/recordings")).await;
+    assert_eq!(s.get(&format!("/projects/{p}/recordings?before={}", all[2]["id"])).await.as_array().unwrap().len(), 2);
     assert_eq!(get("SELECT group_concat(x) FROM (SELECT s.name || ' ' || r.duration_s || ' ' || r.start_ms x FROM recording r JOIN site s ON s.id = r.site_id ORDER BY r.start_ms LIMIT 2)"),
         "S1 1.0 1714518000000,S2 1.0 1714518060000");
     assert!(copy().await.is_empty());
@@ -548,6 +567,22 @@ async fn a_client_keeps_a_copy() {
     assert_eq!((r.new, r.changed, r.missing, r.dropped), (0, 1, 1, 2), "{r:?}");
     assert_eq!(get("SELECT group_concat(name || ':' || COALESCE(lat, '-')) FROM (SELECT name, lat FROM site ORDER BY name)"), "S1:-,S2:51.9");
     assert_eq!(get("SELECT CAST(COUNT(*) AS TEXT) FROM run_coverage"), "2", "changed: 1, new position: 2 of 5; the missing file keeps its own");
+    assert!(copy().await.is_empty());
+
+    // a position set in Lite goes to the server, which drops what the location filter decided there
+    s.birdnet(p, json!({})).await;
+    let task = s.claim("w1", "BirdNET").await;
+    for r in recs(&task) { s.deliver(&task, r, 0).await; }
+    copy().await;
+    let run: i64 = get("SELECT CAST(id AS TEXT) FROM run").parse().unwrap();
+    let todo = || { let c = cat.lock().unwrap(); let all: Vec<i64> = c.conn.prepare("SELECT r.id FROM recording r JOIN asset a ON a.id = r.asset_id WHERE a.status = 'ok'").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect(); aw_catalog::runs::uncovered(&c, run, &all).unwrap().len() };
+    assert_eq!(todo(), 0, "places are noted alike on both sides");
+    cat.lock().unwrap().conn.execute("UPDATE site SET lat = 48.0, lon = 11.0, notes = 'ridge' WHERE name = 'S2'", []).unwrap();
+    assert_eq!(todo(), 2);
+    let r = copy().await;
+    assert_eq!((r.sites_sent, r.dropped, r.notes.len()), (1, 2, 0), "{r:?}");
+    let there = s.get(&format!("/projects/{p}/sites")).await[1].clone();
+    assert_eq!((there["lat"].as_f64(), there["notes"].as_str()), (Some(48.0), Some("ridge")));
     assert!(copy().await.is_empty());
     s.done().await;
 }

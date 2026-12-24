@@ -183,6 +183,7 @@ export class ServerDialog {
                 : `<button class="btn btn--primary" data-act="srv-projects"${off}>Show projects</button>`}</div>
             <p class="lib-import-status" role="status">${esc(this.#status)}</p>
             <p class="lib-hint">Recordings, sites and results are copied into this project and kept up to date while Lite runs; the audio stays on the server.
+              Coordinates, elevation and notes of a site that you change here change there, too, for everyone.
               Your labels and decisions stay in this project: they are not sent to the server.</p>
           </div>
           <div class="lib-import-preview lib-online"></div>`;

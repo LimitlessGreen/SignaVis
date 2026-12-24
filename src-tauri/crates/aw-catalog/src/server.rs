@@ -7,7 +7,7 @@
 //!
 //! The server is right about what it knows, but only speaks up when it changes: a row is written again
 //! only if the server's row differs from the one seen last, so edits made here stay. Rows are matched by
-//! `uid`. Runs have the same key on both sides: what the server computed is not computed here again, and
+//! `uid`. What is changed here about a site (position, elevation, notes) is sent to the server. Runs have the same key on both sides: what the server computed is not computed here again, and
 //! results computed here are not replaced.
 
 use crate::{Catalog, Result, new_uid, now_ms, runs, sources};
@@ -20,7 +20,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Audio fetched from servers, below the project folder; one folder per root.
 pub const CACHE_DIR: &str = ".signavis/server";
-const PAGE: usize = 1000;
+/// The server gives a stamp for every this many ids of recordings.
+pub const BLOCK: i64 = 1000;
 const COVERAGE_PAGE: usize = 50_000;
 /// Recordings per request for results; the server takes up to 200.
 const RESULTS: usize = 50;
@@ -32,6 +33,7 @@ pub(crate) const LOCAL_ONLY: &str = "root_id NOT IN (SELECT root_id FROM server_
 pub trait Remote {
     fn get(&self, path: &str) -> Result<Vec<u8>>;
     fn post(&self, path: &str, body: &serde_json::Value) -> Result<Vec<u8>>;
+    fn patch(&self, path: &str, body: &serde_json::Value) -> Result<Vec<u8>>;
 }
 
 fn read<T: DeserializeOwned>(body: Vec<u8>) -> Result<T> {
@@ -136,8 +138,10 @@ pub fn connect(cat: &Catalog, address: &str, state: &State, mount: Option<&str>,
     if let Some((id, _)) = known {
         cat.conn.execute("UPDATE server_link SET address = ?2, project = ?3, name = ?4, mounts_json = ?5, active = 1, last_error = NULL WHERE id = ?1",
             params![id, address, state.id, state.name, m])?;
-        // connecting again also brings back runs that were deleted here
+        // connecting again compares everything anew and also brings back runs that were deleted here
         cat.conn.execute("DELETE FROM server_run WHERE link_id = ?1 AND run_id IS NULL", [id])?;
+        cat.conn.execute("DELETE FROM server_block WHERE link_id = ?1", [id])?;
+        cat.conn.execute("UPDATE server_link SET recordings_stamp = NULL WHERE id = ?1", [id])?;
         return Ok(id);
     }
     cat.conn.execute("INSERT INTO server_link(address, project, project_uid, name, mounts_json, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -227,9 +231,45 @@ pub struct Report {
     /// Jobs waiting or running on the server.
     pub open_jobs: i64,
     pub cancelled: bool,
+    /// Sites whose changes were sent to the server, and those that changed there.
+    pub sites_sent: usize,
+    pub sites_changed: usize,
+    /// What the user should know: changes that were not taken over.
+    pub notes: Vec<String>,
 }
 impl Report {
-    pub fn is_empty(&self) -> bool { self.new + self.changed + self.missing + self.results + self.dropped == 0 }
+    pub fn is_empty(&self) -> bool { self.new + self.changed + self.missing + self.results + self.dropped + self.sites_sent + self.sites_changed + self.notes.len() == 0 }
+}
+
+/// What is kept the same on both sides about a site. Names come from the folders.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+struct SiteValues { position: Option<(f64, f64)>, elevation: Option<f64>, notes: Option<String> }
+impl SiteValues {
+    fn there(s: &RemoteSite) -> Self { Self { position: s.lat.zip(s.lon), elevation: s.elevation, notes: s.notes.clone() } }
+    fn here(conn: &Connection, id: i64) -> Result<Self> {
+        Ok(conn.prepare_cached("SELECT lat, lon, elevation, notes FROM site WHERE id = ?1")?
+            .query_row([id], |r| Ok(Self { position: r.get::<_, Option<f64>>(0)?.zip(r.get(1)?), elevation: r.get(2)?, notes: r.get(3)? }))?)
+    }
+    /// Those of these values that are not in `other`, as the server takes them.
+    fn without(&self, other: &Self) -> serde_json::Map<String, serde_json::Value> {
+        let mut m = serde_json::Map::new();
+        if self.position != other.position {
+            m.insert("lat".into(), self.position.map(|p| p.0).into());
+            m.insert("lon".into(), self.position.map(|p| p.1).into());
+        }
+        if self.elevation != other.elevation { m.insert("elevation".into(), self.elevation.into()); }
+        if self.notes != other.notes { m.insert("notes".into(), self.notes.clone().into()); }
+        m
+    }
+}
+
+/// One field of a site after both sides may have changed it since `seen` (there, here): the value
+/// that holds now, and whether a change made here gives way.
+fn settle<T: PartialEq + Clone>(there: &T, here: &T, seen: (&T, &T)) -> (T, bool) {
+    match (there != seen.0, here != seen.1) {
+        (true, changed_here) => (there.clone(), changed_here && here != there && here != seen.0),
+        (false, _) => (here.clone(), false),
+    }
 }
 
 /// How far a copy is: `what` is "recordings" or "results".
@@ -251,10 +291,15 @@ impl Sync<'_> {
     pub fn run(&self, progress: &mut dyn FnMut(Step)) -> Result<Report> {
         let (project, uid, stamp): (i64, String, Option<String>) = self.with(|c| Ok(c.conn.query_row(
             "SELECT project, project_uid, recordings_stamp FROM server_link WHERE id = ?1", [self.link], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?))?;
-        let state: State = read(self.remote.get(&format!("/projects/{project}/state"))?)?;
-        if state.uid != uid { return Err("The server has another project under this number now: connect again.".into()); }
-        let mut rep = Report { open_jobs: state.open_jobs, ..Default::default() };
-        let frame = self.with(|c| self.frame(c, &state))?;
+        let state = || -> Result<State> { read(self.remote.get(&format!("/projects/{project}/state"))?) };
+        let mut now = state()?;
+        if now.uid != uid { return Err("The server has another project under this number now: connect again.".into()); }
+        let mut rep = Report::default();
+        // A new position drops results there: look again.
+        if self.send_sites(&now, &mut rep)? { now = state()?; }
+        let state = now;
+        rep.open_jobs = state.open_jobs;
+        let frame = self.with(|c| self.frame(c, &state, &mut rep))?;
         if stamp.as_deref() != Some(&state.recordings) && !self.recordings(&state, frame, &mut rep, progress)? { return Ok(Report { cancelled: true, ..rep }); }
         for run in &state.runs {
             if !self.results(run, &mut rep, progress)? { return Ok(Report { cancelled: true, ..rep }); }
@@ -265,8 +310,47 @@ impl Sync<'_> {
     fn with<T>(&self, f: impl FnOnce(&mut Catalog) -> Result<T>) -> Result<T> { f(&mut *self.cat.lock().map_err(|e| e.to_string())?) }
     fn stopped(&self) -> bool { self.cancel.load(Ordering::SeqCst) }
 
+    /// Send what was changed here about sites since the last time. True: something was sent.
+    fn send_sites(&self, state: &State, rep: &mut Report) -> Result<bool> {
+        for s in &state.sites {
+            let there = SiteValues::there(s);
+            let todo = self.with(|c| {
+                let known: Option<(i64, Option<String>, Option<String>)> = c.conn.query_row("SELECT site_id, there_json, here_json FROM server_site WHERE link_id = ?1 AND remote_id = ?2", [self.link, s.id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
+                let Some((id, Some(t), Some(h))) = known else { return Ok(None) };
+                let (seen_there, seen_here): (SiteValues, SiteValues) = (serde_json::from_str(&t)?, serde_json::from_str(&h)?);
+                let here = SiteValues::here(&c.conn, id)?;
+                // Only what changed here and not there; the rest is settled when the server's values are taken over.
+                let mut send = there.clone();
+                if here.position != seen_here.position && there.position == seen_there.position { send.position = here.position; }
+                if here.elevation != seen_here.elevation && there.elevation == seen_there.elevation { send.elevation = here.elevation; }
+                if here.notes != seen_here.notes && there.notes == seen_there.notes { send.notes = here.notes; }
+                Ok((send != there).then_some((id, send)))
+            })?;
+            let Some((id, send)) = todo else { continue };
+            let mut body = send.without(&there);
+            body.insert("was".into(), there.without(&send).into());
+            if let Err(e) = self.remote.patch(&format!("/sites/{}", s.id), &body.into()) {
+                rep.notes.push(format!("{}: the change was not sent to the server ({e})", s.name));
+                continue;
+            }
+            rep.sites_sent += 1;
+            self.with(|c| {
+                // What was sent is now the same on both sides; anything else keeps the state it was compared at.
+                let (t, h): (String, String) = c.conn.query_row("SELECT there_json, here_json FROM server_site WHERE link_id = ?1 AND remote_id = ?2 AND site_id = ?3", [self.link, s.id, id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                let (mut t, mut h): (SiteValues, SiteValues) = (serde_json::from_str(&t)?, serde_json::from_str(&h)?);
+                if send.position != there.position { t.position = send.position; h.position = send.position; }
+                if send.elevation != there.elevation { t.elevation = send.elevation; h.elevation = send.elevation; }
+                if send.notes != there.notes { t.notes = send.notes.clone(); h.notes = send.notes.clone(); }
+                c.conn.execute("UPDATE server_site SET there_json = ?3, here_json = ?4 WHERE link_id = ?1 AND remote_id = ?2", params![self.link, s.id, serde_json::to_string(&t)?, serde_json::to_string(&h)?])?;
+                Ok(())
+            })?;
+        }
+        Ok(rep.sites_sent > 0)
+    }
+
     /// Folders, and what changed about sites and recorders known here.
-    fn frame(&self, cat: &mut Catalog, state: &State) -> Result<Frame> {
+    fn frame(&self, cat: &mut Catalog, state: &State, rep: &mut Report) -> Result<Frame> {
         let tx = cat.conn.transaction()?;
         let mount = mounts(&tx.query_row("SELECT mounts_json FROM server_link WHERE id = ?1", [self.link], |r| r.get::<_, String>(0))?).remove(self.machine);
         tx.execute("UPDATE server_link SET name = ?2 WHERE id = ?1", params![self.link, state.name])?;
@@ -293,48 +377,63 @@ impl Sync<'_> {
             let source = sources::ensure(&tx, id, sources::Kind::Server, "server", &name, None)?;
             frame.roots.insert(r.id, Root { id, source, batch: None, cache: mount.is_none().then_some(dir) });
         }
-        for s in &state.sites { frame.refresh_site(&tx, s)?; }
+        for s in &state.sites { rep.sites_changed += usize::from(frame.refresh_site(&tx, s, &mut rep.notes)?); }
         for d in &state.devices { frame.refresh_device(&tx, d)?; }
         tx.commit()?;
         Ok(frame)
     }
 
-    /// All recordings, page by page. False: cancelled.
+    /// Recordings, one block of ids at a time and only blocks that changed. False: cancelled.
     fn recordings(&self, state: &State, mut frame: Frame, rep: &mut Report, progress: &mut dyn FnMut(Step)) -> Result<bool> {
-        let total = state.recordings.split(':').next().and_then(|n| n.parse().ok()).unwrap_or(0);
-        let (mut after, mut seen) = (0i64, HashSet::new());
-        loop {
+        let done = self.blocks(state, &mut frame, rep, progress);
+        // Clock periods set here for a recorder also hold for its new recordings, however far the copy came.
+        let mut used: Vec<i64> = frame.used_devices.iter().copied().collect();
+        used.sort_unstable();
+        self.with(|c| crate::clock::reapply_device_clocks(c, &used).map(|_| ()))?;
+        done
+    }
+
+    fn blocks(&self, state: &State, frame: &mut Frame, rep: &mut Report, progress: &mut dyn FnMut(Step)) -> Result<bool> {
+        let there: Vec<(i64, String)> = read(self.remote.get(&format!("/projects/{}/recordings/blocks", state.id))?)?;
+        let mut known: HashMap<i64, String> = self.with(|c| Ok(c.conn.prepare("SELECT block, stamp FROM server_block WHERE link_id = ?1")?
+            .query_map([self.link], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<std::result::Result<_, _>>()?))?;
+        let todo: Vec<(i64, String)> = there.into_iter().filter(|(b, stamp)| known.remove(b).as_ref() != Some(stamp)).collect();
+        // Left in `known`: blocks without any recording now.
+        let gone = known.into_keys().map(|b| (b, None));
+        let count = |stamp: &str| stamp.split(':').next().and_then(|n| n.parse().ok()).unwrap_or(0usize);
+        let (mut done, total, mut complete) = (0, todo.iter().map(|t| count(&t.1)).sum(), true);
+        for (block, stamp) in todo.into_iter().map(|(b, s)| (b, Some(s))).chain(gone) {
             if self.stopped() { return Ok(false); }
-            progress(Step { what: "recordings", done: seen.len().min(total), total });
-            let page: Vec<RemoteRecording> = read(self.remote.get(&format!("/projects/{}/recordings?meta=true&limit={PAGE}&after={after}", state.id))?)?;
-            let Some(last) = page.last() else { break };
-            after = last.id;
+            progress(Step { what: "recordings", done, total });
+            let (first, end) = (block * BLOCK, (block + 1) * BLOCK);
+            let rows: Vec<RemoteRecording> = match &stamp {
+                Some(_) => read(self.remote.get(&format!("/projects/{}/recordings?meta=true&limit={BLOCK}&after={}&before={end}", state.id, first - 1))?)?,
+                None => vec![],
+            };
+            done += stamp.as_deref().map_or(0, count);
             self.with(|c| {
                 let tx = c.conn.transaction()?;
-                for r in &page {
-                    match frame.put(&tx, r)? { Put::New => rep.new += 1, Put::Changed => rep.changed += 1, Put::Refused => rep.refused += 1, Put::Same => {} }
-                    seen.insert(r.id);
+                let mut whole = true;
+                for r in &rows {
+                    match frame.put(&tx, r)? { Put::New => rep.new += 1, Put::Changed => rep.changed += 1, Put::Refused => rep.refused += 1, Put::Same => {} Put::Later => whole = false }
+                }
+                let seen: HashSet<i64> = rows.iter().map(|r| r.id).collect();
+                let here: Vec<(i64, i64)> = tx.prepare_cached("SELECT x.remote_id, r.asset_id FROM server_recording x JOIN recording r ON r.id = x.recording_id JOIN asset a ON a.id = r.asset_id
+                                                               WHERE x.link_id = ?1 AND x.remote_id >= ?2 AND x.remote_id < ?3 AND a.status != 'missing'")?
+                    .query_map([self.link, first, end], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<std::result::Result<_, _>>()?;
+                for (_, asset) in here.iter().filter(|(remote, _)| !seen.contains(remote)) {
+                    rep.missing += tx.execute("UPDATE asset SET status = 'missing' WHERE id = ?1", [asset])?;
+                }
+                match &stamp {
+                    Some(s) if whole => { tx.execute("INSERT OR REPLACE INTO server_block(link_id, block, stamp) VALUES (?1, ?2, ?3)", params![self.link, block, s])?; }
+                    Some(_) => complete = false,
+                    None => { tx.execute("DELETE FROM server_block WHERE link_id = ?1 AND block = ?2", [self.link, block])?; }
                 }
                 tx.commit()?;
                 Ok(())
             })?;
-            if page.len() < PAGE { break; }
         }
-        self.with(|c| {
-            let tx = c.conn.transaction()?;
-            let known: Vec<(i64, i64)> = tx.prepare("SELECT x.remote_id, r.asset_id FROM server_recording x JOIN recording r ON r.id = x.recording_id JOIN asset a ON a.id = r.asset_id
-                                                    WHERE x.link_id = ?1 AND a.status != 'missing'")?
-                .query_map([self.link], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<std::result::Result<_, _>>()?;
-            for (_, asset) in known.iter().filter(|(remote, _)| !seen.contains(remote)) {
-                rep.missing += tx.execute("UPDATE asset SET status = 'missing' WHERE id = ?1", [asset])?;
-            }
-            tx.execute("UPDATE server_link SET recordings_stamp = ?2 WHERE id = ?1", params![self.link, state.recordings])?;
-            tx.commit()?;
-            // Clock periods set here for a recorder also hold for its new recordings.
-            let mut used: Vec<i64> = frame.used_devices.iter().copied().collect();
-            used.sort_unstable();
-            crate::clock::reapply_device_clocks(c, &used)
-        })?;
+        if complete { self.with(|c| { c.conn.execute("UPDATE server_link SET recordings_stamp = ?2 WHERE id = ?1", params![self.link, state.recordings])?; Ok(()) })?; }
         Ok(true)
     }
 
@@ -424,7 +523,9 @@ fn insert_root(conn: &Connection, uid: &str, name: &str) -> Result<i64> {
 }
 
 struct Root { id: i64, source: i64, batch: Option<i64>, cache: Option<PathBuf> }
-enum Put { New, Changed, Same, Refused }
+enum Put { New, Changed, Same, Refused,
+    /// Its folder, site or recorder came after the state was read: the next time.
+    Later }
 
 /// The surroundings of recordings, server ids to local ones.
 struct Frame {
@@ -444,13 +545,40 @@ impl Frame {
             .query_row([self.link, remote], |r| Ok((r.get(0)?, r.get(1)?))).optional()?)
     }
 
-    fn refresh_site(&self, conn: &Connection, s: &RemoteSite) -> Result<()> {
+    /// Take over what changed there; it also wins over a change made here at the same time. True: something is different here now.
+    fn refresh_site(&self, conn: &Connection, s: &RemoteSite, notes: &mut Vec<String>) -> Result<bool> {
         let stamp = stamp_of(s);
-        let Some((id, old)) = self.known(conn, "site", s.id)? else { return Ok(()) };
-        if old == stamp { return Ok(()); }
-        conn.execute("UPDATE site SET lat = COALESCE(?2, lat), lon = COALESCE(?3, lon), elevation = COALESCE(?4, elevation), notes = COALESCE(?5, notes) WHERE id = ?1",
-            params![id, s.lat, s.lon, s.elevation, s.notes])?;
-        conn.execute("UPDATE server_site SET stamp = ?3 WHERE link_id = ?1 AND remote_id = ?2", params![self.link, s.id, stamp])?;
+        let Some((id, old)) = self.known(conn, "site", s.id)? else { return Ok(false) };
+        let seen: (Option<String>, Option<String>) = conn.query_row("SELECT there_json, here_json FROM server_site WHERE link_id = ?1 AND remote_id = ?2", [self.link, s.id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        if old == stamp && seen.0.is_some() { return Ok(false); }
+        let there = SiteValues::there(s);
+        let here = SiteValues::here(conn, id)?;
+        if old == stamp { return self.mark_site(conn, s, &here).map(|_| false); }
+        // Compared for the first time: nothing counts as changed here.
+        let seen = match seen { (Some(t), Some(h)) => (serde_json::from_str(&t)?, serde_json::from_str(&h)?), _ => (SiteValues::default(), here.clone()) };
+        let (position, p) = settle(&there.position, &here.position, (&seen.0.position, &seen.1.position));
+        let (elevation, e) = settle(&there.elevation, &here.elevation, (&seen.0.elevation, &seen.1.elevation));
+        let (text, n) = settle(&there.notes, &here.notes, (&seen.0.notes, &seen.1.notes));
+        let mut lost = Vec::new();
+        if p { lost.push(format!("coordinates {}", here.position.map_or("none".into(), |(a, b)| format!("{a}, {b}")))); }
+        if e { lost.push(format!("elevation {}", here.elevation.map_or("none".into(), |e| e.to_string()))); }
+        if n { lost.push(format!("notes “{}”", here.notes.as_deref().unwrap_or(""))); }
+        if !lost.is_empty() { notes.push(format!("{}: also changed on the server, whose values hold. Replaced here: {}", s.name, lost.join(", "))); }
+        let now = SiteValues { position, elevation, notes: text.clone() };
+        conn.execute("UPDATE site SET lat = ?2, lon = ?3, elevation = ?4, notes = ?5 WHERE id = ?1", params![id, position.map(|p| p.0), position.map(|p| p.1), elevation, text])?;
+        // A field that changed only here since keeps its old mark and is sent the next time.
+        let mark = SiteValues {
+            position: if there.position == seen.0.position { seen.1.position } else { position },
+            elevation: if there.elevation == seen.0.elevation { seen.1.elevation } else { elevation },
+            notes: if there.notes == seen.0.notes { seen.1.notes } else { text },
+        };
+        self.mark_site(conn, s, &mark)?;
+        Ok(now != here)
+    }
+    /// Remember both sides' values as compared.
+    fn mark_site(&self, conn: &Connection, s: &RemoteSite, here: &SiteValues) -> Result<()> {
+        conn.execute("UPDATE server_site SET stamp = ?3, there_json = ?4, here_json = ?5 WHERE link_id = ?1 AND remote_id = ?2",
+            params![self.link, s.id, stamp_of(s), serde_json::to_string(&SiteValues::there(s))?, serde_json::to_string(here)?])?;
         Ok(())
     }
     fn refresh_device(&self, conn: &Connection, d: &RemoteDevice) -> Result<()> {
@@ -481,7 +609,7 @@ impl Frame {
             // a pair: never one coordinate from here and one from there
             conn.execute("UPDATE site SET lat = ?2, lon = ?3 WHERE id = ?1 AND (lat IS NULL OR lon IS NULL)", params![id, s.lat, s.lon])?;
             conn.execute("UPDATE site SET elevation = COALESCE(elevation, ?2), notes = COALESCE(notes, ?3) WHERE id = ?1", params![id, s.elevation, s.notes])?;
-            conn.execute("UPDATE server_site SET stamp = ?3 WHERE link_id = ?1 AND remote_id = ?2", params![self.link, s.id, stamp_of(s)])?;
+            self.mark_site(conn, s, &SiteValues::here(conn, id)?)?;
         }
         Ok(Some(id))
     }
@@ -507,10 +635,10 @@ impl Frame {
                 return Ok(if n > 0 { Put::Changed } else { Put::Same });
             }
         }
+        if !self.roots.contains_key(&r.root) || r.site.is_some_and(|s| !self.sites.contains_key(&s)) || r.device.is_some_and(|d| !self.devices.contains_key(&d)) { return Ok(Put::Later); }
         let (site, device) = (self.site(conn, r.site)?, self.device(conn, r.device)?);
         self.used_devices.extend(device);
-        // The folder came after the state was read: the next time.
-        let Some(root) = self.roots.get_mut(&r.root) else { return Ok(Put::Same) };
+        let Some(root) = self.roots.get_mut(&r.root) else { return Ok(Put::Later) };
         let here = match &linked { Some((id, _)) => Some(*id), None => conn.query_row("SELECT id FROM recording WHERE uid = ?1", [&r.uid], |x| x.get(0)).optional()? };
         let (id, new) = match here {
             Some(id) => {
@@ -579,7 +707,7 @@ mod tests {
 
     /// A server with one folder, whose answers the test sets.
     #[derive(Default)]
-    struct Fake { site: RefCell<Value>, recs: RefCell<Vec<Value>>, results: RefCell<Vec<(i64, i64, Value)>>, asked: RefCell<Vec<String>> }
+    struct Fake { patched: RefCell<Vec<Value>>, site: RefCell<Value>, recs: RefCell<Vec<Value>>, results: RefCell<Vec<(i64, i64, Value)>>, asked: RefCell<Vec<String>> }
 
     impl Fake {
         fn rec(&self, id: i64, path: &str) {
@@ -600,14 +728,31 @@ mod tests {
                 json!({"id": 3, "uid": "p", "name": "Owls", "roots": [{"id": 1, "uid": "o", "name": "NAS", "path": "rec"}], "sites": [*self.site.borrow()], "devices": [],
                     "recordings": format!("{}:{}", self.recs.borrow().len(), stamp_of(&*self.recs.borrow())), "openJobs": 0,
                     "runs": [{"id": 5, "uid": "run-1", "kind": "inference", "model": "BirdNET", "modelVersion": null, "paramsJson": "{\"geo\":0.03}", "createdAt": 9, "stamp": stamp_of(&*self.results.borrow())}]})
+            } else if path.ends_with("/blocks") {
+                let mut blocks: BTreeMap<i64, Vec<Value>> = BTreeMap::new();
+                for r in self.recs.borrow().iter() { blocks.entry(r["id"].as_i64().unwrap() / BLOCK).or_default().push(r.clone()); }
+                json!(blocks.iter().map(|(b, r)| (b, format!("{}:{}", r.len(), stamp_of(r)))).collect::<Vec<_>>())
+            } else if path.contains("/recordings?") {
+                let num = |key: &str| path.split(key).nth(1).unwrap().split('&').next().unwrap().parse::<i64>().unwrap();
+                let (after, before) = (num("after="), num("before="));
+                json!(self.recs.borrow().iter().filter(|r| (after + 1..before).contains(&r["id"].as_i64().unwrap())).collect::<Vec<_>>())
             } else if path.contains("/coverage") {
                 json!(self.results.borrow().iter().map(|r| (r.0, r.1)).collect::<Vec<_>>())
-            } else { json!(*self.recs.borrow()) };
+            } else { panic!("{path}") };
             Ok(serde_json::to_vec(&v)?)
         }
         fn post(&self, _: &str, body: &Value) -> Result<Vec<u8>> {
             let ids: Vec<i64> = serde_json::from_value(body["recordings"].clone())?;
-            Ok(serde_json::to_vec(&self.results.borrow().iter().filter(|r| ids.contains(&r.0)).map(|r| json!({"recording": r.0, "doneAt": r.1, "detections": r.2})).collect::<Vec<_>>())?)
+            Ok(serde_json::to_vec(&self.results.borrow().iter().filter(|r| ids.contains(&r.0)).map(|r| json!({"recording": r.0, "doneAt": r.1,
+                "lat": self.site.borrow()["lat"], "lon": self.site.borrow()["lon"], "startMs": 1000 * r.0, "localOffsetMin": 60, "detections": r.2})).collect::<Vec<_>>())?)
+        }
+        fn patch(&self, path: &str, body: &Value) -> Result<Vec<u8>> {
+            assert_eq!(path, "/sites/7");
+            self.patched.borrow_mut().push(body.clone());
+            let mut site = self.site.borrow_mut();
+            for (k, v) in body["was"].as_object().unwrap() { if site[k] != *v { return Err("409".into()); } }
+            for (k, v) in body.as_object().unwrap().iter().filter(|x| x.0 != "was") { site[k] = v.clone(); }
+            Ok(serde_json::to_vec(&*site)?)
         }
     }
 
@@ -641,6 +786,14 @@ mod tests {
             "Moor 51.0 1000 Owls: NAS");
         assert!(c.sync().is_empty());
         assert_eq!(*c.fake.asked.borrow(), ["/projects/3/state"], "nothing changed: one small request");
+        // and only the part of the list where something did
+        c.fake.rec(5001, "far.wav");
+        assert_eq!(c.sync().new, 1);
+        assert_eq!(c.fake.asked.borrow()[1..], ["/projects/3/recordings/blocks", "/projects/3/recordings?meta=true&limit=1000&after=4999&before=6000"]);
+        c.fake.recs.borrow_mut().pop();
+        assert_eq!(c.sync().missing, 1);
+        assert_eq!(c.fake.asked.borrow()[1..], ["/projects/3/recordings/blocks"], "a part without any recording is not asked for");
+        assert!(c.sync().is_empty());
         // the server computed one again
         c.fake.result(2, 200, 0.9);
         let r = c.sync();
@@ -653,7 +806,7 @@ mod tests {
         assert_eq!(c.get::<i64>("SELECT COUNT(*) FROM detection"), 1);
         // sources, for the Origin filter and "Last import"
         let s = &sources::list(&c.cat.lock().unwrap()).unwrap()[0];
-        assert_eq!((s.kind.as_str(), s.recordings, s.last_import_recordings), ("server", 2, 2));
+        assert_eq!((s.kind.as_str(), s.recordings, s.last_import_recordings), ("server", 3, 1));
     }
 
     #[test]
@@ -667,7 +820,9 @@ mod tests {
         c.sql("UPDATE recording SET start_ms = 5 WHERE uid = 'r1'; UPDATE recording SET lat = 1.0, lon = 2.0, pos_origin = 'manual' WHERE uid = 'r2';
                INSERT INTO meta(recording_id, key, value, origin) SELECT id, 'weather', 'rain', 'manual' FROM recording;");
         let r2: i64 = c.get("SELECT id FROM recording WHERE uid = 'r2'");
+        let r1: i64 = c.get("SELECT id FROM recording WHERE uid = 'r1'");
         let run: i64 = c.get("SELECT id FROM run");
+        assert_eq!(runs::uncovered(&c.cat.lock().unwrap(), run, &[r1, r2]).unwrap(), [r1, r2], "computed there for another position than the one here");
         runs::store_results(&mut c.cat.lock().unwrap(), run, r2, &[]).unwrap();
         c.fake.rec(3, "c.wav");
         c.fake.recs.borrow_mut()[1]["durationS"] = json!(61.0);
@@ -686,6 +841,58 @@ mod tests {
         assert_eq!(c.sync().results, 0);
         connect(&c.cat.lock().unwrap(), "http://server", &read(c.fake.get("/state").unwrap()).unwrap(), None, "m").unwrap();
         assert_eq!(c.sync().results, 2);
+    }
+
+    #[test]
+    fn changes_of_a_site_go_both_ways() {
+        let c = Copy::new(Catalog::open_in_memory().unwrap());
+        c.sync();
+        let sent = || std::mem::take(&mut *c.fake.patched.borrow_mut());
+        let here = || c.get::<String>("SELECT COALESCE(lat || ' ' || lon, '-') || ' ' || COALESCE(elevation, '-') || ' ' || COALESCE(notes, '-') FROM site");
+        assert!(c.sync().is_empty() && sent().is_empty());
+        c.sql("UPDATE site SET lat = 51.5, notes = 'at the pond', name = 'Pond'");
+        let r = c.sync();
+        assert_eq!((r.sites_sent, r.notes.len()), (1, 0));
+        assert_eq!(sent(), [json!({"lat": 51.5, "lon": 8.0, "notes": "at the pond", "was": {"lat": 51.0, "lon": 8.0, "notes": null}})], "a name is no change: it comes from the folder");
+        assert!(c.sync().is_empty() && sent().is_empty(), "sent once");
+        // different fields on both sides: both hold
+        c.sql("UPDATE site SET elevation = 80");
+        c.fake.site.borrow_mut()["notes"] = json!("moved 3 May");
+        let r = c.sync();
+        assert_eq!((r.sites_sent, r.sites_changed, sent().len(), here().as_str()), (1, 1, 1, "51.5 8.0 80.0 moved 3 May"));
+        // the same field: the server's holds, and it is said what was here
+        c.sql("UPDATE site SET lat = 1.0, lon = 2.0");
+        c.fake.site.borrow_mut()["lat"] = json!(52.0);
+        let r = c.sync();
+        assert_eq!((r.sites_sent, r.notes), (0, vec!["Moor: also changed on the server, whose values hold. Replaced here: coordinates 1, 2".to_string()]));
+        assert_eq!(here(), "52.0 8.0 80.0 moved 3 May");
+        // cleared there, cleared here
+        c.fake.site.borrow_mut()["notes"] = Value::Null;
+        c.sync();
+        c.sql("UPDATE site SET lat = NULL, lon = NULL");
+        c.sync();
+        assert_eq!((here().as_str(), &sent()[..]), ("- 80.0 -", &[json!({"lat": null, "lon": null, "was": {"lat": 52.0, "lon": 8.0}})][..]));
+        assert!(c.sync().is_empty());
+        // changed there between reading and sending: nothing is overwritten
+        c.sql("UPDATE site SET elevation = 90");
+        let state: State = read(c.fake.get("/state").unwrap()).unwrap();
+        c.fake.site.borrow_mut()["elevation"] = json!(70.0);
+        let mut rep = Report::default();
+        assert!(!Sync { cat: &c.cat, link: c.link, remote: &c.fake, project_dir: &c.dir, machine: "m", cancel: &AtomicBool::new(false) }.send_sites(&state, &mut rep).unwrap());
+        assert_eq!((rep.notes.len(), here().as_str()), (1, "- 90.0 -"));
+        assert_eq!((c.sync().notes.len(), here().as_str()), (1, "- 70.0 -"));
+    }
+
+    /// A scan on the server may add a site between the answers for the state and the recordings.
+    #[test]
+    fn a_recording_whose_site_is_not_known_yet_waits() {
+        let c = Copy::new(Catalog::open_in_memory().unwrap());
+        c.fake.rec(3, "c.wav");
+        c.fake.recs.borrow_mut()[2]["site"] = json!(8);
+        assert_eq!(c.sync().new, 2);
+        c.fake.site.borrow_mut()["id"] = json!(8);
+        c.sync();
+        assert_eq!(c.get::<String>("SELECT s.name FROM recording r JOIN site s ON s.id = r.site_id WHERE r.uid = 'r3'"), "Moor");
     }
 
     #[test]

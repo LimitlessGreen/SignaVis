@@ -307,6 +307,8 @@ CREATE TABLE IF NOT EXISTS server_site (
     remote_id INTEGER NOT NULL,
     site_id   INTEGER NOT NULL REFERENCES site(id) ON DELETE CASCADE,
     stamp     TEXT NOT NULL,
+    there_json TEXT,                             -- position, elevation and notes there, and those here, when they were last compared:
+    here_json  TEXT,                             -- shows which side changed something since
     PRIMARY KEY (link_id, remote_id)
 );
 CREATE INDEX IF NOT EXISTS server_site_site ON server_site(site_id);
@@ -324,6 +326,13 @@ CREATE TABLE IF NOT EXISTS server_recording (
     remote_id    INTEGER NOT NULL,
     stamp        TEXT NOT NULL,
     UNIQUE (link_id, remote_id)
+);
+-- State of each block of recording ids last copied completely.
+CREATE TABLE IF NOT EXISTS server_block (
+    link_id INTEGER NOT NULL REFERENCES server_link(id) ON DELETE CASCADE,
+    block   INTEGER NOT NULL,
+    stamp   TEXT NOT NULL,
+    PRIMARY KEY (link_id, block)
 );
 CREATE TABLE IF NOT EXISTS server_run (
     link_id   INTEGER NOT NULL REFERENCES server_link(id) ON DELETE CASCADE,

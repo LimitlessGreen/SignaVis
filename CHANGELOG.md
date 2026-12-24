@@ -11,7 +11,8 @@ All notable changes to this project will be documented in this file.
 - **Lite: connect to a SignaVis server** (Browse › Add). A project of the server is
   copied into the open one and kept up to date; its audio stays there and is
   fetched piece by piece. Run BirdNET lets you choose the server or this
-  computer, and Tasks shows what the server is working on.
+  computer, and Tasks shows what the server is working on. Coordinates,
+  elevation and notes of a site changed in Lite are sent to the server.
 - **Lite: hear what you decide.** Selecting a tile in Review plays it, Space plays
   or stops, and A / X / U go straight on to the next open one, which plays too.
   Decisions can be typed faster than they are stored; Ctrl Z takes them back one

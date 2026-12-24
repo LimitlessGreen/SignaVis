@@ -1,14 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { changedCatalog, jobRow, reportText, ServerJobs, stepText } from '../src/app/lite/server-link.ts';
+import { changedCatalog, jobRow, reportText, ServerJobs, stepText, worthSaying } from '../src/app/lite/server-link.ts';
 import { jobLine } from '../src/app/lite/jobs.ts';
 
-const rep = (o = {}) => ({ new: 0, changed: 0, missing: 0, refused: 0, results: 0, detections: 0, dropped: 0, openJobs: 0, cancelled: false, ...o });
+const rep = (o = {}) => ({ new: 0, changed: 0, missing: 0, refused: 0, results: 0, detections: 0, dropped: 0, openJobs: 0, cancelled: false,
+    sitesSent: 0, sitesChanged: 0, notes: [], ...o });
 
 test('a copy says what it brought', () => {
     assert.equal(reportText(rep()), 'Everything is up to date.');
     assert.equal(reportText(rep({ new: 1200, results: 1, detections: 3 })), '1 200 new recordings, results for 1 recording (3 detections).');
     assert.equal(reportText(rep({ new: 1, cancelled: true })), 'Stopped. So far: 1 new recording.');
+    assert.equal(reportText(rep({ sitesSent: 1, notes: ['Moor: kept'] })), '1 site sent to the server. Moor: kept.');
     assert.equal(stepText({ what: 'results', done: 50, total: 1234 }), 'Copying results: 50 of 1 234');
     assert.equal(stepText(null), 'Asking the server…');
 });
@@ -16,7 +18,9 @@ test('a copy says what it brought', () => {
 test('views are read again only when something changed', () => {
     assert.equal(changedCatalog(null), false);
     assert.equal(changedCatalog(rep({ openJobs: 2, refused: 1 })), false);
-    for (const k of ['new', 'changed', 'missing', 'results', 'dropped']) assert.equal(changedCatalog(rep({ [k]: 1 })), true, k);
+    assert.equal(changedCatalog(rep({ sitesSent: 1 })), false);
+    assert.deepEqual([worthSaying(null), worthSaying(rep()), worthSaying(rep({ sitesSent: 1 })), worthSaying(rep({ notes: ['x'] })), worthSaying(rep({ new: 1 }))], [false, false, true, true, true]);
+    for (const k of ['new', 'changed', 'missing', 'results', 'dropped', 'sitesChanged']) assert.equal(changedCatalog(rep({ [k]: 1 })), true, k);
 });
 
 test('server jobs in the task list', () => {

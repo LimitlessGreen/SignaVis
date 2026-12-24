@@ -110,8 +110,9 @@ impl Http {
         })
     }
     async fn get(&self, path: &str) -> Result<reqwest::Response, String> { self.send(self.client.get(format!("{}{path}", self.base))).await }
-    async fn post(&self, path: &str, body: &Value) -> Result<reqwest::Response, String> {
-        self.send(self.client.post(format!("{}{path}", self.base)).header("Content-Type", "application/json").body(body.to_string())).await
+    async fn post(&self, path: &str, body: &Value) -> Result<reqwest::Response, String> { self.with_body(reqwest::Method::POST, path, body).await }
+    async fn with_body(&self, method: reqwest::Method, path: &str, body: &Value) -> Result<reqwest::Response, String> {
+        self.send(self.client.request(method, format!("{}{path}", self.base)).header("Content-Type", "application/json").body(body.to_string())).await
     }
 }
 
@@ -124,6 +125,7 @@ async fn json_of<T: serde::de::DeserializeOwned>(r: reqwest::Response) -> Result
 impl server::Remote for Http {
     fn get(&self, path: &str) -> aw_catalog::Result<Vec<u8>> { Ok(wait(async { Ok(Http::get(self, path).await?.bytes().await.map_err(err)?.to_vec()) })?) }
     fn post(&self, path: &str, body: &Value) -> aw_catalog::Result<Vec<u8>> { Ok(wait(async { Ok(Http::post(self, path, body).await?.bytes().await.map_err(err)?.to_vec()) })?) }
+    fn patch(&self, path: &str, body: &Value) -> aw_catalog::Result<Vec<u8>> { Ok(wait(async { Ok(self.with_body(reqwest::Method::PATCH, path, body).await?.bytes().await.map_err(err)?.to_vec()) })?) }
 }
 
 // ── Token ────────────────────────────────────────────────────────────────
@@ -264,6 +266,13 @@ fn sync(app: &AppHandle, cat: &Cat, root: &str, link: i64) -> Result<server::Rep
     }
     event(None, r.as_ref().ok().cloned(), r.as_ref().err().cloned(), true);
     r
+}
+
+/// Something that belongs on the server was changed in this project: look soon, not at the next turn.
+pub fn soon(root: &str) {
+    if let Ok(mut n) = SHARED.next.lock() {
+        for (_, t) in n.iter_mut().filter(|(k, _)| k.0 == root) { *t = (*t).min(Instant::now() + Duration::from_secs(5)); }
+    }
 }
 
 /// Keeps the copies of the open projects up to date.
