@@ -92,7 +92,11 @@ export class JobsChip {
             const acts = el('span', 'jobs-acts');
             if (j.status === 'running' || j.status === 'queued') {
                 const c = el('button', 'btn btn--sm', 'Cancel');
-                c.onclick = () => void this.o.cancel(j).then(() => this.fill());
+                c.onclick = () => void this.o.cancel(j).then(() => this.fill(), (e) => {
+                    // someone else's task on a server, for example
+                    c.disabled = true;
+                    row.append(el('pre', 'jobs-errors', `${(e as Error)?.message || e}`));
+                });
                 acts.append(c);
             }
             const nErr = live?.errors ?? j.errors;

@@ -132,7 +132,6 @@ impl Http {
         let said = res.bytes().await.ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).and_then(|v| Some(v.get("error")?.as_str()?.to_string()));
         Err(match (status.as_u16(), said) {
             (401, _) => "The server does not know this access token (401). Ask for a new one.".into(),
-            (403, Some(_)) => "This access token does not allow that (403). Lite needs one with the role “user”.".into(),
             (_, Some(e)) => e,
             (404, None) => "No SignaVis server of this version at this address (404).".into(),
             (s, None) => format!("The server answered with HTTP {s}."),
@@ -357,7 +356,7 @@ pub fn spawn_worker(app: AppHandle) {
 // ── Commands ─────────────────────────────────────────────────────────────
 
 #[derive(Serialize, Deserialize)]
-pub struct ServerProject { id: i64, uid: String, name: String }
+pub struct ServerProject { id: i64, uid: String, name: String, /** admin / manager / member; servers before members do not say. */ #[serde(default)] role: Option<String> }
 
 /// Projects on a server. Without a token the stored one is used.
 #[tauri::command]
@@ -365,6 +364,42 @@ pub async fn server_projects(address: String, token: Option<String>) -> Result<V
     let address = normalize(&address)?;
     let http = blocking(move || match given(token) { Some(t) => Http::new(&address, t), None => Http::stored(&address) }).await?;
     json_of(http.get("/projects").await?).await
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Login { address: String, me: Value, /** False: the token is only known until Lite is closed. */ remembered: bool }
+
+/// Who the token belongs to; a new one is kept. For running the server, before or without following a project.
+#[tauri::command]
+pub async fn server_login(address: String, token: Option<String>) -> Result<Login, String> {
+    let address = normalize(&address)?;
+    blocking(move || {
+        let token = given(token);
+        let http = match &token { Some(t) => Http::new(&address, t.clone())?, None => Http::stored(&address)? };
+        let me = wait(async { json_of(http.get("/me").await?).await })?;
+        let remembered = token.is_none_or(|t| remember(&address, &t));
+        Ok(Login { address, me, remembered })
+    }).await
+}
+
+/// What the page may ask for by itself: people, folders, jobs. Nothing that belongs into the catalog.
+fn is_admin_path(path: &str) -> bool {
+    let p = path.split('?').next().unwrap_or("");
+    let first = p.strip_prefix('/').unwrap_or("").split('/').next().unwrap_or("");
+    matches!(first, "projects" | "roots" | "jobs" | "tokens" | "folders" | "workers") && p.split('/').all(|s| s != ".." && s != ".") && !p.contains(['%', '\\', '#'])
+}
+
+/// A request for running the server, with the token stored for it. No content is `null`.
+#[tauri::command]
+pub async fn server_admin(address: String, method: String, path: String, body: Option<Value>) -> Result<Value, String> {
+    if !is_admin_path(&path) { return Err("not a request for running the server".into()); }
+    let method = match method.as_str() { "GET" => reqwest::Method::GET, "POST" => reqwest::Method::POST, "PUT" => reqwest::Method::PUT, "PATCH" => reqwest::Method::PATCH, "DELETE" => reqwest::Method::DELETE, m => return Err(format!("unknown method {m}")) };
+    let address = normalize(&address)?;
+    let http = blocking(move || Http::stored(&address)).await?;
+    let r = if method == reqwest::Method::GET { http.get(&path).await? } else { http.with_body(method, &path, &body.unwrap_or(json!({}))).await? };
+    if r.status() == reqwest::StatusCode::NO_CONTENT { return Ok(Value::Null); }
+    json_of(r).await
 }
 fn given(token: Option<String>) -> Option<String> { token.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()) }
 
@@ -660,6 +695,18 @@ mod tests {
         assert!(wait(http.get("/projects")).unwrap_err().contains("No SignaVis server"));
         assert!(wait(Http::new(&at, "other".into()).unwrap().get("/projects")).unwrap_err().contains("401"));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn only_requests_for_running_the_server() {
+        for ok in ["/projects", "/projects/1/members/2", "/folders?path=a%20b/../c", "/tokens/3/renew", "/jobs/1", "/workers", "/roots/1/scan"] { assert!(is_admin_path(ok), "{ok}"); }
+        for bad in ["", "projects", "/", "/worker/claim", "/recordings/1/audio", "//x/projects", "/projects/../recordings/1", "/projects/%2e%2e/recordings/1", "/projects/1#x", "/projects\\x"] { assert!(!is_admin_path(bad), "{bad}"); }
+    }
+
+    #[test]
+    fn the_server_says_itself_what_is_not_allowed() {
+        let at = serve(1, |_| (403, br#"{"error":"only a manager of the project can do that"}"#.to_vec()));
+        assert_eq!(wait(Http::new(&at, "sv_t".into()).unwrap().get("/projects/1/members/candidates")).unwrap_err(), "only a manager of the project can do that");
     }
     fn new_id() -> String { aw_catalog::new_uid() }
 }

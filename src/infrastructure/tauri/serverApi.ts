@@ -2,6 +2,7 @@
 
 import type { CatalogFilter } from '../../domain/catalog/catalog-types.ts';
 import type { BirdnetParams } from '../../app/lite/jobs.ts';
+import type { Login } from '../../app/lite/server-admin.ts';
 import type { FileEvent, ServerJob, ServerLink, ServerProject, SyncEvent, SyncReport } from '../../app/lite/server-link.ts';
 
 const call = async <T>(cmd: string, args?: Record<string, unknown>) =>
@@ -14,6 +15,10 @@ export const serverApi = {
     projects: (address: string, token: string | null) => call<ServerProject[]>('server_projects', { address, token }),
     connect: (projectRoot: string, address: string, token: string | null, project: number, mount: string | null) =>
         call<{ link: number; remembered: boolean }>('server_connect', { projectRoot, address, token, project, mount }),
+    /** Who the token belongs to; a new one is kept. Without a token the one in the keychain is used. */
+    login: (address: string, token: string | null) => call<Login>('server_login', { address, token }),
+    /** People, folders and jobs of the server itself (`/api/v1` + path); needs the token of a login. */
+    admin: <T>(address: string, method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', path: string, body?: unknown) => call<T>('server_admin', { address, method, path, body: body ?? null }),
     links: (projectRoot: string) => call<ServerLink[]>('server_links', { projectRoot }),
     sync: (projectRoot: string, link: number) => call<SyncReport>('server_sync', { projectRoot, link }),
     cancelSync: (projectRoot: string, link: number) => call<void>('server_sync_cancel', { projectRoot, link }),

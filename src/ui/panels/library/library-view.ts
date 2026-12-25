@@ -1411,8 +1411,16 @@ export class LibraryView {
 
     /** Projects of SignaVis servers: connect one, see how far their copies are. */
     showServers() {
-        const dlg = new ServerDialog({ projectRoot: this.#o.projectRoot });
+        const dlg = new ServerDialog({ projectRoot: this.#o.projectRoot, onManage: (address, token, project) => void this.#manageServer(address, token, project) });
         this.#showHost('SignaVis server', dlg.el);
+        this.#hostDispose = () => dlg.dispose();
+    }
+
+    /** Members, folders, jobs and access of a server. Few people do that: loaded when asked for. */
+    async #manageServer(address: string, token: string | null, project: number | null) {
+        const { ServerAdmin } = await import('./server-admin-dialog.ts');
+        const dlg = new ServerAdmin({ projectRoot: this.#o.projectRoot, address, token, project, onBack: () => this.showServers() });
+        this.#showHost('Manage server', dlg.el);
         this.#hostDispose = () => dlg.dispose();
     }
 

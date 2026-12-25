@@ -2,7 +2,7 @@
 
 import { n, type JobRow } from './jobs.ts';
 
-export interface ServerProject { id: number; uid: string; name: string }
+export interface ServerProject { id: number; uid: string; name: string; /** What the token is in it; older servers do not say. */ role?: 'admin' | 'manager' | 'member' | null }
 export interface SyncStep { what: 'recordings' | 'results' | 'labels'; done: number; total: number }
 export interface ServerLink {
     id: number; address: string; project: number; name: string;
