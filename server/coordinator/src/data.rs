@@ -26,7 +26,7 @@ pub async fn resolve(data_dir: &Path, rel: &str) -> Result<PathBuf, ApiError> {
         std::io::ErrorKind::NotFound => ApiError::NotFound("file or folder"),
         _ => ApiError::Unavailable(format!("{rel}: {e}")),
     })?;
-    if !path.starts_with(&base) { return Err(ApiError::Forbidden); }
+    if !path.starts_with(&base) { return Err(ApiError::Forbidden("this is outside the data folder")); }
     Ok(path)
 }
 
@@ -56,7 +56,7 @@ mod tests {
         std::os::unix::fs::symlink(dir.join("secret"), dir.join("data/out")).unwrap();
         let data = dir.join("data");
         assert!(resolve(&data, "in").await.is_ok());
-        assert!(matches!(resolve(&data, "out").await, Err(ApiError::Forbidden)));
+        assert!(matches!(resolve(&data, "out").await, Err(ApiError::Forbidden(_))));
         assert!(matches!(resolve(&data, "gone").await, Err(ApiError::NotFound(_))));
         assert!(matches!(resolve(&dir.join("unmounted"), "in").await, Err(ApiError::Unavailable(_))));
         std::fs::remove_dir_all(&dir).unwrap();

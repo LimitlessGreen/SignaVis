@@ -17,7 +17,12 @@ Stand: 2026-12-24 · Phase 2 und Anfang von Phase 3 des Plattformplans. Baut auf
 | Veraltete Ergebnisse | Neue Audiodaten oder eine neue Standortposition löschen die betroffenen Ergebnisse und nehmen laufenden Aufgaben die Lease; vom alten Stand kommt nichts mehr an |
 | Lauf | Schlüssel wie in Lite (`BirdnetParams::spec`, `RunSpec::key`); der erste Worker legt das Modell des Jobs fest |
 | Audio | bleibt im Datenordner, nur gelesen; Worker lesen direkt oder über HTTP |
-| Zugang | Tokens mit Rolle (admin / user / worker), gespeichert als SHA-256; Konten und Projektrollen kommen mit dem Team-Workflow |
+| Zugang | Tokens mit Rolle (admin / user / worker), gespeichert als SHA-256; ein Token je Person, Konten (OIDC) später |
+| Projektrollen | Mitglied und Manager (`project_member`). Jede Anfrage in ein Projekt geht durch `people::allow`; ein Test ruft jede Adresse als Fremder auf und zählt mit, ob eine fehlt |
+| Fremde Projekte | antworten wie nicht vorhandene (404), damit IDs nichts verraten |
+| Ordner einbinden | nur Administratoren: Wer das darf, erreicht alles unter dem Datenordner |
+| Reihenfolge der Jobs | nur Administratoren: Alle Projekte teilen sich die Worker |
+| Umstieg | Vorhandene Nutzer-Tokens werden Mitglied aller vorhandenen Projekte, niemand verliert Zugriff |
 
 Das frühere Node-Gerüst in `platform/` (Keycloak, Redis; Jobs nur simuliert) ist damit abgelöst und gelöscht.
 Zuletzt enthalten in Commit 9295dfa7.
@@ -37,6 +42,7 @@ Zuletzt enthalten in Commit 9295dfa7.
 | Zwei ändern dasselbe Label | die erste Änderung gilt, eine Bearbeitung schlägt eine Löschung. Dieselbe Detektion ergibt ein Label, auch wenn zwei gleichzeitig entscheiden |
 | Was ein Label ist | Bezug zur Detektion über Lauf, Zeit und Klasse, nicht über IDs. Messwerte (`measure`, `snr`) zählen nicht: der Editor misst jedes Label beim Öffnen, sonst gälte Ansehen als Ändern |
 | Audio | Ausschnitte und Bilder rechnet der Coordinator, ganze Dateien holt Lite erst beim Öffnen oder Analysieren |
+| Verwaltung | in Lite statt in einer eigenen Weboberfläche: Verbindung und Anmeldung gibt es dort schon. `server_admin` reicht nur Adressen der Verwaltung durch |
 | Token | im Schlüsselbund des Systems, nicht im Projekt; `http://` nur im lokalen Netz |
 
 ## Befunde
@@ -60,5 +66,6 @@ Zuletzt enthalten in Commit 9295dfa7.
 - Verschobene Dateien wiedererkennen (`quick_hash` ist gespeichert; Lite kann es schon), Uhr-Perioden,
   Importprofil nachträglich ändern.
 - BirdNET auf der GPU, Perch-Embeddings und Suche mit pgvector.
-- Projektmitglieder und Rechte: Bisher sieht jedes Token alle Projekte, und wer teilt, darf alle geteilten Labels ändern.
+- Arbeit unter Menschen verteilen (wer prüft welche Aufnahmen), nur lesende Mitglieder. Wer teilt, darf alle geteilten Labels des Projekts ändern.
+- Projekte und Ordner umbenennen oder löschen.
 - Nicht geteilt: „unsicher“, Namen eigener Ebenen, in Lite angelegte Standorte und neue Zuordnungen, Standortnamen.

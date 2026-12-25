@@ -33,7 +33,14 @@ enum Command {
 #[derive(Subcommand)]
 enum Token {
     /// Create a token and print it (only now); an existing one of that name is replaced.
-    Create { name: String, #[arg(long, value_enum)] role: auth::Role },
+    Create {
+        name: String,
+        #[arg(long, value_enum)]
+        role: auth::Role,
+        /// Name of a project a user becomes a member of; can be given several times.
+        #[arg(long = "project")]
+        projects: Vec<String>,
+    },
     List,
     Revoke { name: String },
 }
@@ -52,7 +59,12 @@ async fn main() -> Result<()> {
             tracing::info!("listening on {}", listener.local_addr()?);
             axum::serve(listener, api::router(app)).with_graceful_shutdown(stop()).await?;
         }
-        Command::Token(Token::Create { name, role }) => println!("{}", auth::create_token(&pool, &name, role).await?),
+        Command::Token(Token::Create { name, role, projects }) => {
+            if role != auth::Role::User && !projects.is_empty() { return Err("--project is for the role user: administrators and workers reach every project".into()); }
+            for p in &projects { if !auth::project_exists(&pool, p).await? { return Err(format!("no project “{p}”: create it first").into()); } }
+            println!("{}", auth::create_token(&pool, &name, role).await?);
+            for p in projects { auth::join(&pool, &name, &p).await?; }
+        }
         Command::Token(Token::List) => for (name, role) in auth::list_tokens(&pool).await? { println!("{name}\t{role}"); },
         Command::Token(Token::Revoke { name }) => if !auth::revoke_token(&pool, &name).await? { return Err(format!("no token “{name}”").into()); },
     }

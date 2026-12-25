@@ -5,7 +5,7 @@ use deadpool_postgres::{Manager, ManagerConfig, Pool, RecyclingMethod};
 use tokio_postgres::NoTls;
 
 /// In order; never change one that has been released, add the next.
-const MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_init.sql"), include_str!("../migrations/0002_labels.sql")];
+const MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_init.sql"), include_str!("../migrations/0002_labels.sql"), include_str!("../migrations/0003_members.sql")];
 
 /// Any number: keeps two coordinators from migrating at once.
 const MIGRATION_LOCK: i64 = 0x0051_676e_6156_6973;

@@ -82,6 +82,7 @@ impl Server {
     async fn project(&self, n: usize) -> (i64, Value) {
         for i in 0..n { self.write(&format!("rec/S{}/20240501_{:02}{:02}00.wav", i % 2 + 1, i / 60, i % 60), 1.0); }
         let p = self.ok(&self.admin, Method::POST, "/projects", json!({"name": "Owls"})).await["id"].as_i64().unwrap();
+        self.join(p, "u", "member").await;
         let root = self.ok(&self.admin, Method::POST, &format!("/projects/{p}/roots"), json!({"name": "NAS", "path": "rec", "profile": {
             "name": "p", "patterns": ["{site}/{t:%Y%m%d_%H%M%S}.wav"], "utcOffsetMin": 60,
             "mappings": [{"field": "site", "role": "site"}, {"field": "t", "role": "start"}]}})).await;
@@ -89,10 +90,19 @@ impl Server {
         assert_eq!(j["status"], "done", "{j}");
         (p, root)
     }
+    /// Who has the token of this name.
+    async fn id_of(&self, name: &str) -> i64 {
+        self.app.pool.get().await.unwrap().query_one("SELECT id FROM api_token WHERE name = $1", &[&name]).await.unwrap().get(0)
+    }
+    async fn join(&self, project: i64, name: &str, role: &str) {
+        self.ok(&self.admin, Method::PUT, &format!("/projects/{project}/members/{}", self.id_of(name).await), json!({"role": role})).await;
+    }
     async fn birdnet(&self, project: i64, extra: Value) -> i64 {
         let mut b = json!({"kind": "birdnet"});
         b.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
-        self.ok(&self.user, Method::POST, &format!("/projects/{project}/jobs"), b).await["id"].as_i64().unwrap()
+        // only an administrator puts a job before others
+        let who = if b["priority"].as_i64() > Some(0) { &self.admin } else { &self.user };
+        self.ok(who, Method::POST, &format!("/projects/{project}/jobs"), b).await["id"].as_i64().unwrap()
     }
     async fn claim(&self, worker: &str, model: &str) -> Value {
         self.ok(&self.worker, Method::POST, "/worker/claim", json!({"worker": worker, "version": "1", "capabilities": [{"kind": "birdnet", "model": model, "hasGeo": true}]})).await
@@ -364,6 +374,7 @@ async fn results_of_replaced_audio_do_not_come_back() {
     let name = "rec/S1/20240501_000000.wav";
     s.write_with(name, 1.0, "GUANO|Version: 1.0\nTimestamp: 2024-05-01T00:00:00+02:00\nLoc Position: 47.5 11.25\n");
     let p = s.ok(&s.admin, Method::POST, "/projects", json!({"name": "Owls"})).await["id"].as_i64().unwrap();
+    s.join(p, "u", "member").await;
     let root = s.ok(&s.admin, Method::POST, &format!("/projects/{p}/roots"), json!({"name": "NAS", "path": "rec", "profile": {
         "name": "p", "patterns": ["{site}/{t:%Y%m%d_%H%M%S}.wav"], "utcOffsetMin": 60,
         "mappings": [{"field": "site", "role": "site"}, {"field": "t", "role": "start"}]}})).await;
@@ -882,5 +893,220 @@ async fn pieces_of_a_recording_without_the_file() {
     assert_eq!(get("clip?t0=0&t1=1".into(), s.worker.clone()).await.status(), StatusCode::FORBIDDEN);
     std::fs::write(s.data.join("rec/S1/20240501_000000.wav"), b"no audio").unwrap();
     assert_eq!(get("clip?t0=0&t1=1".into(), s.user.clone()).await.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    s.done().await;
+}
+
+#[tokio::test]
+async fn a_project_is_open_to_its_members_only() {
+    let Some(s) = server().await else { return };
+    let (p, root) = s.project(2).await;
+    let job = s.birdnet(p, json!({})).await;
+    let t = s.claim("w1", "m").await;
+    for rec in recs(&t) { assert_eq!(s.deliver(&t, rec, 1).await, 204); }
+    let run = s.get(&format!("/jobs/{job}")).await["run"].clone();
+    let (rec, site) = (recs(&t)[0]["id"].clone(), s.get(&format!("/projects/{p}/sites")).await[0]["id"].clone());
+    let other = auth::create_token(&s.app.pool, "other", Role::User).await.unwrap();
+
+    // every address of the interface that leads into a project
+    let (get, post, patch, put, del) = (Method::GET, Method::POST, Method::PATCH, Method::PUT, Method::DELETE);
+    let u = s.id_of("u").await;
+    let mut all: Vec<(Method, String, Value)> = ["/state", "/roots", "/sites", "/devices", "/recordings", "/recordings/blocks", "/labels", "/jobs", "/runs", "/members", "/members/candidates"].iter()
+        .map(|x| (get.clone(), format!("/projects/{p}{x}"), Value::Null)).collect();
+    all.extend([
+        (post.clone(), format!("/projects/{p}/labels"), json!({"changes": []})),
+        (post.clone(), format!("/projects/{p}/jobs"), json!({"kind": "birdnet"})),
+        (put, format!("/projects/{p}/members/{u}"), json!({"role": "manager"})),
+        (del, format!("/projects/{p}/members/{u}"), json!({})),
+        (post.clone(), format!("/roots/{}/scan", root["id"]), json!({})),
+        (patch.clone(), format!("/sites/{site}"), json!({"notes": "x"})),
+        (get.clone(), format!("/recordings/{rec}/audio"), Value::Null),
+        (get.clone(), format!("/recordings/{rec}/clip?t0=0&t1=1"), Value::Null),
+        (get.clone(), format!("/recordings/{rec}/picture?w=10&h=10&maxHz=4000"), Value::Null),
+        (get.clone(), format!("/jobs/{job}"), Value::Null),
+        (patch, format!("/jobs/{job}"), json!({"priority": 1})),
+        (get.clone(), format!("/jobs/{job}/errors"), Value::Null),
+        (post.clone(), format!("/jobs/{job}/cancel"), json!({})),
+        (get.clone(), format!("/runs/{run}/classes"), Value::Null),
+        (get.clone(), format!("/runs/{run}/detections"), Value::Null),
+        (get.clone(), format!("/runs/{run}/coverage"), Value::Null),
+        (post, format!("/runs/{run}/results"), json!({"recordings": [rec]})),
+    ]);
+    // none forgotten: a new address has to be added here or named as one that is about no project
+    let source = include_str!("../src/api.rs");
+    let handlers: usize = source.lines().filter(|l| l.trim_start().starts_with(".route(\"/")).map(|l| ["get(", "post(", "put(", "patch(", "delete("].iter().map(|m| l.matches(*m).count()).sum::<usize>()).sum();
+    // /me; tokens 2 + 1 + 1; /folders 2; projects 2; new folder 1 (administrators); workers 1; worker/* 4
+    const ELSEWHERE: usize = 15;
+    assert_eq!(all.len() + ELSEWHERE, handlers, "addresses of the interface");
+    for (m, path, body) in &all {
+        let (status, v) = s.call(&other, m.clone(), path, body.clone()).await;
+        assert_eq!(status, 404, "{m} {path}: {v}");
+        assert!(v["error"].as_str().unwrap().contains("not a member"), "{m} {path}: {v}");
+    }
+    assert_eq!(s.ok(&other, get.clone(), "/projects", Value::Null).await, json!([]));
+    assert_eq!(s.get("/projects").await[0]["role"], "member");
+    assert_eq!(s.get("/projects").await[0]["recordings"], 2);
+    assert_eq!(s.ok(&s.admin, get.clone(), "/projects", Value::Null).await[0]["role"], "admin");
+    // what does not exist answers the same
+    assert_eq!(s.call(&other, get.clone(), "/recordings/999999/audio", Value::Null).await, s.call(&other, get.clone(), &format!("/recordings/{rec}/audio"), Value::Null).await);
+
+    // others learn that a worker is busy, not with what
+    s.birdnet(p, json!({"params": {"minConfidence": 0.5}})).await;
+    assert!(!s.claim("w1", "m").await.is_null());
+    let w = s.ok(&other, get.clone(), "/workers", Value::Null).await;
+    assert_eq!((&w[0]["busy"], &w[0]["tasks"]), (&json!(true), &Value::Null));
+    assert_eq!(s.get("/workers").await[0]["tasks"].as_array().unwrap().len(), 1);
+
+    s.join(p, "other", "member").await;
+    s.ok(&other, get, &format!("/projects/{p}/state"), Value::Null).await;
+    s.done().await;
+}
+
+#[tokio::test]
+async fn managers_run_their_project_and_nothing_else() {
+    let Some(s) = server().await else { return };
+    let (p, root) = s.project(1).await;
+    let (get, post, patch, put, del) = (Method::GET, Method::POST, Method::PATCH, Method::PUT, Method::DELETE);
+    let person = |n: &'static str| { let s = &s; async move { let v = s.ok(&s.admin, Method::POST, "/tokens", json!({"name": n, "role": "user"})).await; (v["id"].as_i64().unwrap(), v["token"].as_str().unwrap().to_string()) } };
+    let ((boss_id, boss), (ben_id, ben)) = (person("boss").await, person("ben").await);
+    let members = format!("/projects/{p}/members");
+    let u = s.id_of("u").await;
+
+    // a member can neither add anyone nor promote themselves
+    assert_eq!(s.call(&s.user, put.clone(), &format!("{members}/{ben_id}"), json!({"role": "member"})).await.0, 403);
+    assert_eq!(s.call(&s.user, put.clone(), &format!("{members}/{u}"), json!({"role": "manager"})).await.0, 403);
+    assert_eq!(s.call(&s.user, get.clone(), &format!("{members}/candidates"), Value::Null).await.0, 403);
+    assert_eq!(s.call(&s.user, del.clone(), &format!("{members}/{u}"), json!({})).await.0, 403);
+    s.join(p, "boss", "manager").await;
+    let names = |v: &Value| v.as_array().unwrap().iter().map(|x| x["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!(names(&s.ok(&boss, get.clone(), &format!("{members}/candidates"), Value::Null).await), ["ben"], "neither administrators nor workers");
+    assert_eq!(names(&s.ok(&boss, put.clone(), &format!("{members}/{ben_id}"), json!({"role": "member"})).await), ["boss", "ben", "u"], "managers first");
+    for nobody in [s.id_of("w").await, s.id_of("a").await, 999_999] { assert_eq!(s.call(&boss, put.clone(), &format!("{members}/{nobody}"), json!({"role": "member"})).await.0, 404); }
+    assert_eq!(s.call(&boss, put.clone(), &format!("{members}/{ben_id}"), json!({"role": "admin"})).await.0, 422);
+
+    // the rest of the server stays closed to managers
+    for (m, path, body) in [(get.clone(), "/tokens".to_string(), Value::Null), (post.clone(), "/tokens".into(), json!({"name": "x", "role": "admin"})), (post.clone(), format!("/tokens/{ben_id}/renew"), json!({})),
+        (del.clone(), format!("/tokens/{ben_id}"), json!({})), (post.clone(), "/projects".into(), json!({"name": "x"})), (post.clone(), format!("/projects/{p}/roots"), json!({"name": "x", "path": ""})),
+        (get.clone(), "/folders".into(), Value::Null), (post.clone(), "/folders/look".into(), json!({"path": ""}))] {
+        assert_eq!(s.call(&boss, m.clone(), &path, body).await.0, 403, "{m} {path}");
+    }
+
+    // jobs: everyone their own, managers all; the order is for administrators
+    let job = |b| { let s = &s; async move { s.birdnet(p, b).await } };
+    let j = job(json!({"params": {"minConfidence": 0.3}})).await;
+    let (status, v) = s.call(&ben, post.clone(), &format!("/jobs/{j}/cancel"), json!({})).await;
+    assert_eq!(status, 403, "{v}");
+    assert_eq!(s.ok(&s.user, post.clone(), &format!("/jobs/{j}/cancel"), json!({})).await["status"], "cancelled");
+    let (first, second) = (job(json!({"params": {"minConfidence": 0.4}})).await, job(json!({"params": {"minConfidence": 0.5}})).await);
+    assert_eq!(s.call(&boss, patch.clone(), &format!("/jobs/{second}"), json!({"priority": 1})).await.0, 403);
+    assert_eq!(s.call(&boss, post.clone(), &format!("/projects/{p}/jobs"), json!({"kind": "birdnet", "priority": 1})).await.0, 403);
+    assert_eq!(s.ok(&s.admin, patch.clone(), &format!("/jobs/{second}"), json!({"priority": 1})).await["priority"], 1);
+    assert!(!s.claim("w1", "m").await.is_null());
+    assert_eq!(s.get(&format!("/jobs/{second}")).await["status"], "running");
+    assert_eq!(s.get(&format!("/jobs/{first}")).await["status"], "queued");
+    s.ok(&boss, post.clone(), &format!("/jobs/{first}/cancel"), json!({})).await;
+    assert_eq!(s.call(&s.admin, patch, &format!("/jobs/{first}"), json!({"priority": 1})).await.0, 409);
+
+    // out of the project at once; what they labelled stays and is counted for whoever is still there
+    let rec = s.get(&format!("/projects/{p}/recordings")).await[0]["id"].clone();
+    let label = json!({"changes": [{"uid": "l1", "createdAt": 1, "label": {"recording": rec, "t0": 0.0, "t1": 1.0, "class": "Strix aluco", "polarity": "present", "source": "manual", "extra": {}}}]});
+    let a = s.ok(&ben, post.clone(), &format!("/projects/{p}/labels"), label).await;
+    assert_eq!(a[0]["rev"], 1, "{a}");
+    let count = |v: &Value, n: &str| v.as_array().unwrap().iter().find(|x| x["name"] == n).map(|x| x["labels"].as_i64().unwrap());
+    let v = s.get(&members).await;
+    assert_eq!((count(&v, "ben"), count(&v, "u")), (Some(1), Some(0)));
+    assert_eq!(s.call(&boss, del.clone(), &format!("{members}/{ben_id}"), json!({})).await.0, 204);
+    assert_eq!(s.call(&boss, del.clone(), &format!("{members}/{ben_id}"), json!({})).await.0, 404);
+    assert_eq!(s.call(&ben, get.clone(), &format!("/projects/{p}/labels"), Value::Null).await.0, 404);
+    assert_eq!(s.get(&format!("/projects/{p}/labels")).await.as_array().unwrap().len(), 1);
+    s.join(p, "boss", "member").await;
+    assert_eq!(s.call(&boss, put, &format!("{members}/{ben_id}"), json!({"role": "member"})).await.0, 403, "no longer a manager");
+    assert_eq!(s.ok(&boss, get, "/me", Value::Null).await, json!({"id": boss_id, "name": "boss", "role": "user"}));
+    assert_eq!(s.ok(&s.user, post, &format!("/roots/{}/scan", root["id"]), json!({})).await["createdBy"], "u");
+    s.done().await;
+}
+
+#[tokio::test]
+async fn administrators_hand_out_and_take_back_access() {
+    let Some(s) = server().await else { return };
+    let (p, _) = s.project(1).await;
+    let (get, post, del) = (Method::GET, Method::POST, Method::DELETE);
+    let t = s.ok(&s.admin, post.clone(), "/tokens", json!({"name": " anna ", "role": "user"})).await;
+    assert_eq!((t["name"].as_str(), t["role"].as_str()), (Some("anna"), Some("user")));
+    let (id, first) = (t["id"].as_i64().unwrap(), t["token"].as_str().unwrap().to_string());
+    assert_eq!(s.call(&s.admin, post.clone(), "/tokens", json!({"name": "anna", "role": "admin"})).await.0, 409, "nobody's token is replaced by accident");
+    assert_eq!(s.call(&s.admin, post.clone(), "/tokens", json!({"name": " ", "role": "user"})).await.0, 400);
+    s.join(p, "anna", "member").await;
+
+    let row = |v: Value| v.as_array().unwrap().iter().find(|x| x["name"] == "anna").cloned().unwrap();
+    let before = row(s.ok(&s.admin, get.clone(), "/tokens", Value::Null).await);
+    assert_eq!((&before["lastSeen"], &before["projects"]), (&Value::Null, &json!(["Owls"])));
+    assert!(before.get("hash").is_none() && !before.to_string().contains("sv_"), "{before}");
+    s.ok(&first, get.clone(), "/projects", Value::Null).await;
+    assert!(row(s.ok(&s.admin, get.clone(), "/tokens", Value::Null).await)["lastSeen"].as_i64() > Some(1_700_000_000_000));
+
+    // lost: a new one for the same person, who stays in the project
+    let second = s.ok(&s.admin, post.clone(), &format!("/tokens/{id}/renew"), json!({})).await["token"].as_str().unwrap().to_string();
+    assert_eq!(s.call(&first, get.clone(), "/projects", Value::Null).await.0, 401);
+    assert_eq!(s.ok(&second, get.clone(), "/projects", Value::Null).await.as_array().unwrap().len(), 1);
+    // the command line replaces a token the same way
+    let third = auth::create_token(&s.app.pool, "anna", Role::User).await.unwrap();
+    assert_eq!(s.ok(&third, get.clone(), "/projects", Value::Null).await.as_array().unwrap().len(), 1);
+
+    assert_eq!(s.call(&s.admin, del.clone(), &format!("/tokens/{}", s.id_of("a").await), json!({})).await.0, 409, "not the own one");
+    assert_eq!(s.call(&s.admin, del.clone(), &format!("/tokens/{id}"), json!({})).await.0, 204);
+    assert_eq!(s.call(&third, get, "/projects", Value::Null).await.0, 401);
+    assert_eq!(s.call(&s.admin, del, &format!("/tokens/{id}"), json!({})).await.0, 404);
+    assert_eq!(s.call(&s.admin, post, &format!("/tokens/{id}/renew"), json!({})).await.0, 404);
+
+    // on the command line: into projects by name
+    assert!(auth::project_exists(&s.app.pool, "Owls").await.unwrap() && !auth::project_exists(&s.app.pool, "Bats").await.unwrap());
+    let carl = auth::create_token(&s.app.pool, "carl", Role::User).await.unwrap();
+    s.app.pool.get().await.unwrap().execute("INSERT INTO project_member SELECT $1, id, 'manager', 0 FROM api_token WHERE name = 'carl'", &[&p]).await.unwrap();
+    auth::join(&s.app.pool, "carl", "Owls").await.unwrap();
+    assert_eq!(s.ok(&carl, Method::GET, "/projects", Value::Null).await[0]["role"], "manager", "a manager stays one");
+    assert!(auth::join(&s.app.pool, "carl", "Bats").await.is_err());
+    s.done().await;
+}
+
+#[tokio::test]
+async fn an_update_takes_no_project_away_from_anyone() {
+    let Some(s) = server().await else { return };
+    let (p, _) = s.project(1).await;
+    // as before the update
+    s.app.pool.get().await.unwrap().batch_execute("DROP TABLE project_member; ALTER TABLE api_token DROP COLUMN last_seen; DELETE FROM schema_version WHERE version >= 3").await.unwrap();
+    db::migrate(&s.app.pool).await.unwrap();
+    s.get(&format!("/projects/{p}/state")).await;
+    let m = s.ok(&s.admin, Method::GET, &format!("/projects/{p}/members"), Value::Null).await;
+    assert_eq!((m.as_array().unwrap().len(), &m[0]["name"], &m[0]["role"]), (1, &json!("u"), &json!("member")), "{m}");
+    s.done().await;
+}
+
+#[tokio::test]
+async fn a_folder_is_looked_at_before_it_is_added() {
+    let Some(s) = server().await else { return };
+    for i in 0..4 { s.write(&format!("nas/Owls 2026/SK{}/2024050{}_043000.wav", i % 2 + 1, i + 1), 0.1); }
+    for d in ["nas/@eaDir", "nas/.hidden", "nas/bats"] { std::fs::create_dir_all(s.data.join(d)).unwrap(); }
+    s.write("nas/loose.wav", 0.1);
+    let folders = |p: &str| { let s = &s; let p = format!("/folders?path={p}"); async move { s.ok(&s.admin, Method::GET, &p, Value::Null).await } };
+    assert_eq!(folders("").await, json!({"path": "", "folders": ["nas"], "more": false}));
+    assert_eq!(folders("nas/").await, json!({"path": "nas", "folders": ["bats", "Owls 2026"], "more": false}));
+    assert_eq!(s.call(&s.admin, Method::GET, "/folders?path=../..", Value::Null).await.0, 400);
+    assert_eq!(s.call(&s.admin, Method::GET, "/folders?path=gone", Value::Null).await.0, 404);
+    #[cfg(unix)] {
+        std::os::unix::fs::symlink("/", s.data.join("nas/out")).unwrap();
+        assert_eq!(folders("nas").await["folders"], json!(["bats", "Owls 2026"]));
+        assert_eq!(s.call(&s.admin, Method::GET, "/folders?path=nas/out/etc", Value::Null).await.0, 403);
+        assert_eq!(s.call(&s.admin, Method::POST, "/folders/look", json!({"path": "nas/out/etc"})).await.0, 403);
+    }
+
+    let look = |b| { let s = &s; async move { s.ok(&s.admin, Method::POST, "/folders/look", b).await } };
+    let v = look(json!({"path": "nas/Owls 2026"})).await;
+    assert_eq!((&v["files"], &v["more"], &v["preview"]), (&json!(4), &json!(false), &Value::Null));
+    let best = &v["suggestions"][0];
+    assert_eq!(best["matches"], 4, "{v}");
+    let profile = json!({"name": "p", "patterns": [best["pattern"]], "mappings": best["mappings"], "utcOffsetMin": 60});
+    let v = look(json!({"path": "nas/Owls 2026", "profile": profile})).await;
+    assert_eq!((&v["preview"]["unmatched"], &v["preview"]["samples"][0]["start"]), (&json!(0), &json!("2024-05-01T04:30:00")), "{v}");
+    assert_eq!(s.call(&s.admin, Method::POST, "/folders/look", json!({"path": "nas", "profile": {"name": "p", "patterns": ["{"]}})).await.0, 400);
     s.done().await;
 }

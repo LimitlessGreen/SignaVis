@@ -21,6 +21,8 @@ pub struct ScanResult {
     /// Folders skipped as derived data (relative path).
     pub skipped_dirs: Vec<String>,
     pub errors: Vec<String>,
+    /// Stopped at `max_audio`: there may be more.
+    pub stopped: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -29,6 +31,8 @@ pub struct ScanOptions {
     /// but still searched for sidecars.
     pub derived_dirs: Vec<Regex>,
     pub max_depth: usize,
+    /// Stop after this many audio files, for a first look at a large folder.
+    pub max_audio: usize,
 }
 
 impl Default for ScanOptions {
@@ -40,6 +44,7 @@ impl Default for ScanOptions {
         Self {
             derived_dirs: pats.iter().map(|p| Regex::new(&format!("(?i)^{p}$")).unwrap()).collect(),
             max_depth: 16,
+            max_audio: usize::MAX,
         }
     }
 }
@@ -51,7 +56,7 @@ fn rel(root: &Path, p: &Path) -> String {
 pub fn scan(root: &Path, opts: &ScanOptions) -> ScanResult {
     let mut out = ScanResult::default();
     let mut stack: Vec<(PathBuf, usize, bool)> = vec![(root.to_path_buf(), 0, false)];
-    while let Some((dir, depth, derived)) = stack.pop() {
+    'folders: while let Some((dir, depth, derived)) = stack.pop() {
         let entries = match std::fs::read_dir(&dir) {
             Ok(e) => e,
             Err(e) => { out.errors.push(format!("{}: {e}", dir.display())); continue; }
@@ -78,7 +83,9 @@ pub fn scan(root: &Path, opts: &ScanOptions) -> ScanResult {
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                 .map_or(0, |d| d.as_millis() as i64);
             let f = ScannedFile { rel_path: rel(root, &path), size: md.len(), mtime_ms };
-            if is_table { out.selection_tables.push(f) } else { out.audio.push(f) }
+            if is_table { out.selection_tables.push(f); continue; }
+            if out.audio.len() == opts.max_audio { out.stopped = true; break 'folders; }
+            out.audio.push(f);
         }
     }
     out.audio.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
@@ -104,6 +111,12 @@ mod tests {
         assert_eq!(r.audio.iter().map(|f| f.rel_path.as_str()).collect::<Vec<_>>(), ["R1/Woche_1/a.wav"]);
         assert_eq!(r.selection_tables.len(), 1);
         assert_eq!(r.skipped_dirs, ["R1/Ergebnis", "R1/Woche_1/Probe"]);
+        assert!(!r.stopped);
+        std::fs::write(dir.join("R1/Woche_1/b.wav"), b"x").unwrap();
+        for (max, stopped) in [(1, true), (2, false)] {
+            let r = scan(&dir, &ScanOptions { max_audio: max, ..Default::default() });
+            assert_eq!((r.audio.len(), r.stopped), (max, stopped));
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

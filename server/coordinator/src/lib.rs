@@ -6,7 +6,9 @@ pub mod auth;
 pub mod data;
 pub mod db;
 pub mod error;
+pub mod folders;
 pub mod labels;
+pub mod people;
 pub mod queue;
 pub mod scan;
 

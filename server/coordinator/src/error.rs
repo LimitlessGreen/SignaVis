@@ -5,8 +5,11 @@ use axum::{Json, http::StatusCode, response::{IntoResponse, Response}};
 pub enum ApiError {
     BadRequest(String),
     Unauthorized,
-    Forbidden,
+    /// Why, as the caller reads it.
+    Forbidden(&'static str),
     NotFound(&'static str),
+    /// Not there, or in a project the caller does not belong to; which of the two is not said.
+    NoAccess(&'static str),
     Conflict(String),
     /// Trouble that passes by itself or after someone fixes it (data folder not mounted).
     Unavailable(String),
@@ -24,8 +27,10 @@ impl IntoResponse for ApiError {
         let (status, message) = match self {
             Self::BadRequest(m) => (StatusCode::BAD_REQUEST, m),
             Self::Unauthorized => (StatusCode::UNAUTHORIZED, "missing or unknown token".into()),
-            Self::Forbidden => (StatusCode::FORBIDDEN, "this token does not allow that".into()),
+            Self::Forbidden(why) => (StatusCode::FORBIDDEN, why.into()),
             Self::NotFound(what) => (StatusCode::NOT_FOUND, format!("{what} not found")),
+            Self::NoAccess("project") => (StatusCode::NOT_FOUND, "project not found, or you are not a member of it".into()),
+            Self::NoAccess(what) => (StatusCode::NOT_FOUND, format!("{} not found, or you are not a member of its project", if what == "root" { "folder" } else { what })),
             Self::Conflict(m) => (StatusCode::CONFLICT, m),
             Self::Unavailable(m) => (StatusCode::SERVICE_UNAVAILABLE, m),
             Self::Unreadable(m) => (StatusCode::UNPROCESSABLE_ENTITY, m),
