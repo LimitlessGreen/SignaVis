@@ -25,7 +25,7 @@ export interface CallBoxModel {
     prefsKey: string;
     create(): BirdBoxDetector;
     fuse(raw: RawRows, conf: number, gap: number, cache: FusionCache): FusedBox[];
-    /** Windows around a snap click whose rows give the same boxes there as the whole run. */
+    /** Windows around a snap click whose rows give the same calls there as the whole run (long phrases may be cut). */
     near(time: number): { from: number; to: number };
 }
 

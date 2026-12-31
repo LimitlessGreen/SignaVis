@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * SignaVis' call detector on 32 kHz 16/32-bit WAV files, with the app's own code (no browser):
+ * SignaVis' call detector on 32 kHz WAV files (16-bit PCM or 32-bit float), with the app's own code (no browser):
  * one JSON of boxes [t0, t1, fLo, fHi, score] per file, to score against annotations with the
  * training repo's metric (call_detector.eval.metrics). `--shard=i/n` takes every n-th file.
  *
@@ -35,10 +35,12 @@ function wav(path) {
     let o = 12, fmt = null;
     while (b.toString('latin1', o, o + 4) !== 'data') {
         const size = b.readUInt32LE(o + 4);
-        if (b.toString('latin1', o, o + 4) === 'fmt ') fmt = { ch: b.readUInt16LE(o + 10), sr: b.readUInt32LE(o + 12), bits: b.readUInt16LE(o + 22) };
+        if (b.toString('latin1', o, o + 4) === 'fmt ') fmt = { tag: b.readUInt16LE(o + (b.readUInt16LE(o + 8) === 0xfffe ? 32 : 8)), ch: b.readUInt16LE(o + 10), sr: b.readUInt32LE(o + 12), bits: b.readUInt16LE(o + 22) };
         o += 8 + size + (size & 1);
     }
-    if (fmt.sr !== CALL_SPEC_PARAMS.sampleRate || ![16, 32].includes(fmt.bits)) throw new Error(`${path}: need 32 kHz, 16 or 32 bit (${JSON.stringify(fmt)})`);
+    // Format tag 1: PCM, 3: float (in the subformat of an extensible header)
+    const known = (fmt.tag === 1 && fmt.bits === 16) || (fmt.tag === 3 && fmt.bits === 32);
+    if (fmt.sr !== CALL_SPEC_PARAMS.sampleRate || !known) throw new Error(`${path}: need 32 kHz, 16-bit PCM or 32-bit float (${JSON.stringify(fmt)})`);
     const width = fmt.bits / 8, n = Math.floor(Math.min(b.readUInt32LE(o + 4), b.length - o - 8) / (fmt.ch * width));
     const x = new Float32Array(n);
     for (let i = 0; i < n; i++) {

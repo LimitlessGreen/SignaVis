@@ -148,3 +148,11 @@ test('a very short recording and none at all', async () => {
     assert.equal((await run(audio.subarray(0, 16000))).next, 1);
     assert.equal((await run(new Float32Array(0))).rows, 0);
 });
+
+test('Lite bundles the ONNX runtime file the detector workers import', () => {
+    const lite = readFileSync(at('../demo/vite.lite.config.js'), 'utf8').match(/ort: .*files: \[([^\]]*)\]/)![1];
+    for (const w of ['birdbox', 'callDetector']) {
+        const file = readFileSync(at(`../src/infrastructure/detector/${w}.worker.ts`), 'utf8').match(/\$\{msg\.ortBase\}([\w.]+)`/)![1];
+        assert.ok(lite.includes(`'${file}'`), `${w}: ${file}`);
+    }
+});

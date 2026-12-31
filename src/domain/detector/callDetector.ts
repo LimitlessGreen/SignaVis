@@ -84,7 +84,7 @@ export const tilesFinalTo = (next: number): number => tileStart(next) / FPS;
 
 /** Seconds around a snap click that must be fused as in a whole run (nearby.ts). */
 const NEAR_SECONDS = 6;
-/** Every tile that sees `time` ± 6 s. */
+/** Every tile that sees `time` ± 6 s. A phrase box (gap > 0) reaching further ends there, as with BirdBox. */
 export const nearTiles = (time: number): { from: number; to: number } => ({
     from: Math.max(0, Math.floor(((time - NEAR_SECONDS) * FPS - TILE_FRAMES) / TILE_STEP) + 1),
     to: Math.max(1, Math.floor(((time + NEAR_SECONDS) * FPS) / TILE_STEP) + 1),

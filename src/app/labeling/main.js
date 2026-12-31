@@ -3474,6 +3474,7 @@ initModelPicker({
 
 // ── Call boxes panel (BirdBox or SignaVis' call detector) ─────────
 // Each model's labels live in one locked set; every update replaces the recording's boxes.
+let _callModelReady = false;   // the panel reports its restored model while it is being built
 const birdboxPanel = new BirdBoxPanel({
   confInput:    document.getElementById('birdboxConf'),
   confVal:      document.getElementById('birdboxConfVal'),
@@ -3489,6 +3490,11 @@ const birdboxPanel = new BirdBoxPanel({
     document.getElementById('birdboxModelNote').textContent = btn?.dataset.note || '';
     document.getElementById('birdboxModelName').textContent = model.origin;
     document.getElementById('birdboxProgressWrap').setAttribute('aria-label', `${model.origin} progress`);
+    if (_callModelReady) {
+      // What is left to copy into my labels depends on the model's boxes
+      labelList.render(_shownLabels());
+      recordingExplorer.render();
+    }
     if (!player.spectrogramLabels) return;
     player.spectrogramLabels.snapBoxName = model.origin;
     player.spectrogramLabels._snapBoxConf = model.defaultConf;
@@ -3517,6 +3523,7 @@ const birdboxPanel = new BirdBoxPanel({
       running ? { views: ['player', 'table', 'badge', 'props'] } : undefined);
   },
 });
+_callModelReady = true;
 
 // ── Snap to call: the detector's box under the click, else the signal (annotations.ts _runSnap) ──
 // Without a run of the picked model on the recording, a snap runs it on the seconds around the
