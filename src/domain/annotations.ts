@@ -1194,10 +1194,12 @@ export class SpectrogramLabelLayer extends AnnotationLayerBase {
     _reviewCount: Map<string, string> = new Map();
     _snapSensitivity: number = SNAP_DEFAULT_SENSITIVITY;
     /**
-     * Detector boxes for Snap (BirdBox): asked first; without a box under the click the
+     * Detector boxes for Snap (BirdBox or SignaVis' call detector): asked first; without a box under the click the
      * signal-based region growing answers. Null: Snap uses the signal only.
      */
     snapBoxSource: SnapBoxSource | null = null;
+    /** Name of the detector behind snapBoxSource, shown on the snap box. */
+    snapBoxName = 'BirdBox';
     _snapBoxConf: number = SNAP_BOX_DEFAULT_CONF;
     /** `source`: who drew the box; `tune`: what Shift+wheel changes for this click. */
     /** The point of the last snap, kept apart from its result for refreshSnap. */
@@ -2213,14 +2215,14 @@ export class SpectrogramLabelLayer extends AnnotationLayerBase {
             const meter = `<span class="snap-meter" aria-label="Sensitivity ${pct} %">${bars}</span><span class="snap-pct">${pct}%</span>`;
             let body: string, title: string;
             if (source === 'detector') {
-                body = `<span class="snap-src">BirdBox</span><span class="snap-pct">≥ ${conf}</span>`;
-                title = `Call box from BirdBox, confidence at least ${conf} — Shift + mouse wheel to change. Click or Enter adds the label.`;
+                body = `<span class="snap-src">${this.snapBoxName}</span><span class="snap-pct">≥ ${conf}</span>`;
+                title = `Call box from ${this.snapBoxName}, confidence at least ${conf} — Shift + mouse wheel to change. Click or Enter adds the label.`;
             } else if (tune === 'conf') {
-                body = `<span class="snap-src">Signal</span><span class="snap-pct">BirdBox ≥ ${conf}: none</span>`;
-                title = `No BirdBox box here at confidence ${conf}, so the box follows the signal — Shift + mouse wheel lowers the confidence. Click or Enter adds the label.`;
+                body = `<span class="snap-src">Signal</span><span class="snap-pct">${this.snapBoxName} ≥ ${conf}: none</span>`;
+                title = `No ${this.snapBoxName} box here at confidence ${conf}, so the box follows the signal — Shift + mouse wheel lowers the confidence. Click or Enter adds the label.`;
             } else {
                 body = (detector ? '<span class="snap-src">Signal</span>' : '') + meter;
-                title = `${detector ? 'No BirdBox box here, so the box follows the signal. ' : ''}Sensitivity ${pct} % — Shift + mouse wheel to change. Click or Enter adds the label.`;
+                title = `${detector ? `No ${this.snapBoxName} box here, so the box follows the signal. ` : ''}Sensitivity ${pct} % — Shift + mouse wheel to change. Click or Enter adds the label.`;
             }
             el.innerHTML = '<i class="snap-corner tl"></i><i class="snap-corner tr"></i><i class="snap-corner bl"></i><i class="snap-corner br"></i>'
                 + `<span class="snap-chip" title="${title}">${body}`
@@ -2235,7 +2237,7 @@ export class SpectrogramLabelLayer extends AnnotationLayerBase {
             el.className = 'snap-miss';
             Object.assign(el.style, { left: `${g.left}px`, top: `${g.top}px`, width: '', height: '' });
             const text = tune === 'conf'
-                ? `No call here · BirdBox ≥ ${conf}: none — ⇧ scroll to lower`
+                ? `No call here · ${this.snapBoxName} ≥ ${conf}: none — ⇧ scroll to lower`
                 : 'reason' in result && result.reason === 'noise'
                     ? 'No call here — try a brighter trace'
                     : `Merges with background · ${pct}% — ⇧ scroll to lower`;

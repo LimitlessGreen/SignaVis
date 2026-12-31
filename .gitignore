@@ -90,6 +90,8 @@ src-tauri-lite/.cargo/
 .cache/
 models/*
 !models/README.md
+# The own call detector (2 MB) has no upstream to fetch it from
+!models/call-detector-v31/
 
 # merge leftovers
 *.orig

@@ -90,8 +90,8 @@ const labelled = (l: any) => l && l.origin !== SIMILAR_ORIGIN && !l.readonly;
 export interface BuildOptions {
     /** All labels of the recording (own, detections, earlier suggestions). */
     labels: any[];
-    /** BirdBox's boxes of the recording. */
-    boxes?: Box[];
+    /** Call boxes of the recording from one detector (`origin` names it). */
+    boxes?: (Box & { origin?: string })[];
     /** suggestionKey()s rejected before. */
     rejected?: Set<string>;
     setId: string;
@@ -112,12 +112,12 @@ export function buildSuggestions(exemplar: any, hits: SimilarHit[], opts: BuildO
         if (opts.rejected?.has(key)) continue;
         let box: Box = h;
         const sources = ['correlation'];
-        let best = 0;
+        let best = 0, detector = 'BirdBox';
         for (const b of opts.boxes || []) {
             const v = timeIoU(h, b);
-            if (v >= 0.5 && v > best && freqOverlap(h, b) > 0) { best = v; box = b; }
+            if (v >= 0.5 && v > best && freqOverlap(h, b) > 0) { best = v; box = b; detector = b.origin || detector; }
         }
-        if (best) sources.push('BirdBox');
+        if (best) sources.push(detector);
         if (out.some((s) => timeIoU(s, box) >= 0.5)) continue;   // two hits on one BirdBox box
         const sug = {
             id: opts.newId(),

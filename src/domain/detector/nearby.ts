@@ -17,6 +17,8 @@ export interface NearbyOptions<B> {
     prepare: (buf: B) => Promise<Float32Array>;
     /** Rows of windows from … to-1. */
     detect: (pcm: Float32Array, from: number, to: number) => Promise<NearRows>;
+    /** Windows around a click (default: BirdBox's). */
+    windows?: (time: number) => { from: number; to: number };
 }
 
 /** Windows that cover `time` ± NEAR_SECONDS (window w: w·1.5 s … w·1.5 s + 3 s). */
@@ -64,7 +66,7 @@ export class NearbyRows<B> {
                 if (epoch !== this.epoch) return false;
                 this.pcm = { id, buf, pcm };
             }
-            const { from, to } = nearWindows(time);
+            const { from, to } = (this.o.windows ?? nearWindows)(time);
             const raw = await this.o.detect(this.pcm.pcm, from, to);
             if (epoch !== this.epoch) return false;   // forgotten meanwhile
             const list = this.stretches.get(id) ?? [];

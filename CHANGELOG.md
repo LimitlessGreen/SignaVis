@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **A second model for call boxes** (Analyse → Call boxes → Model): SignaVis' own
+  call detector next to BirdBox, which stays the default. It is experimental and
+  small (2 MB). Each model keeps its own boxes, label set and slider settings;
+  Snap to call, grouping and "copy into my labels" use the model picked.
+
 ### Fixed
 - **Labels stay with their recording when you switch quickly.** Opening another
   recording while one was still loading could put the labels of the first one in

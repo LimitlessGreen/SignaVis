@@ -83,10 +83,17 @@ export class BirdBoxDetector {
     private failLoad: ((err: Error) => void) | null = null;
     config: BirdBoxModelConfig | null = null;
 
+    // What another model with the same worker protocol replaces (callDetector.ts)
+    protected readonly name: string = 'BirdBox';
+    protected readonly modelUrl: string = BIRDBOX_MODEL_URL;
+    protected spawn(): Worker { return new BirdBoxWorker(); }
+    /** Further fields of the worker's init message. */
+    protected initExtras(): object { return {}; }
+
     /** Load the model into a worker (once). */
-    load(modelUrl = BIRDBOX_MODEL_URL): Promise<BirdBoxModelConfig> {
+    load(modelUrl = this.modelUrl): Promise<BirdBoxModelConfig> {
         if (this.ready) return this.ready;
-        const worker = this.worker = new BirdBoxWorker();
+        const worker = this.worker = this.spawn();
         const ready = this.ready = new Promise<BirdBoxModelConfig>((resolve, reject) => {
             this.failLoad = reject;
             worker.onmessage = (e: MessageEvent) => {
@@ -96,11 +103,11 @@ export class BirdBoxDetector {
                 this.ops.get(msg.id)?.handle(msg);
             };
             // A crash of the worker: the load, or else every request in progress, fails
-            worker.onerror = (e: ErrorEvent) => this.failAll(new Error(e.message || 'BirdBox worker failed'));
+            worker.onerror = (e: ErrorEvent) => this.failAll(new Error(e.message || `${this.name} worker failed`));
         });
         const absolute = new URL(modelUrl, globalThis.location?.href).href;
         const threads = globalThis.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 1) : 1;
-        worker.postMessage({ type: 'init', modelUrl: absolute, ortBase: ORT_BASE, threads });
+        worker.postMessage({ type: 'init', modelUrl: absolute, ortBase: ORT_BASE, threads, ...this.initExtras() });
         ready.catch(() => { if (this.ready === ready) this.dispose(); });
         return ready;
     }
@@ -231,7 +238,7 @@ export class BirdBoxDetector {
         const worker = this.worker;
         this.worker = null;
         this.ready = null;
-        this.failAll(new Error('BirdBox detector disposed'));
+        this.failAll(new Error(`${this.name} detector disposed`));
         worker?.terminate();
     }
 }

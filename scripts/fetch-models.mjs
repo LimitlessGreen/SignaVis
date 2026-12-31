@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Fetch the model folders the web app serves under models/. None of them are
- * committed: each one is downloaded from its upstream release, checked by
+ * committed (but call-detector-v31, our own): each one is downloaded from its upstream release, checked by
  * SHA-256 and written into models/<name>/. Pages CI runs this before the demo
  * build, so every model in the picker is deployed.
  *
