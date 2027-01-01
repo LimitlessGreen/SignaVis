@@ -268,8 +268,15 @@ pub fn next_queued(cat: &Catalog) -> Result<Option<JobInfo>> {
     Ok(list_jobs_where(cat, "WHERE j.status = 'queued'", params![])?.into_iter().last())
 }
 
-/// After a crash or quit: running jobs go back to the queue (runs skip what they covered).
+/// After a crash or quit: running jobs go back to the queue (runs skip what they covered), exports end.
 pub fn requeue_interrupted(cat: &Catalog) -> Result<usize> {
+    // an export would write everything a second time beside the files that are there: the user starts it again
+    let exports = cat.conn.prepare("SELECT id, progress FROM job WHERE status = 'running' AND kind = 'export'")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<std::result::Result<Vec<(i64, f64)>, _>>()?;
+    for (id, progress) in exports {
+        set_job(cat, id, "cancelled", progress)?;
+        job_error(cat, id, None, "Stopped when SignaVis was closed. The files written until then are complete.")?;
+    }
     Ok(cat.conn.execute("UPDATE job SET status = 'queued' WHERE status = 'running'", [])?)
 }
 
@@ -343,6 +350,12 @@ mod tests {
         job_error(&cat, j2, None, "decode failed").unwrap();
         assert_eq!(job(&cat, j2).unwrap().unwrap().errors, 1);
         assert_eq!(job_errors(&cat, j2).unwrap()[0].1, "decode failed");
+        // an export does not start over: its files would all be there twice
+        let j3 = create_job(&cat, "export", "{}", "{}").unwrap();
+        set_job(&cat, j3, "running", 0.4).unwrap();
+        assert_eq!(requeue_interrupted(&cat).unwrap(), 0);
+        let j = job(&cat, j3).unwrap().unwrap();
+        assert_eq!((j.status.as_str(), j.progress, j.errors), ("cancelled", 0.4, 1));
     }
 
     #[test]

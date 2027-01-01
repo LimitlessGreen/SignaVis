@@ -184,6 +184,7 @@ fn run_measure(j: MeasureJob, cat: &Arc<Mutex<Catalog>>, ids: &[i64], p: &mut Pr
     }
     let todo: Vec<i64> = ids.iter().copied().filter(|i| by_rec.contains_key(i)).collect();
     p.skip(ids.len() - todo.len());
+    store::drop_stale_measures(&mut *cat.lock().map_err(err)?).map_err(err)?;
     each(cat, &todo, p, |id, path, cancel| {
         let calls = &by_rec[&id];
         let mut m = measure::Measurer::default();

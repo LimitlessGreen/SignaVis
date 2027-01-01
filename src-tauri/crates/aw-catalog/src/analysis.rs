@@ -95,7 +95,16 @@ pub fn put_measures(cat: &mut Catalog, v: i64, rows: &[(String, String, Option<S
     {
         let mut st = tx.prepare_cached("INSERT OR REPLACE INTO call_measure(item, box, v, values_json) VALUES (?1, ?2, ?3, ?4)")?;
         for (item, key, json) in rows { st.execute(params![item, key, v, json])?; }
-        // what no longer exists (deleted labels, detections of a run computed again)
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// Forget measurements of what no longer exists (deleted labels, detections of a run computed again).
+/// Goes through the whole table: once per task, not per recording.
+pub fn drop_stale_measures(cat: &mut Catalog) -> Result<()> {
+    let tx = cat.conn.transaction()?;
+    {
         tx.execute("DELETE FROM call_measure WHERE item LIKE 'd:%' AND CAST(substr(item, 3) AS INTEGER) NOT IN (SELECT id FROM detection)", [])?;
         tx.execute("DELETE FROM call_measure WHERE item LIKE 'l:%' AND substr(item, 3) NOT IN (SELECT uid FROM label)", [])?;
     }
@@ -252,7 +261,7 @@ mod tests {
         assert_eq!([there(250.0), there(0.0), there(500.0)], [true, false, false]);
         assert_eq!(low_edge(Some(80.0), Some(900.0), 250.0), Some(80.0));
         cat.conn.execute("DELETE FROM label WHERE uid = 'a'", []).unwrap();
-        put_measures(&mut cat, 1, &[]).unwrap();
+        drop_stale_measures(&mut cat).unwrap();
         assert_eq!(cat.conn.query_row("SELECT COUNT(*) FROM call_measure", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
     }
 
