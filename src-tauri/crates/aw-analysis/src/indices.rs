@@ -39,35 +39,40 @@ fn hamming(n: usize) -> Vec<f32> {
     (0..n).map(|i| (0.54 - 0.46 * (2.0 * std::f64::consts::PI * i as f64 / (n - 1) as f64).cos()) as f32).collect()
 }
 
-/// Amplitudes of consecutive frames without overlap; rows are the bins 1 … n/2 − 1 like seewave::spectro
-/// (0-based: row 0 is DC there; see `rows`).
-fn frames(x: &[f32], window: Vec<f32>) -> Vec<Vec<f32>> {
+/// Amplitudes of consecutive frames without overlap, one after another (an hour of them would not fit into
+/// memory); rows are the bins 1 … n/2 − 1 like seewave::spectro (0-based: row 0 is DC there; see `rows`).
+fn each_frame(x: &[f32], window: Vec<f32>, mut f: impl FnMut(usize, &[f32])) {
     let n = window.len();
     let mut sp = Spectra::new(window);
-    (0..x.len() / n).map(|i| sp.frame(x, (i * n) as i64)[..n / 2].iter().map(|c| c.norm()).collect()).collect()
+    let mut a = vec![0.0f32; n / 2];
+    for i in 0..x.len() / n {
+        for (o, c) in a.iter_mut().zip(sp.frame(x, (i * n) as i64)) { *o = c.norm(); }
+        f(i, &a);
+    }
 }
 
 /// Acoustic complexity index: per bin and 5 s, the summed change of amplitude between frames over the
 /// summed amplitude; summed over bins and time, per minute of sound.
 pub fn aci(x: &[f32], rate: u32) -> f64 {
-    let a = frames(x, hamming(512));
-    if a.len() < 2 { return f64::NAN; }
+    const N: usize = 512;
+    let count = x.len() / N;
+    if count < 2 { return f64::NAN; }
     let duration = x.len() as f64 / rate as f64;
     let step = 5.0f64.min(duration);   // shorter pieces: one step
-    let per = ((step / (duration / a.len() as f64)).floor() as usize).max(2);
+    let per = ((step / (duration / count as f64)).floor() as usize).max(2);
     let steps = (duration / step).floor() as usize;
     let mut total = 0.0;
-    let bins = a[0].len();
-    for block in a.chunks_exact(per).take(steps) {
-        let (mut d, mut s) = (vec![0.0f64; bins], vec![0.0f64; bins]);
-        for (i, f) in block.iter().enumerate() {
-            for b in 0..bins {
-                s[b] += f[b] as f64;
-                if i > 0 { d[b] += (f[b] as f64 - block[i - 1][b] as f64).abs(); }
-            }
+    let (mut d, mut s, mut last) = (vec![0.0f64; N / 2], vec![0.0f64; N / 2], vec![0.0f32; N / 2]);
+    each_frame(x, hamming(N), |i, f| {
+        if i / per >= steps { return; }
+        if i % per == 0 { d.fill(0.0); s.fill(0.0); }
+        for b in 0..N / 2 {
+            s[b] += f[b] as f64;
+            if i % per > 0 { d[b] += (f[b] as f64 - last[b] as f64).abs(); }
         }
-        total += (0..bins).filter(|&b| s[b] > 0.0).map(|b| d[b] / s[b]).sum::<f64>();
-    }
+        last.copy_from_slice(f);
+        if i % per == per - 1 { total += (0..N / 2).filter(|&b| s[b] > 0.0).map(|b| d[b] / s[b]).sum::<f64>(); }
+    });
     total / duration * 60.0
 }
 
@@ -119,12 +124,12 @@ fn gini(p: &[f64]) -> f64 {
 /// Bioacoustic index: area of the mean spectrum (dB) above its minimum between 2 and 8 kHz, and the
 /// spectral entropy Hf, both from the 512-point spectrum.
 fn bi_and_hf(x: &[f32], rate: u32) -> (f64, f64) {
-    let a = frames(x, hann(512));
-    if a.is_empty() { return (f64::NAN, f64::NAN); }
-    let bins = a[0].len();
-    let mean = |f: &dyn Fn(f32) -> f64| (0..bins).map(|b| a.iter().map(|r| f(r[b])).sum::<f64>() / a.len() as f64).collect::<Vec<f64>>();
+    let (bins, count) = (256, x.len() / 512);
+    if count == 0 { return (f64::NAN, f64::NAN); }
+    let (mut power, mut amp) = (vec![0.0f64; bins], vec![0.0f64; bins]);
+    each_frame(x, hann(512), |_, f| for (b, &v) in f.iter().enumerate() { power[b] += (v as f64) * (v as f64); amp[b] += v as f64; });
+    for v in power.iter_mut().chain(amp.iter_mut()) { *v /= count as f64; }
     let nyquist = rate as f64 / 2.0;
-    let power = mean(&|v| (v as f64) * (v as f64));
     let width = bins as f64 / nyquist;
     let (lo, hi) = ((2000.0 * width) as usize, ((8000.0f64.min(nyquist) * width) as usize).min(bins));
     let bi = if hi > lo && lo > 0 {
@@ -132,7 +137,6 @@ fn bi_and_hf(x: &[f32], rate: u32) -> (f64, f64) {
         let min = seg.iter().cloned().fold(f64::INFINITY, f64::min);
         seg.iter().map(|v| (v - min) * width).sum()
     } else { f64::NAN };
-    let amp = mean(&|v| v as f64);
     (bi, evenness(amp.iter().cloned(), bins))
 }
 
@@ -143,11 +147,34 @@ fn evenness(v: impl Iterator<Item = f64> + Clone, n: usize) -> f64 {
     -v.map(|x| { let p = if x > 0.0 { x / sum } else { 1e-7 }; p * p.ln() }).sum::<f64>() / (n as f64).ln()
 }
 
-/// Temporal entropy: evenness of the Hilbert envelope.
-fn ht(x: &[f32]) -> f64 {
+/// Temporal entropy: evenness of the Hilbert envelope. Pieces of more than 2²² samples (87 s at 48 kHz) are
+/// transformed in overlapping blocks: an hour at 192 kHz in one go would need 11 GB.
+fn ht(x: &[f32]) -> f64 { ht_in(x, 1 << 22, 1 << 16) }
+
+fn ht_in(x: &[f32], block: usize, margin: usize) -> f64 {
     let n = x.len();
     if n < 2 { return 0.0; }
     let mut p = FftPlanner::<f32>::new();
+    if n <= block { return evenness(envelope(x, &mut p).iter().map(|c| c.norm() as f64), n); }
+    let (mut sum, mut log, mut silent) = (0.0f64, 0.0f64, 0usize);
+    let mut at = 0;   // up to here it is counted
+    while at < n {
+        let from = at.saturating_sub(margin).min(n - block);
+        let to = if from + block == n { n } else { from + block - margin };
+        for c in &envelope(&x[from..from + block], &mut p)[at - from..to - from] {
+            let v = c.norm() as f64;
+            if v > 0.0 { sum += v; log += v * v.ln(); } else { silent += 1; }
+        }
+        at = to;
+    }
+    if sum <= 0.0 { return 0.0; }
+    // −Σ p ln p with p = v / sum, and 1e-7 for silence as in `evenness`
+    (sum.ln() - log / sum - silent as f64 * 1e-7 * 1e-7f64.ln()) / (n as f64).ln()
+}
+
+/// Analytic signal; its amount is the envelope.
+fn envelope(x: &[f32], p: &mut FftPlanner<f32>) -> Vec<Complex32> {
+    let n = x.len();
     let mut z: Vec<Complex32> = x.iter().map(|&v| Complex::new(v, 0.0)).collect();
     p.plan_fft_forward(n).process(&mut z);
     for (k, c) in z.iter_mut().enumerate() {
@@ -155,7 +182,7 @@ fn ht(x: &[f32]) -> f64 {
         if k < n.div_ceil(2) { *c *= 2.0; } else { *c = Complex::new(0.0, 0.0); }
     }
     p.plan_fft_inverse(n).process(&mut z);
-    evenness(z.iter().map(|c| c.norm() as f64), n)
+    z
 }
 
 /// Normalized difference soundscape index: biophony (2–11 kHz, in 1 kHz bins) against anthrophony (1–2 kHz).
@@ -299,5 +326,15 @@ mod tests {
         assert_eq!(segments(&x[..8000 * 24], 8000, 10.0).len(), 2, "a rest of 4 s is left out");
         assert_eq!(segments(&x[..8000 * 3], 8000, 10.0).len(), 1, "but not when it is everything");
         assert!(segments(&vec![0.0; 80_000], 8000, 10.0).is_empty(), "digital silence");
+    }
+
+    #[test]
+    fn the_envelope_in_blocks_says_the_same() {
+        for which in ["noise", "tone", "sweep"] {
+            let mut x = signal(24_000, 12, which);
+            x[100_000..130_000].fill(0.0);
+            let (whole, blocks) = (ht_in(&x, usize::MAX, 0), ht_in(&x, 1 << 16, 1 << 13));
+            assert!((whole - blocks).abs() < 1e-3, "{which}: {whole} {blocks}");
+        }
     }
 }
