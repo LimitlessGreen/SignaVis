@@ -424,7 +424,7 @@ export class AnalyseView {
     /** The colours of the scatter plot are explained beside it, in a figure above it. */
     #scatterFigure = (): Figure => ({ chart: this.#scatter, name: `${this.#p.y}-against-${this.#p.x}`,
         keys: this.#chosen.size ? [...[...this.#chosen].filter(([, s]) => s).map(([cls, slot]) => ({ slot, name: this.#api.name(cls) })), { slot: 0, name: 'other species' }] : [] });
-    #distFigure = (): Figure => ({ chart: this.#box.el.isConnected ? this.#box : this.#hist, name: `distribution-${this.#p.dist}` });
+    #distFigure = (): Figure => ({ chart: this.#box.el.parentNode === this.#distBody ? this.#box : this.#hist, name: `distribution-${this.#p.dist}` });
     #actFigure = (): Figure => ({ chart: this.#by === 'dayhour' ? this.#dayHour : this.#actChart, name: `activity-by-${this.#by}` });
 
     #buildPlots() {
@@ -500,7 +500,7 @@ export class AnalyseView {
 
     #drawActivity() {
         const a = this.#act;
-        if (!a) return;
+        if (!a) { this.#actChart.clear(); this.#dayHour.clear(); this.#actNote.textContent = ''; return; }
         const hours = a.effort.reduce((s, e) => s + e.seconds, 0) / 3600;
         this.#actNote.textContent = `${num(hours)} h recorded, clock of the recorders${a.noTime ? ` · ${num(a.noTime)} calls without a date left out` : ''}${a.classes.length > 200 ? ' · 200 most frequent species' : ''}`;
         const chart = this.#by === 'dayhour' ? this.#dayHour.el : this.#actChart.el;

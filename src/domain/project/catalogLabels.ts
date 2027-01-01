@@ -50,7 +50,8 @@ export function toRow(l: any, resolveClass?: ClassResolver | null): LabelRow {
     // adopted BirdNET windows saved before 'fullBand' existed have no flag (main.js isFullBandOwn)
     const full = l.fullBand ?? (l.adoptedFrom?.origin === 'BirdNET' && !l.adoptedFrom.box);
     const origin = l.adoptedFrom?.origin;
-    const source = l.adoptedFrom?.id ? 'accepted' : origin === 'Similar' ? 'agile' : 'manual';
+    // without an id: its run was deleted
+    const source = l.adoptedFrom?.id || String(l.adoptedFrom?.setId || '').startsWith('run:') ? 'accepted' : origin === 'Similar' ? 'agile' : 'manual';
     return {
         uid: String(l.id),
         t0: num(l.start) ?? 0,

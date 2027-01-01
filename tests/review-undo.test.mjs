@@ -71,3 +71,21 @@ test('a change that fails half way can be taken back', async () => {
     await u.together(async () => {}, () => assert.fail('nothing to take back'));
     assert.equal(await u.undo(), null);
 });
+
+test('a step made of parts pushes out no more than one', async () => {
+    const did = [], u = make();
+    for (let i = 0; i < 99; i++) u.add([i], async () => did.push(i));
+    await u.together(async () => { u.add([200], async () => {}); u.add([201], async () => {}); }, () => {});
+    for (let i = 0; i < 100; i++) await u.undo();
+    assert.deepEqual([did.length, did.at(-1), await u.undo()], [99, 0, null]);
+});
+
+test('steps of a deleted run are gone, from the toast too', async () => {
+    const did = [], u = make();
+    u.add([1], async () => did.push(1), 7);
+    const gone = u.add([2], async () => did.push(2), 8);
+    await u.together(async () => { u.add([3], async () => did.push(3), 8); }, () => {});
+    u.forgetRun(8);
+    await gone.run();
+    assert.deepEqual([await u.undo(), await u.undo(), did], [[1], null, [1]]);
+});

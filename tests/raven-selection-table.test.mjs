@@ -49,3 +49,9 @@ test('raven table: Channel column is 1-based, labels without a channel get 1', (
     const ch = RAVEN_COLUMNS.indexOf('Channel');
     assert.deepEqual(rows.map((r) => [r.at(-1), r[ch]]), [['l', '1'], ['r', '2'], ['mix', '1']]);
 });
+
+test('raven table: no two columns have one name', () => {
+    const t = buildRavenSelectionTable([{ start: 0, end: 1, label: 'x', polarity: 'absent', tags: { Presence: 'maybe', 'Peak Freq (Hz)': 'mine' } }]).split('\n').map((l) => l.split('\t'));
+    assert.equal(new Set(t[0]).size, t[0].length);
+    assert.deepEqual(['Presence', 'Presence 2', 'Peak Freq (Hz) 2'].map((k) => t[1][t[0].indexOf(k)]), ['absent', 'maybe', 'mine']);
+});

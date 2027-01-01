@@ -45,8 +45,8 @@ export interface ReviewApi {
     decide(dets: ReviewDet[], d: Decision, note?: string): Promise<number>;
     /** Ask for a name (species search). */
     askName?(o: Omit<NameAsk, 'search' | 'display'>): Promise<Named | null>;
-    /** Give detections of a run another name; returns how many changed. */
-    move?(runId: number, which: { ids: number[] }, to: string): Promise<number>;
+    /** Give detections of a run another name, and the labels made from them; returns how many changed, null when it was refused. */
+    move?(runId: number, which: { ids: number[] }, to: string): Promise<number | null>;
     /** Several changes that are one step to undo, with what the toast says. */
     together?(change: () => Promise<void>, what: string): Promise<void>;
     /** Take back the last decision: the ids of its detections; null = none left. */
@@ -103,7 +103,9 @@ export class ReviewView {
     #sel = new Set<number>();
     #anchor: number | null = null;
     #focus: number | null = null;
-    #images = new Map<number, ImageData | null>();
+    /** Pictures of tiles up to `#imagesTop`, each with the frequency it really ends at (half the sample rate may be lower). */
+    #images = new Map<number, { img: ImageData; top: number } | null>();
+    #imagesTop = 0;
     #lut = heatLut();
     /** Top frequency of the pictures of this species and run (0 = not known yet). */
     #top = 0;
@@ -241,14 +243,17 @@ export class ReviewView {
     }
 
     async #loadImages() {
+        const top = this.#top ||= tileTop(this.#tiles);
+        if (top !== this.#imagesTop) { this.#images.clear(); this.#imagesTop = top; }
         const without = this.#tiles.filter((t) => !this.#images.has(t.id)).slice(0, 60), missing = without.map((t) => t.id);
         if (!missing.length) return;
         for (const id of missing) this.#images.set(id, null);
         try {
-            const res = await this.#api.images(missing, without.map(tilePad), this.#top ||= tileTop(this.#tiles));
+            const res = await this.#api.images(missing, without.map(tilePad), top);
+            if (top !== this.#imagesTop) return;   // another species by now, drawn to another height
             missing.forEach((id, i) => {
                 const t = res[i];
-                this.#images.set(id, t && !t.error && t.w ? new ImageData(thumbPixels(t as any, this.#lut), t.w, t.h) : null);
+                this.#images.set(id, t && !t.error && t.w ? { img: new ImageData(thumbPixels(t as any, this.#lut), t.w, t.h), top: t.maxHz || top } : null);
             });
         } catch { /* tiles stay plain */ }
         this.#paintImages();
@@ -257,11 +262,13 @@ export class ReviewView {
 
     #paintImages() {
         for (const c of this.gridEl.querySelectorAll<HTMLCanvasElement>('canvas[data-id]')) {
-            const img = this.#images.get(Number(c.dataset.id));
-            if (!img || c.dataset.painted) continue;
-            c.width = img.width; c.height = img.height;
-            c.getContext('2d')?.putImageData(img, 0, 0);
+            const pic = this.#images.get(Number(c.dataset.id));
+            if (!pic || c.dataset.painted) continue;
+            c.width = pic.img.width; c.height = pic.img.height;
+            c.getContext('2d')?.putImageData(pic.img, 0, 0);
             c.dataset.painted = '1';
+            const tile = c.parentElement!, t = this.#tiles[Number(tile.dataset.i)];
+            if (t?.id === Number(c.dataset.id)) this.#box(tile, t, pic.top);
         }
     }
 
@@ -627,7 +634,7 @@ export class ReviewView {
         const run = this.#run, cls = this.#cls, sp = this.#species.find((s) => s.class === cls), view = this.#api.frozen();
         if (!run || !cls || !sp || !this.#canMove()) return;
         const got = await this.#api.askName!({ title: 'Name this group', text: `${this.#api.name(cls)}: ${fmt(sp.detections)} calls. The best matches come first; look at the last ones too before you accept all.`,
-            names: this.#names(), value: isGroupName(cls) ? '' : this.#api.name(cls), accept: sp.open });
+            names: this.#names(), ...(isGroupName(cls) ? { value: '' } : { value: this.#api.name(cls), cls }), accept: sp.open });
         if (got && (got.accept || got.name !== cls)) await this.#change(async () => {
             // the calls of the view, like every decision here: what is hidden by the filter keeps its name and its labels
             if (await this.#rename(run, cls, got.name, await this.#allTiles(run.id, cls, { min: null, max: null }, view), got.accept) && this.#cls === cls) this.#cls = got.name;   // unless another group was opened meanwhile
@@ -655,17 +662,15 @@ export class ReviewView {
 
     /** Give calls another name. Labels made from them (accepted) go along; `acceptOpen` accepts the open ones too. One step to undo. */
     async #rename(run: ViewRun, cls: string, to: string, tiles: Tile[], acceptOpen: boolean): Promise<boolean> {
-        const was = tiles.filter((t) => t.state === 'accepted'), open = acceptOpen ? tiles.filter((t) => t.state === 'open') : [];
+        const open = acceptOpen ? tiles.filter((t) => t.state === 'open') : [];
+        let moved = true;
         try {
             await this.#api.together!(async () => {
-                if (to !== cls) {
-                    if (was.length) await this.#api.decide(this.#dets(was, run, cls), 'open');
-                    await this.#api.move!(run.id, { ids: tiles.map((t) => t.id) }, to);
-                }
-                const accept = to !== cls ? [...was, ...open] : open;
-                if (accept.length) await this.#api.decide(this.#dets(accept, run, to), 'accepted', 'accepted as a group');
+                // nothing is accepted under a name the calls did not get
+                if (to !== cls && await this.#api.move!(run.id, { ids: tiles.map((t) => t.id) }, to) === null) { moved = false; return; }
+                if (open.length) await this.#api.decide(this.#dets(open, run, to), 'accepted', 'accepted as a group');
             }, `${fmt(tiles.length)} call${tiles.length === 1 ? '' : 's'} → ${this.#api.name(to)}`);
-            return true;
+            return moved;
         } catch (e) { this.#note(`Not stored: ${String((e as any)?.message ?? e)}`); return false; }
     }
 
@@ -722,9 +727,10 @@ export class ReviewView {
     }
 
     /** Where the call is in its picture, when the tile shows more than the call. */
-    #box(tile: HTMLElement, t: Tile) {
+    #box(tile: HTMLElement, t: Tile, top = this.#top ||= tileTop(this.#tiles)) {
+        tile.querySelector('.rv5-box')?.remove();
         if (!tilePad(t) || !t.f1) return;
-        const s = tileSpan(t), top = this.#top ||= tileTop(this.#tiles), b = h('i', 'rv5-box');
+        const s = tileSpan(t), b = h('i', 'rv5-box');
         const x = (v: number) => `${((v - s.t0) / (s.t1 - s.t0)) * 100}%`, y = (f: number) => (1 - Math.min(top, f) / top) * 62;
         b.style.left = x(t.t0); b.style.width = `calc(${x(t.t1)} - ${x(t.t0)})`;
         b.style.top = `${y(t.f1)}px`; b.style.height = `${Math.max(3, y(t.f0 ?? 0) - y(t.f1))}px`;

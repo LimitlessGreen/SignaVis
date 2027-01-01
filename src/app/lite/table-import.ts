@@ -99,9 +99,15 @@ export const placeDetections = (r: ReadResult, at: Map<string, number | null>, o
     place(r, at, o.column, (row, name) => (row.absent ? null
         : { t0: row.t0, t1: row.t1, f0: row.f0, f1: row.f1, class: o.resolve(name)?.scientific ?? name, score: Math.min(1, Math.max(0, row.score ?? 1)) }));
 
-/** Is a label already there? Same time (to 10 ms), name and polarity: importing a table twice adds nothing. */
-export const sameKey = (l: { t0?: number; t1?: number; start?: number; end?: number; class?: string; scientificName?: string; label?: string; polarity?: string }) =>
-    `${Math.round((l.t0 ?? l.start ?? 0) * 100)}|${Math.round((l.t1 ?? l.end ?? 0) * 100)}|${l.class ?? l.scientificName ?? l.label ?? ''}${l.polarity === 'absent' ? '|absent' : ''}`;
+/** Is a label already there? Same time (to 10 ms), frequency range (to 1 Hz), name and polarity: importing a table twice adds nothing. */
+export const sameKey = (l: { t0?: number; t1?: number; f0?: number | null; f1?: number | null; class?: string; polarity?: string }) =>
+    `${[(l.t0 ?? 0) * 100, (l.t1 ?? 0) * 100, l.f0, l.f1].map((v) => (v == null ? '' : Math.round(v))).join('|')}|${l.class ?? ''}${l.polarity === 'absent' ? '|absent' : ''}`;
+
+/** Rows that are no label yet (`own`: what the recordings have); a call that two of the tables hold comes once. */
+export function freshRows(rows: [number, LabelRow][], own: ({ recordingId: number } & Parameters<typeof sameKey>[0])[]): [number, LabelRow][] {
+    const have = new Set(own.map((l) => `${l.recordingId}|${sameKey(l)}`));
+    return rows.filter(([id, r]) => { const k = `${id}|${sameKey(r)}`; return !have.has(k) && have.add(k); });
+}
 
 /** "Raven 3 tables", "Kaleidoscope" … for the head of the dialog and the name of a run. */
 export function sourceText(r: ReadResult): string {
@@ -119,7 +125,7 @@ export interface ImportHost {
     openName: string | null;
     match(files: string[]): Promise<(number | null)[]>;
     /** Labels these recordings have, points in time and "not here" included. */
-    own(ids: number[]): Promise<{ recordingId: number; t0: number; t1: number; class: string; polarity: string }[]>;
+    own(ids: number[]): Promise<{ recordingId: number; t0: number; t1: number; f0: number | null; f1: number | null; class: string; polarity: string }[]>;
     resolve: ImportOptions['resolve'];
     layer(): string;
     addLabels(rows: [number, LabelRow][], what: string): Promise<void>;
@@ -153,8 +159,7 @@ export async function importTables(files: File[], h: ImportHost): Promise<void> 
     }
     const p = placeLabels(read, at, o);
     if (!h.root) { h.addToOpen([...p.items.values()].flat(), what); return; }
-    const have = new Set((await h.own([...p.items.keys()])).map((l) => `${l.recordingId}|${sameKey(l)}`));
-    const rows = labelRows(p), fresh = rows.filter(([id, r]) => !have.has(`${id}|${sameKey(r)}`));
+    const rows = labelRows(p), fresh = freshRows(rows, await h.own([...p.items.keys()]));
     const twice = rows.length - fresh.length;
     if (!fresh.length) { h.say(`All ${some(twice, 'label')} are there already`); return; }
     await h.addLabels(fresh, `${some(fresh.length, 'label')} imported from ${what}${twice ? `, ${twice} were there already` : ''}`);

@@ -674,7 +674,7 @@ export class LibraryView {
         return `<section class="lib-finds"><h4>Finds of a run</h4>
           <select class="field-select" data-k="finds" title="Empty: a run listened to the recording and found nothing (or everything was rejected in Review)">
             ${opt('', 'any', !x)}${opt('1', 'with finds', x?.some === true)}${opt('0', 'searched, but empty', x?.some === false)}</select>
-          ${x ? `<select class="field-select" data-k="finds-run" aria-label="Run">${opt('', 'all runs', x.runId == null)}${runs.map((r) => opt(String(r.id), runLabel(r), x.runId === r.id)).join('')}</select>
+          ${x ? `<select class="field-select" data-k="finds-run" aria-label="Run">${opt('', 'all runs', x.runId == null)}${x.runId != null && !runs.some((r) => r.id === x.runId) ? opt(String(x.runId), 'deleted run', true) : ''}${runs.map((r) => opt(String(r.id), runLabel(r), x.runId === r.id)).join('')}</select>
           <label class="lib-finds-min">counted from score <input class="input" type="number" data-k="finds-min" min="0" max="1" step="0.05" value="${x.minScore}"></label>` : ''}</section>`;
     }
 

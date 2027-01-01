@@ -75,9 +75,8 @@ export class DetectorPanel {
     async changed() {
         this.#renderResult();
         if (!this.#on) return;
-        const gen = this.#gen;
         const id = (await this.#api.recording().catch(() => null))?.id ?? null;
-        if (id === this.#shownFor || gen !== this.#gen) return;
+        if (id === this.#shownFor || !this.#on) return;
         // the finds belong to the recording before, also those still being looked for
         this.#shownFor = null;
         this.#clear(id != null);
@@ -187,8 +186,9 @@ export class DetectorPanel {
     // ── finds in the open recording ───────────────────────────────────
 
     #later(ms = 250) {
-        if (!this.#on) { this.#renderResult(); return; }
         clearTimeout(this.#timer);
+        this.#gen++;   // what is still being looked for belongs to the call and settings before
+        if (!this.#on) { this.#renderResult(); return; }
         this.#timer = window.setTimeout(() => void this.#preview(), ms);
     }
 
@@ -203,10 +203,10 @@ export class DetectorPanel {
             let finds: Find[] = [];
             if (this.#kind !== 'template') finds = await this.#api.detect(rec.id, this.#params());
             else if (this.#call) {
-                const got = await this.#api.template(rec.id, this.#call, this.#minScore);
+                const call = this.#call, got = await this.#api.template(rec.id, call, this.#minScore);
                 if (gen !== this.#gen) return;
                 const t = got.template;
-                this.#template = { ...t, from: `${this.#call.name || 'call'} at ${this.#call.start.toFixed(1)} s in ${rec.name}` };
+                this.#template = { ...t, from: `${call.name || 'call'} at ${call.start.toFixed(1)} s in ${rec.name}` };
                 finds = got.matches.map((m) => ({ ...m, f0: t.f0, f1: t.f1 }));
                 this.#templateRec = rec.id;
             } else if (this.#template) this.#msg = 'The kept template runs on the view; mark a call to try it here.';

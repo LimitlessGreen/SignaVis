@@ -85,3 +85,14 @@ test('short calls are shown with their surroundings, windows as they are', () =>
     const s = tileSpan({ t0: 0.1, t1: 0.6, f1: 4000 });
     assert.ok(s.t0 === 0 && Math.abs(s.t1 - 0.85) < 1e-9, 'not before the start of the recording');
 });
+
+test('labels made from moved finds get the name and keep what the user did to them', async () => {
+    const { planRename } = await import('../src/app/review-logic.ts');
+    const row = (uid, detectionId, cls, polarity = 'present') => [5, { uid, detectionId, class: cls, polarity, t0: 1.2, t1: 1.6, extraJson: JSON.stringify({ id: uid, start: 1.2, label: cls, scientificName: cls, commonName: 'x', tags: { Behaviour: 'duet' } }) }];
+    const rows = [row('a', 1, 'Group 1'), row('b', 2, 'Strix aluco'), row('c', 3, 'Group 1', 'absent')];
+    const p = planRename([[1, 'Group 1'], [2, 'Group 1'], [3, 'Group 1']], rows, 'Turdus merula', 'Blackbird');
+    assert.deepEqual([p.remove, p.undo.remove, p.undo.add], [['a'], ['a'], [rows[0]]], 'not the one named by hand, not "not here"');
+    const [[rec, r]] = p.add;
+    assert.deepEqual([rec, r.uid, r.class, r.t0, r.detectionId], [5, 'a', 'Turdus merula', 1.2, 1]);
+    assert.deepEqual(JSON.parse(r.extraJson), { id: 'a', start: 1.2, label: 'Blackbird', scientificName: 'Turdus merula', tags: { Behaviour: 'duet' } });
+});

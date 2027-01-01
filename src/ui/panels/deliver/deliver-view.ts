@@ -17,6 +17,8 @@ import { appConfirm, appPrompt } from '../../components/modal/dialogs.ts';
 import { button, check, field, input, select } from '../analyse/parts.ts';
 
 export interface DeliverApi {
+    /** What tells this view from others: project and filter. */
+    viewKey(): string;
     /** Name and size of the view, for the head of the page. */
     viewText(): string;
     runs(): Promise<{ id: number; label: string; detections: number }[]>;
@@ -47,12 +49,15 @@ export class DeliverView {
     /** Chosen species, empty = all. */
     #chosen = new Set<string>();
     #preview: ExportPreview | null = null;
+    /** What the preview was made for ("" = look again). */
+    #previewOf = '';
     #error = '';
     #done = '';
     #gen = 0;
     #timer = 0;
     /** The last task started. */
     #sent = '';
+    #starting = false;
 
     constructor(api: DeliverApi) {
         this.#api = api;
@@ -68,6 +73,8 @@ export class DeliverView {
     /** The page became visible, or the view changed. */
     async shown() {
         const gen = ++this.#gen;
+        this.#previewOf = '';
+        this.#renderFiles();
         const runs = await this.#api.runs().catch(() => []);
         if (gen !== this.#gen) return;
         this.#runs = runs;
@@ -90,8 +97,13 @@ export class DeliverView {
         this.#renderSettings();
     }
 
+    /** What the preview depends on. */
+    #wanted() { return JSON.stringify([whatOf(this.#s, this.#src(), [...this.#chosen]), this.#s.name, this.#api.viewKey()]); }
+
     async #load(gen = ++this.#gen) {
         this.filesEl.classList.add('is-loading');
+        this.#renderFiles();
+        const wanted = this.#wanted();
         try {
             const p = await this.#api.preview(whatOf(this.#s, this.#src(), [...this.#chosen]), this.#s.name);
             if (gen !== this.#gen) return;
@@ -99,7 +111,7 @@ export class DeliverView {
             const have = new Set(p.classes.map(([c]) => c));
             const gone = [...this.#chosen].filter((c) => !have.has(c));
             if (gone.length && this.#s.kind !== 'recordings') { gone.forEach((c) => this.#chosen.delete(c)); return void this.#load(gen); }
-            this.#preview = p; this.#error = '';
+            this.#preview = p; this.#previewOf = wanted; this.#error = '';
         } catch (e) {
             if (gen !== this.#gen) return;
             this.#preview = null;
@@ -121,6 +133,7 @@ export class DeliverView {
         this.#done = '';
         this.#keep();
         if (!later) this.#renderSettings(); else this.#renderRecipes();
+        this.#renderFiles();
         clearTimeout(this.#timer);
         this.#timer = window.setTimeout(() => void this.#load(), later ? 250 : 0);
     }
@@ -282,7 +295,7 @@ export class DeliverView {
         const busy = this.#api.running();
         const go = button(!p?.files ? 'Nothing to write' : `Write ${num(p.files)} file${p.files === 1 ? '' : 's'}`, () => void this.#start(), 'ana-btn ana-btn--main dlv-go');
         // the same task twice would write everything twice
-        go.disabled = !p?.files || (!!busy && this.#sent === this.#ask());
+        go.disabled = !p?.files || this.#previewOf !== this.#wanted() || this.#starting || (!!busy && this.#sent === this.#ask());
         const foot = h('div', 'dlv-foot');
         foot.append(h('span', 'ana-lab', 'Into the folder'), folder, go);
         if (busy) foot.append(h('p', 'ana-busy', busy));
@@ -298,14 +311,19 @@ export class DeliverView {
         return f;
     }
 
-    #ask() { return JSON.stringify([jobOf(this.#s, this.#src(), [...this.#chosen], this.#p.folder || ''), this.#api.viewText()]); }
+    #ask() { return JSON.stringify([jobOf(this.#s, this.#src(), [...this.#chosen], this.#p.folder || ''), this.#api.viewKey()]); }
 
     async #start() {
-        const folder = this.#p.folder || await this.#folder();
-        if (!folder) return;
-        this.#error = ''; this.#done = '';
-        const ask = this.#ask();
-        try { await this.#api.start(jobOf(this.#s, this.#src(), [...this.#chosen], folder)); this.#sent = ask; } catch (e) { this.#error = String((e as Error)?.message || e); }
-        this.#renderFiles();
+        if (this.#starting) return;
+        this.#starting = true;
+        try {
+            const folder = this.#p.folder || await this.#folder();
+            if (!folder) return;
+            this.#error = ''; this.#done = '';
+            this.#renderFiles();
+            const ask = this.#ask();
+            await this.#api.start(jobOf(this.#s, this.#src(), [...this.#chosen], folder));
+            this.#sent = ask;
+        } catch (e) { this.#error = String((e as Error)?.message || e); } finally { this.#starting = false; this.#renderFiles(); }
     }
 }

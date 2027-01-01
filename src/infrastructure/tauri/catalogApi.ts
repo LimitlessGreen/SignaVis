@@ -148,7 +148,7 @@ export const catalogApi = {
     /** Recordings meant by names or paths in other programs' tables. */
     matchFiles: (projectRoot: string, files: string[]) => call<(number | null)[]>('catalog_match_files', { projectRoot, files }),
     /** Every label of these recordings, points in time and "not here" included. */
-    labelKeys: (projectRoot: string, ids: number[]) => call<{ recordingId: number; t0: number; t1: number; class: string; polarity: string }[]>('catalog_label_keys', { projectRoot, ids }),
+    labelKeys: (projectRoot: string, ids: number[]) => call<{ recordingId: number; t0: number; t1: number; f0: number | null; f1: number | null; class: string; polarity: string }[]>('catalog_label_keys', { projectRoot, ids }),
     deleteRun: (projectRoot: string, runId: number) => call<number>('catalog_delete_run', { projectRoot, runId }),
     /** Name a class of a run, or move single detections; gives [id, class before]. */
     moveClass: (projectRoot: string, runId: number, which: { class: string } | { ids: number[] }, to: string) =>

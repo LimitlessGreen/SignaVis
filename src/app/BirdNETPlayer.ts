@@ -1873,7 +1873,7 @@ export class BirdNETPlayer {
         // Every label change lands here (a note, a tag); rebuild only when what the tracks show changed.
         let key = `${duration}`;
         for (const item of this._linkedLabels.values()) {
-            key += `\n${item?.origin}\u0001${item?.label || item?.species || ''}\u0001${item?.color || ''}\u0001${item?.id}\u0001${item?.start}\u0001${item?.end}`;
+            key += `\n${(item as any)?.sourceName || ''}\u0001${item?.origin}\u0001${item?.label || item?.species || ''}\u0001${item?.color || ''}\u0001${item?.id}\u0001${item?.start}\u0001${item?.end}`;
         }
         if (key === this._overviewTracksKey && container.isConnected) return;
         this._overviewTracksKey = key;

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { audioFiles, decodeText, hasScores, labelRows, nameColumns, placeDetections, placeLabels, readTables, sameKey, sourceText } from '../src/app/lite/table-import.ts';
+import { audioFiles, decodeText, freshRows, hasScores, labelRows, nameColumns, placeDetections, placeLabels, readTables, sameKey, sourceText } from '../src/app/lite/table-import.ts';
 
 const bytes = (s) => new TextEncoder().encode(s).buffer;
 const raven = { name: 'A.Table.1.selections.txt', bytes: bytes('Selection\tBegin Time (s)\tEnd Time (s)\tLow Freq (Hz)\tHigh Freq (Hz)\tAnnotation\tQuality note\n1\t1\t2\t500\t900\tTawny Owl\tgood\n2\t3\t4\t500\t900\t\t\n') };
@@ -18,7 +18,7 @@ test('rows find their recordings and become labels with their own columns', () =
     assert.deepEqual([id, row.class, row.f0, row.source], [7, 'Strix aluco', 500, 'manual']);
     const bl = p.items.get(8)[0];
     assert.deepEqual([bl.fullBand, bl.confidence, bl.label], [true, 0.9, 'Turdus merula']);
-    assert.equal(sameKey(row), sameKey({ start: 1.001, end: 2, scientificName: 'Strix aluco' }));
+    assert.equal(sameKey(row), sameKey({ t0: 1.001, t1: 2, f0: 500, f1: 900.2, class: 'Strix aluco' }));
 });
 
 test('as suggestions: classes and scores', () => {
@@ -47,6 +47,14 @@ test('a table of many thousand rows', () => {
 
 test('present and absent are two labels, points in time one', () => {
     const r = { t0: 1, t1: 1, class: 'x' };
-    assert.equal(sameKey({ ...r, polarity: 'present' }), sameKey({ start: 1, end: 1, scientificName: 'x' }));
+    assert.equal(sameKey({ ...r, polarity: 'present' }), sameKey({ ...r, f0: null, f1: null }));
     assert.notEqual(sameKey({ ...r, polarity: 'absent' }), sameKey(r));
+});
+
+test('a call in two tables comes once, two calls at different heights are two', () => {
+    const t = (name, rows) => ({ name, bytes: bytes(`Start (s),End (s),Low Freq (Hz),High Freq (Hz),Species,File\n${rows.map(([a, b]) => `1,2,${a},${b},Owl,b.wav`).join('\n')}\n`) });
+    const rows = labelRows(placeLabels(readTables([t('1.csv', [[100, 200], [300, 400]]), t('2.csv', [[300, 400], [500, 600]])]), new Map([['b.wav', 2]]), o));
+    const f0 = (l) => l.map(([, r]) => r.f0);
+    assert.deepEqual(f0(freshRows(rows, [])), [100, 300, 500]);
+    assert.deepEqual(f0(freshRows(rows, [{ recordingId: 2, t0: 1, t1: 2, f0: 100, f1: 200, class: 'Owl', polarity: 'present' }, { recordingId: 3, t0: 1, t1: 2, f0: 500, f1: 600, class: 'Owl', polarity: 'present' }])), [300, 500]);
 });

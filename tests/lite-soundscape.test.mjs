@@ -12,7 +12,8 @@ test('pieces have the clock of the recorder, columns follow it', () => {
     assert.equal(h.length, 24);
     assert.deepEqual([h[23].pieces.length, h[0].pieces.length], [1, 1]);
     assert.deepEqual(groups(p, 'day', 0).map((g) => g.key), ['2024-05-01', '2024-05-02']);
-    assert.deepEqual(groups(pieces([row({ site: 'S10' }), row({ site: 'S9' }), row({ site: null })]), 'site', 0).map((g) => g.key), ['no site', 'S9', 'S10']);
+    assert.deepEqual(groups(pieces([row({ site: 'S10' }), row({ site: 'S9' }), row({ site: null })]), 'site', 0).map((g) => g.label), ['no site', 'S9', 'S10']);
+    assert.deepEqual(groups(pieces([row({ site: 'no site' }), row({ site: null })]), 'site', 0).map((g) => g.pieces.length), [2, 2], 'a site may be called like that');
     assert.equal(groups(pieces([row({ startMs: null })]), 'day', 0).length, 0);
     const t = groups(pieces([row(), row({ recordingId: 2, startMs: 0 })]), 'time', 3);
     assert.deepEqual(t.map((g) => g.pieces.length), [1, 1, 2]);
@@ -31,12 +32,13 @@ test('picture puts recordings of different sample rates on one frequency axis', 
     const p = picture(groups(pieces([row({ segments: [seg(0)] }), row({ site: 'B', sampleRate: 24000, segments: [seg(0)] })]), 'site', 0), 4);
     assert.equal(p.top, 24000);
     assert.deepEqual([...p.data.slice(0, 4)], [-50, -60, -70, -80]);
-    assert.deepEqual([...p.data.slice(4, 6)], [-60, -80]);
+    // two bands of 3 kHz in one of 6 kHz: the energy of both
+    assert.deepEqual([...p.data.slice(4, 6)].map((v) => v.toFixed(2)), ['-49.59', '-69.59']);
     assert.ok(Number.isNaN(p.data[6]) && Number.isNaN(p.data[7]));
     const r = relative(p);
-    assert.ok(Math.abs(r.data[0] - 9) < 1e-4, 'against the 10th percentile of −60 and −50');
+    assert.ok(Math.abs(r.data[0] + 0.0414) < 1e-3, 'against the 10th percentile of −50 and −49.59');
     const [lo, hi] = limits(p);
-    assert.ok(lo < hi && lo >= -80 && hi <= -50);
+    assert.ok(lo < hi && lo >= -80 && hi <= -49.5);
 });
 
 test('third octaves: nominal centres and levels exceeded', () => {
@@ -79,4 +81,13 @@ test('months of pieces fit', () => {
     assert.equal(picture(groups(many, 'hour', 0), 4).top, 24000);
     assert.equal(thirds(many, 0).labels.length, 2);
     assert.equal(soundscapeCsv(many, 0, true).split('\r\n').length, 200_002);
+});
+
+test('no tone is lost when rates are mixed, and no energy', () => {
+    const energy = (a) => a.reduce((s, v) => s + (Number.isFinite(v) ? 10 ** (v / 10) : 0), 0);
+    for (const rate of [24000, 32000, 44100]) for (const k of [10, 11, 100]) {
+        const ltsa = Array(128).fill(-100); ltsa[k] = -20;
+        const p = picture(groups(pieces([row({ site: 'A', segments: [seg(0, { ltsa: Array(128).fill(-100) })] }), row({ site: 'B', sampleRate: rate, segments: [seg(0, { ltsa })] })]), 'site', 0));
+        assert.ok(Math.abs(10 * Math.log10(energy([...p.data.slice(128)])) + 20) < 0.01, `${rate} ${k}`);
+    }
 });

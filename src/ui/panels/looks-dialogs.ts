@@ -95,6 +95,8 @@ export interface NameAsk {
     /** Names the run has already: one click joins them. */
     names: string[];
     value: string;
+    /** Class the name in `value` stands for: kept as long as the text stays. */
+    cls?: string;
     /** Open calls that can be accepted along with the name (0 = not offered). */
     accept: number;
     search: (o: { initialValue: string; placeholder: string; onSelect: (s: any) => void }) => { el: HTMLElement; input: HTMLInputElement; setValue(v: string): void; destroy(): void };
@@ -104,7 +106,7 @@ export interface Named { name: string; accept: boolean }
 
 /** Name for a group or for moved calls: species search, free text, or a name of the run. */
 export async function openNameAsk(o: NameAsk): Promise<Named | null> {
-    let picked: { text: string; cls: string } | null = null;
+    let picked: { text: string; cls: string } | null = o.cls ? { text: o.value, cls: o.cls } : null;
     const w = o.search({ initialValue: o.value, placeholder: 'Species or any name…', onSelect: (s) => {
         const text = String(s?.name || '').trim();
         // Enter in the field gives the plain text once more: the species chosen before stays

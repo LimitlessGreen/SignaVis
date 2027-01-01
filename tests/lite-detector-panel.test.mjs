@@ -1,23 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-// ── as much of a page as the panel needs ──
-class Node {
-    children = []; style = {}; dataset = {}; textContent = ''; value = ''; cls = new Set();
-    set className(v) { this.cls = new Set(String(v).split(/\s+/).filter(Boolean)); }
-    get className() { return [...this.cls].join(' '); }
-    classList = { add: (c) => this.cls.add(c), remove: (c) => this.cls.delete(c), contains: (c) => this.cls.has(c), toggle: (c, on) => (on ? this.cls.add(c) : this.cls.delete(c)) };
-    append(...x) { this.children.push(...x); }
-    prepend(...x) { this.children.unshift(...x); }
-    replaceChildren(...x) { this.children = x; }
-    setAttribute() {} addEventListener() {}
-    get all() { return this.children.flatMap((c) => (c instanceof Node ? [c, ...c.all] : [])); }
-}
-globalThis.document = { createElement: () => new Node(), createElementNS: () => new Node() };
-globalThis.window = globalThis;
+import { wait } from './fixtures/fake-dom.mjs';
 const { DetectorPanel } = await import('../src/ui/panels/detector-panel.ts');
 
-const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const find = (t0) => ({ t0, t1: t0 + 1, f0: 1000, f1: 2000, score: 1 });
 /** Panel whose detector answers when the test says so. */
 function panel() {
@@ -94,4 +80,24 @@ test('a search that ends after the change of recording or after Hide shows nothi
     assert.ok(press('Hide'));
     await wait(300);
     assert.deepEqual([s.asked.length, s.shown.length], [3, 0]);
+});
+
+test('a template still being cut out does not become that of the call selected next', async () => {
+    const asked = [], calls = { A: { name: 'A', start: 1, end: 2, freqMin: 1, freqMax: 2 }, B: { name: 'B', start: 5, end: 6, freqMin: 1, freqMax: 2 } };
+    let sel = calls.A;
+    const p = new DetectorPanel({ recording: async () => ({ id: 1, name: 'R' }), call: () => sel, detect: async () => [], show() {}, goTo() {}, count: () => 3, run: async () => {}, label: () => 0, prefs: { get: () => null, set() {} },
+        template: (_id, c) => new Promise((done) => asked.push({ c, done: () => done({ template: { f0: 1, f1: 2, seconds: 1, step: 1, bands: 1, data: [] }, matches: [] }) })) });
+    const says = () => p.el.textContent, run = () => p.el.all.find((e) => e.onclick && e.textContent.startsWith('Run on'));
+    await p.fromSelected();
+    await wait(10);
+    sel = calls.B;
+    await p.fromSelected();
+    asked[0].done();
+    await wait(0);
+    assert.ok(!says().includes('Template: A') && run().disabled, 'no template yet');
+    await wait(10);
+    assert.equal(asked[1].c, calls.B);
+    asked[1].done();
+    await wait(0);
+    assert.ok(says().includes('Template: B at 5.0 s in R') && !run().disabled, says());
 });

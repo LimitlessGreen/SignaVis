@@ -16,7 +16,7 @@ export type SoundBy = 'time' | 'hour' | 'day' | 'month' | 'site';
 export interface IndexField { key: keyof Segment; label: string; unit: string; digits: number; hint: string; level?: boolean }
 
 export const INDEX_FIELDS: IndexField[] = [
-    { key: 'aci', label: 'Acoustic complexity (ACI)', unit: '', digits: 0, hint: 'How much the intensity changes from moment to moment: high with bird song, low with constant noise. Grows with the length of the piece.' },
+    { key: 'aci', label: 'Acoustic complexity (ACI)', unit: '', digits: 0, hint: 'How much the intensity changes from moment to moment: high with bird song, low with constant noise. Per minute of sound, so pieces of different length compare.' },
     { key: 'adi', label: 'Acoustic diversity (ADI)', unit: '', digits: 2, hint: 'Shannon diversity of the share of loud moments per 1 kHz band (0–10 kHz, −50 dB)' },
     { key: 'aei', label: 'Acoustic evenness (AEI)', unit: '', digits: 2, hint: 'Gini index of the same shares: low = all bands equally busy' },
     { key: 'bi', label: 'Bioacoustic index (BI)', unit: '', digits: 1, hint: 'Area of the mean spectrum above its minimum, 2–8 kHz' },
@@ -66,10 +66,10 @@ export function groups(list: Piece[], by: SoundBy, most: number): Group[] {
     if (by === 'hour') for (let i = 0; i < 24; i++) m.set(String(i).padStart(2, '0'), []);
     for (const p of list) {
         if (by !== 'site' && p.ms == null) continue;
-        const k = by === 'site' ? p.site || 'no site' : by === 'hour' ? iso(p.ms!).slice(11, 13) : iso(p.ms!).slice(0, by === 'day' ? 10 : 7);
+        const k = by === 'site' ? p.site : by === 'hour' ? iso(p.ms!).slice(11, 13) : iso(p.ms!).slice(0, by === 'day' ? 10 : 7);
         (m.get(k) ?? m.set(k, []).get(k)!).push(p);
     }
-    return [...m].sort((a, b) => a[0].localeCompare(b[0], 'en', { numeric: true })).map(([key, p]) => ({ key, label: by === 'day' ? key.slice(5) : key, pieces: p }));
+    return [...m].sort((a, b) => a[0].localeCompare(b[0], 'en', { numeric: true })).map(([key, p]) => ({ key, label: by === 'day' ? key.slice(5) : by === 'site' ? key || 'no site' : key, pieces: p }));
 }
 
 /** Labels under columns in time: clock within one day (seconds for pieces under a minute), day and clock within a week, else the day. */
@@ -96,17 +96,26 @@ export function indexOf(g: Group, f: IndexField, cal: number): number | null {
 
 export interface Picture { cols: number; bands: number; /** Hz at the top. */ top: number; data: Float32Array }
 
-/** Mean spectrum per group, bands × groups; recordings with a lower sample rate leave the top empty (NaN). */
+/**
+ * Mean spectrum per group, bands × groups; recordings with a lower sample rate leave the top empty (NaN).
+ * Their bands are narrower: a band of the picture gets the energy of all it covers, split where one ends in between.
+ */
 export function picture(gs: Group[], bands = 128): Picture {
     const top = largest(gs.flatMap((g) => g.pieces), (p) => p.nyquist, 1);
     const data = new Float32Array(gs.length * bands).fill(NaN);
     gs.forEach((g, x) => {
         const sum = new Float64Array(bands), n = new Uint32Array(bands);
         for (const p of g.pieces) {
-            const own = p.seg.ltsa.length;
-            for (let b = 0; b < bands; b++) {
-                const k = Math.floor((((b + 0.5) / bands) * top) / p.nyquist * own);
-                if (k < own && Number.isFinite(p.seg.ltsa[k])) { sum[b] += 10 ** (p.seg.ltsa[k] / 10); n[b]++; }
+            const own = p.seg.ltsa.length, per = (top / bands / p.nyquist) * own;   // own bands in one of the picture
+            for (let b = 0; b < bands && (b + 0.5) * per < own; b++) {
+                let e = 0, any = false;
+                for (let k = Math.floor(b * per + 1e-9); k < own && k < (b + 1) * per - 1e-9; k++) {
+                    const v = p.seg.ltsa[k];
+                    if (v == null || !Number.isFinite(v)) continue;
+                    e += 10 ** (v / 10) * (Math.min(k + 1, (b + 1) * per) - Math.max(k, b * per));
+                    any = true;
+                }
+                if (any) { sum[b] += e; n[b]++; }
             }
         }
         for (let b = 0; b < bands; b++) if (n[b]) data[x * bands + b] = 10 * Math.log10(sum[b] / n[b]);

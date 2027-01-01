@@ -43,7 +43,7 @@ export class HistogramChart extends Chart<HistData> {
 
 export interface BoxData { rows: { name: string; s: Summary | null; slot: number }[]; xTitle: string; digits: number }
 
-/** Median, quartiles, whiskers to the last value within 1.5 IQR (here: from the summary, clipped to min / max). */
+/** Median, quartiles, whiskers to the last value within 1.5 IQR. */
 export class BoxChart extends Chart<BoxData> {
     constructor() { super('chart-box', 'Distribution per species'); }
     protected draw(d: BoxData, w: number) {
@@ -57,11 +57,10 @@ export class BoxChart extends Chart<BoxData> {
         for (const v of x.ticks) svg.append(s('line', { class: 'grid', x1: x.at(v), x2: x.at(v), y1: box.t, y2: box.b }));
         xAxis(svg, x, box, d.xTitle);
         rows.forEach((r, i) => {
-            const q = r.s!, cy = box.t + (i + 0.5) * rowH, col = seriesVar(r.slot || 1);
-            const lo = Math.max(q.min, q.q1 - 1.5 * (q.q3 - q.q1)), hi = Math.min(q.max, q.q3 + 1.5 * (q.q3 - q.q1));
+            const q = r.s!, cy = box.t + (i + 0.5) * rowH, col = seriesVar(r.slot);
             const g = s('g', { class: 'mark' });
             const label = s('text', { class: 'name', x: nameW, y: cy + 4, 'text-anchor': 'end' }, r.name.length > 24 ? `${r.name.slice(0, 23)}…` : r.name);
-            g.append(label, s('line', { x1: x.at(lo), x2: x.at(hi), y1: cy, y2: cy, stroke: col, 'stroke-width': 2, 'stroke-linecap': 'round' }),
+            g.append(label, s('line', { x1: x.at(q.low), x2: x.at(q.high), y1: cy, y2: cy, stroke: col, 'stroke-width': 2, 'stroke-linecap': 'round' }),
                 s('rect', { x: x.at(q.q1), y: cy - 6, width: Math.max(2, x.at(q.q3) - x.at(q.q1)), height: 12, rx: 3, fill: col }),
                 s('rect', { x: x.at(q.median) - 1.5, y: cy - 8, width: 3, height: 16, fill: 'var(--color-text-primary)', stroke: 'var(--viz-surface)' }),
                 s('rect', { class: 'hit', x: 0, y: cy - rowH / 2, width: w, height: rowH }));

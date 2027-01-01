@@ -1725,12 +1725,11 @@ async function refreshRunsFromCatalog(only = null) {
   const isRun = (l) => String(l?.setId || '').startsWith('run:');
   entries.forEach((entry, i) => {
     const run = fresh[i];
-    if (!run) return;
-    if (!state.labelSets.has(run.set.id)) state.labelSets.set(run.set.id, run.set);
+    if (run && !state.labelSets.has(run.set.id)) state.labelSets.set(run.set.id, run.set);
     const active = entry.id === recordingManager.activeId;
     const list = active ? state.labels : (entry.annotations || []);
-    if (list.some((l) => l.setId === run.set.id)) return;   // already the shown run
-    const next = [...list.filter((l) => !isRun(l)), ...run.labels];
+    if (run ? list.some((l) => l.setId === run.set.id) : !list.some(isRun)) return;   // already the shown run, or none
+    const next = [...list.filter((l) => !isRun(l)), ...(run?.labels ?? [])];
     if (active) labelStore.replaceAll(next);
     else recordingManager.update(entry.id, { annotations: next });
   });
@@ -4319,8 +4318,11 @@ function addFoundLabels(finds, origin) {
   scheduleProjectAutosave();
   const ids = new Set(labels.map((l) => l.id)), entry = recordingManager.activeId;
   showUndoToast(`${labels.length} label${labels.length === 1 ? '' : 's'} added`, () => {
-    if (recordingManager.activeId !== entry) return;
-    labelStore.remove((l) => ids.has(l.id));
+    if (recordingManager.activeId === entry) labelStore.remove((l) => ids.has(l.id));
+    else {
+      const e = recordingManager.getById(entry);
+      if (e) recordingManager.update(entry, { annotations: (e.annotations || []).filter((l) => !ids.has(l.id)) });
+    }
     syncToPlayer();
     scheduleProjectAutosave();
   });
@@ -6250,7 +6252,7 @@ async function installLiteSpaces() {
   workbench = new Workbench({
     view: () => catalogView, invoke, prefs, name: (cls) => localizeSpeciesName(cls, cls) || detectionClassName(cls) || cls, clips: clipPlayer,
     open: (recordingId, t0, t1) => void openFromReview({ recordingId, t0, t1 }), save: (name, text, mime) => saveFile(text, name, mime),
-    flush: async () => projectAutosaver?.flush(), reveal: (id) => void spaces?.reveal(id), status: (t) => { selectionMeta.textContent = t; }, player, addLabels: addFoundLabels,
+    flush: async () => { if (!await saveEdits()) throw new Error(UNSAVED); }, reveal: (id) => void spaces?.reveal(id), status: (t) => { selectionMeta.textContent = t; }, player, addLabels: addFoundLabels,
     openRow: () => { const id = openCatalogRowId(); return id == null ? null : { id, name: (recordingManager.getActive()?.path || fileLabel.textContent || '').split('/').pop().trim() }; },
     selectedLabel: () => state.labels.find((l) => l.id === player._activeLabelId) || null,
     openName: () => (recordingManager.activeId ? recordingManager.getActive()?.filename || 'recording' : null),
@@ -6463,10 +6465,19 @@ async function checkReviewAvailable() {
   } catch (e) { console.warn('[review] runs', e); }
 }
 
+const UNSAVED = 'Changes in the editor could not be saved. Solve that first, then try again.';
+/** Save the edits of the editor; false when that fails (an edit made meanwhile is saved too). */
+async function saveEdits() {
+  for (let i = 0; i < 3; i++) {
+    await projectAutosaver?.flush();
+    if (!projectAutosaver?.hasUnsavedChanges) return true;
+  }
+  return false;
+}
+
 /** Edits in the editor are stored first: reading the catalog again would put its older labels over them. */
 async function editorStored(otherwise) {
-  await projectAutosaver?.flush();
-  if (!projectAutosaver?.hasUnsavedChanges) return true;
+  if (await saveEdits()) return true;
   await appAlert(`Changes in the editor could not be saved, so ${otherwise}. Solve that first, then try again.`, { title: 'Review' });
   return false;
 }
@@ -6487,19 +6498,26 @@ function undoFromToast(step) {
 /** Changes made by `change` as one step: Ctrl+Z and the toast take them all back, last first. */
 const togetherInReview = (change, what) => reviewUndo.together(change, (step) => showUndoToast(what, () => undoFromToast(step)));
 
-/** Name a group of a run or move detections to another one, with undo. */
+/** Name a group of a run or move detections to another one, labels made from them with it; with undo. null = refused. */
 async function moveInReview(runId, which, to) {
   const { catalogApi } = await import('../../infrastructure/tauri/catalogApi.ts');
   const root = catalogView?.projectRoot;
-  if (!root) return 0;
-  if (!await editorStored('nothing was renamed')) return 0;
+  if (!root || !await editorStored('nothing was renamed')) return null;
+  const [{ invoke }, { planRename }] = await Promise.all([import('@tauri-apps/api/core'), import('../review-logic.ts')]);
   const before = await catalogApi.moveClass(root, runId, which, to);
   if (!before.length) return 0;
-  const step = reviewUndo.add(before.map(([id]) => id), async () => {
+  const back = async () => {
     const by = new Map();
     for (const [id, cls] of before) { if (!by.has(cls)) by.set(cls, []); by.get(cls).push(id); }
     for (const [cls, ids] of by) await catalogApi.moveClass(root, runId, { ids }, cls);
-  });
+  };
+  const apply = (p) => (p.add.length ? invoke('catalog_review_apply', { projectRoot: root, setUid: 'own', setName: 'Mine', remove: p.remove, add: p.add, reviews: [] }) : null);
+  let plan;
+  try {
+    plan = planRename(before, await invoke('catalog_labels_for_detections', { projectRoot: root, ids: before.map(([id]) => id) }), to, localizeSpeciesName(to, to) || to);
+    await apply(plan);
+  } catch (e) { await back(); throw e; }   // never the find alone
+  const step = reviewUndo.add(before.map(([id]) => id), async () => { await apply(plan.undo); await back(); }, runId);
   showUndoToast(`${before.length} call${before.length === 1 ? '' : 's'} → ${localizeSpeciesName(to, to) || to}`, () => undoFromToast(step));
   await reloadProjectRecordings();   // suggestions in the editor carry the name too
   catalogView?.catalogChanged?.();
@@ -6528,7 +6546,7 @@ async function decideInReview(logic, invoke, dets, d, note) {
   await reloadProjectRecordings();
   const n = full.length;
   const what = { accepted: 'Accepted', rejected: 'Rejected', unsure: 'Marked unsure', open: 'Reopened' }[d];
-  const step = reviewUndo.add(full.map((x) => x.id), () => apply(plan.undo));
+  const step = reviewUndo.add(full.map((x) => x.id), () => apply(plan.undo), info[0]?.runId ?? null);
   showUndoToast(`${what} ${n} suggestion${n === 1 ? '' : 's'}`, () => undoFromToast(step));
   catalogView?.catalogChanged?.();
   return touched.length;
@@ -6547,8 +6565,7 @@ async function writeCatalogLabels(add, what) {
   const { invoke } = await import('@tauri-apps/api/core');
   const root = catalogView?.projectRoot;
   if (!root) return;
-  await projectAutosaver?.flush();
-  if (projectAutosaver?.hasUnsavedChanges) throw new Error('Changes in the editor could not be saved, so nothing was imported. Solve that first, then try again.');
+  if (!await saveEdits()) throw new Error(UNSAVED);
   const change = async (rows, remove) => {
     await invoke('catalog_review_apply', { projectRoot: root, setUid: 'own', setName: 'Mine', remove, add: rows, reviews: [] });
     await reloadProjectRecordings();
@@ -6558,14 +6575,18 @@ async function writeCatalogLabels(add, what) {
   };
   await change(add, []);
   selectionMeta.textContent = what;
-  showUndoToast(what, () => void projectAutosaver?.flush().then(() => change([], add.map(([, r]) => r.uid))));
+  showUndoToast(what, () => void (async () => {
+    if (await editorStored('nothing was undone')) await change([], add.map(([, r]) => r.uid));
+  })().catch((e) => appAlert(`Could not undo: ${e?.message || e}`, { title: 'Import' })));
 }
 
 /** A run came or went: facets, suggestions in the editor, Review and the pages that offer runs. */
-function runsChangedInCatalog() {
+function runsChangedInCatalog(deleted = null) {
   catalogView?.catalogChanged();
   void catalogView?.reload();
-  void refreshRunsFromCatalog();
+  if (deleted != null) reviewUndo.forgetRun(deleted);
+  // labels made from a deleted run no longer name its finds: the editor takes them anew
+  void (deleted != null ? reloadProjectRecordings() : refreshRunsFromCatalog());
   void checkReviewAvailable().then(() => _reviewView?.refresh());
 }
 
@@ -6584,7 +6605,7 @@ async function reloadProjectRecordings() {
     const list = active ? state.labels : (entry.annotations || []);
     const others = list.filter((l) => !isOwnLabel(l) && !isRun(l));
     // own labels the catalog does not hold (file not known to it) stay as they are
-    const next = [...others, ...(got.own ?? list.filter(isOwnLabel)), ...(got.run ? got.run.labels : list.filter(isRun))];
+    const next = [...others, ...(got.own ?? list.filter(isOwnLabel)), ...(got.run?.labels ?? [])];
     if (active) labelStore.replaceAll(next);
     else recordingManager.update(entry.id, { annotations: next });
   });

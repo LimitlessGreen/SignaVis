@@ -65,7 +65,7 @@ export class VirtualTable<T> {
                 this.#at = this.#anchor = i;
                 this.#repaint();
                 this.#o.onMark?.();
-            }
+            } else if (i !== this.#at) { this.#at = i; this.#repaint(); }   // what the menu says of one row is about this one
             const r = this.#fill.getBoundingClientRect();
             this.#o.onMenu(key ? r.left + 40 : e.clientX, key ? r.top + (i + 1) * ROW : e.clientY, this.chosen);
         });
