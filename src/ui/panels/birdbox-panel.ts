@@ -25,6 +25,12 @@ import { CALL_BOX_MODELS, type CallBoxModel } from './call-box-models.ts';
 
 const MODEL_KEY = 'signavis.callboxes.model';
 
+/** The model picked last (the first one without a choice); known before the panel is built. */
+export function savedCallBoxModel(): CallBoxModel {
+    const id = prefs.json<string | null>(MODEL_KEY, null);
+    return CALL_BOX_MODELS.find(m => m.id === id) ?? CALL_BOX_MODELS[0];
+}
+
 export interface BirdBoxPanelOptions {
     confInput: HTMLInputElement;
     confVal: HTMLElement;
@@ -89,8 +95,8 @@ export class BirdBoxPanel {
 
     constructor(opts: BirdBoxPanelOptions) {
         this.o = opts;
-        const saved = prefs.json<string | null>(MODEL_KEY, null);
-        this.m = this.models.find(m => m.model.id === saved) ?? this.m;
+        const saved = savedCallBoxModel();
+        this.m = this.models.find(m => m.model === saved) ?? this.m;
         this.showModel();
         const onSlider = () => {
             const conf = parseFloat(opts.confInput.value), gap = parseFloat(opts.gapInput.value);

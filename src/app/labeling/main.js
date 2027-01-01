@@ -26,7 +26,7 @@ import { buildLabelExport } from '../../infrastructure/export/labelTableFormats.
 import { BirdNETPanel } from '../../ui/panels/birdnet-panel.ts';
 import { geoWeek, unusualHintText } from '../../ui/components/geo-season.ts';
 import { openRangeMap } from '../../ui/components/geo-range-map/geo-range-map.ts';
-import { BirdBoxPanel } from '../../ui/panels/birdbox-panel.ts';
+import { BirdBoxPanel, savedCallBoxModel } from '../../ui/panels/birdbox-panel.ts';
 import { isBoxOrigin } from '../../domain/detector/boxOrigins.ts';
 import { initModeTiles } from '../../ui/panels/mode-tiles.ts';
 import { initModelPicker } from '../../ui/panels/model-picker.ts';
@@ -2182,6 +2182,10 @@ function scheduleOwnSetStatus() {
   }, 400);
 }
 
+// Origin of the picked call-box model. The recording list counts labels to copy while the page is
+// still being set up, before birdboxPanel exists.
+let callBoxOrigin = savedCallBoxModel().origin;
+
 /** Label template (top bar) for copies of detections: species for unnamed call boxes, tags. */
 function adoptTemplate() {
   try { return player.getSpeciesBarSelection?.() || null; } catch { return null; }
@@ -2190,7 +2194,7 @@ function adoptTemplate() {
 /** Sources for adoptLabels(): detections get their call box / species (adopt-detection.ts), copies already made are left out. */
 function adoptSources(labels, all, mode) {
   const template = adoptTemplate();
-  const sources = labels.flatMap((l) => adoptionPlan(l, all, { mode, template, boxOrigin: birdboxPanel.model.origin }).sources);
+  const sources = labels.flatMap((l) => adoptionPlan(l, all, { mode, template, boxOrigin: callBoxOrigin }).sources);
   return withoutKnownBoxes(labelsToAdopt(sources, all, OWN_SOURCE_ID), all, OWN_SOURCE_ID);
 }
 
@@ -2202,7 +2206,7 @@ function adoptSources(labels, all, mode) {
 function adoptOneLabel(labelId, { mode = 'best' } = {}) {
   const lbl = state.labels.find((l) => l.id === labelId);
   if (!lbl || !OWN_SOURCE_ID || lbl.setId === OWN_SOURCE_ID) return;
-  const plan = adoptionPlan(lbl, state.labels, { mode, template: adoptTemplate(), boxOrigin: birdboxPanel.model.origin });
+  const plan = adoptionPlan(lbl, state.labels, { mode, template: adoptTemplate(), boxOrigin: callBoxOrigin });
   // Boxes not copied yet, best first: every further ✓ takes the next one
   const open = adoptSources([lbl], state.labels, 'all');
   const todo = mode === 'all' ? open : open.slice(0, 1);
@@ -3486,6 +3490,7 @@ const birdboxPanel = new BirdBoxPanel({
   statusEl:     document.getElementById('birdboxStatus'),
   modelSeg:     document.getElementById('birdboxModelSeg'),
   onModel: (model) => {
+    callBoxOrigin = model.origin;
     const btn = document.querySelector(`#birdboxModelSeg [data-value="${model.id}"]`);
     document.getElementById('birdboxModelNote').textContent = btn?.dataset.note || '';
     document.getElementById('birdboxModelName').textContent = model.origin;
