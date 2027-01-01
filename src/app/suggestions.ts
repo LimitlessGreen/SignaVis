@@ -87,8 +87,18 @@ export function buildSuggestions(detections: any[], opts: SuggestionOptions = {}
             if (join && last && same && d.start <= runEnd + gap) { last.push(d); runEnd = Math.max(runEnd, d.end); }
             else { runs.push([d]); runEnd = d.end; }
         }
+        // Two runs can start at the same time (one window judged, the other open, or not joined): the end tells
+        // them apart, then the number. Runs that start alone keep the short key.
+        const used = new Set<string>();
+        const keyOf = (species: string, d: any) => {
+            let key = `${species}|${d.start}`;
+            if (used.has(key)) key += `|${d.end}`;
+            for (let n = 2, base = key; used.has(key); n++) key = `${base}|${n}`;
+            used.add(key);
+            return key;
+        };
         const suggestions = runs.map((w): Suggestion => ({
-            key: `${k}|${w[0].start}`,
+            key: keyOf(k, w[0]),
             species: String(w[0].label ?? w[0].commonName ?? k),
             scientificName: String(w[0].scientificName || ''),
             start: w[0].start,

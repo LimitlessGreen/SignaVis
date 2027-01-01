@@ -73,6 +73,7 @@ import { createAboutPanel } from '../../ui/panels/about-panel.ts';
 import { ExplorePanel } from '../../ui/panels/explore-panel.ts';
 import { showContextMenu } from '../../ui/components/context-menu/context-menu.ts';
 import { showUndoToast } from '../../ui/components/toast/undo-toast.ts';
+import { ReviewUndo } from '../review-undo.ts';
 import { resolveRecordingContext, formatCoords, CONTEXT_SOURCE_TEXT } from '../../app/recording-context.ts';
 import { RecordingContextBlock } from '../../ui/panels/recording-context-block.ts';
 import {
@@ -1583,8 +1584,7 @@ async function openProject() {
     onOpenFolder: () => chooseProjectFolder(),
     onReopenRecent: () => reopenRecentFolder(),
     onUseBrowserProject: async () => {
-      await projectAutosaver?.flush();
-      await spaces?.flush();
+      await flushPage();
       lsSet(PROJECT_LOCATION_KEY, 'browser');
       window.location.reload();
     },
@@ -1677,7 +1677,7 @@ async function migrateBirdnetSets() {
     await appAlert(`Moving the BirdNET results failed: ${e?.message || e}`, { title: 'Move BirdNET results' });
     return;
   }
-  await spaces?.flush?.();
+  await flushPage();
   window.location.reload();
 }
 
@@ -1831,7 +1831,7 @@ async function chooseProjectFolder(preset = null) {
     if (isLite() && nFiles && !takeOver) { try { sessionStorage.setItem(NEW_FOLDER_KEY, store.rootPath); } catch { /* the empty Browse offers it as well */ } }
   }
   await rememberFolder(handle);
-  await spaces?.flush();
+  await flushPage();
   lsSet(PROJECT_LOCATION_KEY, 'folder');
   window.location.reload();
 }
@@ -1910,12 +1910,18 @@ async function keepFileInProjectFolder(entry, file) {
   }
 }
 
+/** Before the page goes: store Review decisions still waiting, then the project and the panel layouts. */
+async function flushPage() {
+  await _reviewView?.drain();
+  await projectAutosaver?.flush();
+  await spaces?.flush();
+}
+
 async function reopenRecentFolder() {
   if (!recentFolderHandle) return;
   const perm = await ensurePermission(recentFolderHandle, { request: true });
   if (perm !== 'granted') return;
-  await projectAutosaver?.flush();
-  await spaces?.flush();
+  await flushPage();
   lsSet(PROJECT_LOCATION_KEY, 'folder');
   window.location.reload();
 }
@@ -2487,7 +2493,7 @@ setActiveSet(OWN_SOURCE_ID);
  */
 async function activateRecordingEntry(entry) {
   _activations++;
-  closeHome();
+  leaveHome();
   closeSimilarReview();
   try { groupReview.close(); } catch { /* before the overview exists */ }
   // 1. Save current labels into the leaving entry (guarded helper avoids
@@ -2725,6 +2731,7 @@ async function prepareRecordingLoad() {
 
 /** After the new recording is active: drop the one it replaces. */
 function finishRecordingLoad(prep) {
+  leaveHome();
   if (prep?.replace && recordingManager.getById(prep.replace.id)) removeRecordingWithUndo(prep.replace);
 }
 
@@ -4170,6 +4177,7 @@ embedMapHost.className = 'space-fill';
 let mountLibraryPanel = () => {};
 /** Spaces: a library part's panel (map, stats) became visible. */
 let libraryPartShown = (_part) => {};
+let libraryQuiet = () => {};
 /** Spaces: the new-dataset dialog of the library (view bar "Save as dataset"). */
 let librarySaveAsDataset = () => {};
 /** Open a catalog row in Annotate (Ctrl K recordings); set where the library lives. */
@@ -4195,6 +4203,8 @@ let openSelectedRow = async () => {};
 /** Current row when Annotate was left: a different one afterwards was selected on purpose. */
 let _rowWhenLeft;
 let _spaceShown = null;
+/** Start screen of Lite, once it was shown. */
+let _home = null;
 const currentRowId = () => catalogView?.rows[catalogView.current]?.id ?? null;
 let _embedMapOpened = false;
 /** Store size the hosted map was last loaded for (null: not read yet). */
@@ -4332,6 +4342,7 @@ if (isLite()) {
   let libView = null;
   const closeLibrary = () => { libView?.dispose(); libView?.el.remove(); libView = null; void refreshLibraryPanel(); };
   libraryPartShown = (part) => libView?.partShown(part);
+  libraryQuiet = () => libView?.quiet();
   librarySaveAsDataset = () => libView?.saveAsDataset();
   libraryOpenRow = async (row) => {
     const root = libRoot();
@@ -5982,8 +5993,9 @@ function liteRecentAdd(item) {
   saveRecent(_lsLite, addRecent(loadRecent(_lsLite), item));
   liteRecentSync();
 }
-async function openLiteRecent(index) {
-  const item = loadRecent(_lsLite)[index];
+/** `which`: an entry, or its place in the list as the menus number it. */
+async function openLiteRecent(which) {
+  const item = typeof which === 'object' ? which : loadRecent(_lsLite)[which];
   if (!item) return;
   if (item.kind === 'folder') {
     await chooseProjectFolder({ kind: 'native', name: item.name, path: item.path });
@@ -5999,8 +6011,7 @@ async function openLiteRecent(index) {
   await loadLocalAudioFile(file, { filePath: item.path });
 }
 async function useDefaultProject() {
-  await projectAutosaver?.flush();
-  await spaces?.flush();
+  await flushPage();
   lsSet(PROJECT_LOCATION_KEY, 'browser');
   window.location.reload();
 }
@@ -6149,7 +6160,6 @@ AGPL-3.0 · github.com/LimitlessGreen/SignaVis`, { title: 'About SignaVis Lite' 
 }
 
 // ── Lite: start screen (nothing open yet, or Project ▾ › Start screen) ──
-let _home = null;
 async function openHome({ closable = false } = {}) {
   if (!spaces) return;
   if (!_home) {
@@ -6166,7 +6176,7 @@ async function openHome({ closable = false } = {}) {
     _home = new HomeScreen({
       version: window.__SIGNAVIS_LITE__?.version || SIGNAVIS_VERSION,
       recent: () => loadRecent(_lsLite),
-      openRecent: (i) => void openLiteRecent(i),
+      openRecent: (item) => void openLiteRecent(item),
       act: (id) => act[id]?.(),
       onClose: closeHome,
     });
@@ -6175,6 +6185,12 @@ async function openHome({ closable = false } = {}) {
   document.body.classList.add('lite-home');
   setKeyTarget(() => {});
   _home.show({ closable });
+}
+/** A recording is open now: from the start screen to it. */
+function leaveHome() {
+  if (!_home?.isOpen) return;
+  closeHome();
+  void spaces?.show('annotate');
 }
 function closeHome() {
   if (!_home?.isOpen) return;
@@ -6303,6 +6319,7 @@ async function installLiteSpaces() {
         if (_spaceShown === 'annotate' && id !== 'annotate') _rowWhenLeft = currentRowId();
         _spaceShown = id;
         void _clips?.then((c) => c.stop());
+        if (id !== 'browse') libraryQuiet();
         // the hidden editor must not play, label or change recordings: the shown space has the keys
         setKeyTarget(id === 'annotate' ? null : id === 'review' ? (e) => _reviewView?.onKey(e)
           : id === 'browse' ? (e) => { if (e.target === document.body) browseKey(e); } : () => {});
@@ -6370,7 +6387,7 @@ function reviewSpace() {
       openIds: (runId, cls, band) => invoke('review_open_ids', { projectRoot: root(), filter: f(), runId, class: cls, band }),
       images: (ids) => invoke('review_tile_images', { projectRoot: root(), ids, padS: 0, spec: { w: 240, h: 80, maxHz: 12_000 } }),
       decide: (dets, d, note) => decideInReview(logic, invoke, dets, d, note),
-      undo: undoInReview,
+      undo: () => reviewUndo.undo(),
       name,
       open: (t) => { clips.stop(); void openFromReview(t); },
       clips,
@@ -6396,25 +6413,32 @@ async function checkReviewAvailable() {
   } catch (e) { console.warn('[review] runs', e); }
 }
 
-/** Review decisions of this session, newest last: Ctrl+Z in Review takes them back one by one. */
-const _reviewUndo = [];
-async function undoInReview() {
-  let step;
-  do step = _reviewUndo.pop(); while (step?.done);   // done: already undone from its toast
-  await step?.run();
-  return !!step;
+/** Edits in the editor are stored first: reading the catalog again would put its older labels over them. */
+async function editorStored(otherwise) {
+  await projectAutosaver?.flush();
+  if (!projectAutosaver?.hasUnsavedChanges) return true;
+  await appAlert(`Changes in the editor could not be saved, so ${otherwise}. Solve that first, then try again.`, { title: 'Review' });
+  return false;
+}
+
+/** Review decisions of this session: Ctrl+Z in Review takes them back one by one. */
+const reviewUndo = new ReviewUndo({
+  ready: () => editorStored('nothing was undone'),
+  refresh: async () => { await reloadProjectRecordings(); await _reviewView?.reload(); },
+});
+
+/** Undo from a toast: in line with the decisions still being stored. */
+function undoFromToast(step) {
+  const run = () => step.run();
+  void (_reviewView ? _reviewView.serial(run) : run())
+    .catch((e) => appAlert(`Could not undo: ${e?.message || e}`, { title: 'Review' }));
 }
 
 /** Write a Review decision to the catalog, offer Undo, bring open project recordings up to date. */
 async function decideInReview(logic, invoke, dets, d, note) {
   const root = catalogView?.projectRoot;
   if (!root || !dets.length) return 0;
-  await projectAutosaver?.flush();   // edits in the editor go first; the reload below starts from them
-  if (projectAutosaver?.hasUnsavedChanges) {
-    // the reload would put the catalog's older labels over them
-    await appAlert('Changes in the editor could not be saved, so nothing was decided. Solve that first, then try again.', { title: 'Review' });
-    return 0;
-  }
+  if (!await editorStored('nothing was decided')) return 0;
   const info = await invoke('review_detections', { projectRoot: root, ids: dets.map((x) => x.id) });
   const recOf = new Map(info.map((x) => [x.tile.id, x.tile.recordingId]));
   const reviewOf = new Map(info.map((x) => [x.tile.id, x.review ?? null]));
@@ -6432,16 +6456,8 @@ async function decideInReview(logic, invoke, dets, d, note) {
   await reloadProjectRecordings();
   const n = full.length;
   const what = { accepted: 'Accepted', rejected: 'Rejected', unsure: 'Marked unsure', open: 'Reopened' }[d];
-  const step = { done: false, run: async () => {
-    if (step.done) return;
-    step.done = true;
-    await apply(plan.undo);
-    await reloadProjectRecordings();
-    await _reviewView?.reload();
-  } };
-  _reviewUndo.push(step);
-  if (_reviewUndo.length > 100) _reviewUndo.shift();
-  showUndoToast(`${what} ${n} suggestion${n === 1 ? '' : 's'}`, step.run);
+  const step = reviewUndo.add(full.map((x) => x.id), () => apply(plan.undo));
+  showUndoToast(`${what} ${n} suggestion${n === 1 ? '' : 's'}`, () => undoFromToast(step));
   catalogView?.catalogChanged?.();
   return touched.length;
 }
@@ -6615,6 +6631,7 @@ async function installTopMenus(shell) {
     'reset-layout': async () => {
       if (!await appConfirm('Put every panel of this project back where it started? Labels and saved datasets stay; a filter that is not saved as a dataset is cleared.',
         { title: 'Reset panel layout', okLabel: 'Reset layout' })) return;
+      await _reviewView?.drain();
       await shell.resetLayouts();
       window.location.reload();
     },
@@ -6840,7 +6857,7 @@ async function installCommandPalette(shell, beforeEl, menus) {
         return;
       }
       if (kind === 'cat') { void libraryOpenRow(catalogRows.get(Number(arg))); return; }
-      if (kind === 'space') { void shell.show(arg); return; }
+      if (kind === 'space') { void shell.go(arg); return; }
       if (kind === 'panel') { void shell.reveal(arg); return; }
       if (kind === 'project') { menus.projectActions[arg]?.(menus.menuAt()); return; }
       if (kind === 'settings') { menus.settingsActions[arg]?.(menus.menuAt()); return; }
@@ -7744,6 +7761,7 @@ async function installLiteWindow() {
   updateTitle();
   // Closing: save what is pending first; if that fails, ask before losing it.
   await win.onCloseRequested(async (event) => {
+    await _reviewView?.drain();
     await spaces?.flush();
     if (!projectAutosaver || projectAutosaver.readOnly) return;
     await projectAutosaver.flush({ force: true });

@@ -220,15 +220,15 @@ export function menuBar(c: MenuBarContext): BarMenu[] {
     ];
 }
 
-/** Every entry that does something, with the menus it sits in ("View › Layouts"). */
+/** Every entry that does something, with the menus it sits in ("View › Layouts"); off when one of those is. */
 export function leaves(menus: BarMenu[]): { entry: MenuEntry; path: string }[] {
     const out: { entry: MenuEntry; path: string }[] = [];
-    const walk = (entries: MenuEntry[], path: string) => {
+    const walk = (entries: MenuEntry[], path: string, off: boolean) => {
         for (const e of entries) {
-            if (e.submenu) walk(e.submenu, `${path} › ${e.label}`);
-            else if (e.id) out.push({ entry: e, path });
+            if (e.submenu) walk(e.submenu, `${path} › ${e.label}`, off || !!e.disabled);
+            else if (e.id) out.push({ entry: off ? { ...e, disabled: true } : e, path });
         }
     };
-    for (const m of menus) walk(m.entries, m.label);
+    for (const m of menus) walk(m.entries, m.label, false);
     return out;
 }

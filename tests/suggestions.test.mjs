@@ -56,3 +56,15 @@ test('progress, next open, set review, bulk filters', () => {
     assert.equal(openAtLeast(gs, 0.7).length, 2);
     assert.equal(openBelow(gs, 0.5).length, 1);
 });
+
+test('runs that start together have keys of their own, the same every time', () => {
+    const list = () => [
+        { id: 1, start: 3, end: 6, label: 'A', confidence: 0.9, review: 'rejected' },
+        { id: 2, start: 3, end: 6, label: 'A', confidence: 0.8 },
+        { id: 3, start: 3, end: 8, label: 'A', confidence: 0.7, review: 'rejected' },
+        { id: 4, start: 20, end: 23, label: 'A', confidence: 0.7 },
+    ];
+    const keys = () => buildSuggestions(list(), { join: false })[0].suggestions.map((s) => s.key);
+    assert.equal(new Set(keys()).size, 4);
+    assert.deepEqual(keys(), keys());
+});

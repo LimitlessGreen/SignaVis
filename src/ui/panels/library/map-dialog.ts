@@ -176,6 +176,7 @@ export class MapDialog {
     /** Follow a new library filter (panel): points again, area rectangle redrawn. */
     setFilter(filter: CatalogFilter, area: [number, number, number, number] | null, devices?: FacetValue[]) {
         this.#o = { ...this.#o, filter };
+        this.#anyDets = false;
         this.#area = area;
         if (devices) this.#setDevices(devices);
         this.#drawArea();
@@ -252,7 +253,24 @@ export class MapDialog {
              <span class="lib-dot" style="background:#e4572e"></span> ${d.withOwnPosition.toLocaleString()} with own position ·
              ${d.withoutPosition.toLocaleString()} without position`;
         this.el.querySelector<HTMLElement>('[data-act="no-pos"]')!.hidden = !d.withoutPosition;
-        const none = !d.sites.length && !d.withOwnPosition;
+        this.#syncHint();
+        if (!this.#fitted) {
+            const pts: [number, number][] = [...d.sites.map((s) => [s.lat, s.lon] as [number, number]), ...d.cells.map((c) => [c.lat, c.lon] as [number, number])];
+            if (pts.length) {
+                this.#fitted = true;
+                this.#map.fitBounds(L.latLngBounds(pts).pad(0.15), { maxZoom: 15 });
+            }
+        }
+    }
+
+    /** Detections of this filter with a position, at any minimum score asked for so far. */
+    #anyDets = false;
+
+    /** "No positions yet": only when neither recordings nor detections nor a track have any. */
+    #syncHint() {
+        const d = this.#data;
+        if (!d || !this.#map) return;
+        const none = !d.sites.length && !d.withOwnPosition && !this.#anyDets && !this.#tracks.length;
         let hint = this.el.querySelector<HTMLElement>('.lib-map-empty');
         if (none && !hint) {
             hint = document.createElement('div');
@@ -269,13 +287,6 @@ export class MapDialog {
             this.#map.getContainer().parentElement!.appendChild(hint);
         }
         if (hint) hint.hidden = !none;
-        if (!this.#fitted) {
-            const pts: [number, number][] = [...d.sites.map((s) => [s.lat, s.lon] as [number, number]), ...d.cells.map((c) => [c.lat, c.lon] as [number, number])];
-            if (pts.length) {
-                this.#fitted = true;
-                this.#map.fitBounds(L.latLngBounds(pts).pad(0.15), { maxZoom: 15 });
-            }
-        }
     }
 
     async #loadTracks() {
@@ -285,6 +296,7 @@ export class MapDialog {
         try { tracks = await catalogApi.tracks(this.#o.projectRoot); } catch { tracks = []; }
         if (gen !== this.#trackGen) return;   // a newer refresh (e.g. after a delete) owns the list
         this.#tracks = tracks;
+        this.#syncHint();
         this.#layers?.tracks.clearLayers();
         const host = this.el.querySelector<HTMLElement>('[data-k="tracks"]')!;
         host.innerHTML = this.#tracks.length ? `<table class="lib-table lib-table--compact"><tbody>${this.#tracks.map((t, i) => `
@@ -416,6 +428,8 @@ export class MapDialog {
         if (gen !== this.#detGen || this.#disposed) return;
         const first = !this.#dets;
         this.#dets = d;
+        this.#anyDets ||= d.detections.length > 0;
+        this.#syncHint();
         this.#colors = speciesColors(d.classes);
         // First load: the view also takes in where birds were heard (a walk is wider than its recordings' positions).
         const L = (window as any).L;

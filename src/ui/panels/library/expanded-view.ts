@@ -71,7 +71,7 @@ export class ExpandedView {
             else if (act === 'x-prev') void this.step(-1);
             else if (act === 'x-next') void this.step(1);
             else if (act === 'x-play') this.toggleSound();
-            else if (act === 'x-open') { this.#sound?.stop(); this.#o.open(this.#i); }
+            else if (act === 'x-open') { this.quiet(); this.#o.open(this.#i); }
             else if (act?.startsWith('x-ds-') || act?.startsWith('x-range-')) void this.#dsAction(act, t.closest<HTMLElement>('[data-act]')!);
         });
         this.el.addEventListener('change', (e) => {
@@ -122,13 +122,20 @@ export class ExpandedView {
 
     // ── listening ─────────────────────────────────────────────────
 
-    toggleSound() { if (this.#sound) this.#sound.stop(); else this.#play(); }
+    /** The user listens: goes on with the next recording, also while that one is still being fetched. */
+    #listening = false;
+
+    toggleSound() { if (this.#listening) this.quiet(); else this.#play(); }
+
+    /** Stop, and do not start again by itself. */
+    quiet() { this.#listening = false; this.#sound?.stop(); }
 
     /** From `from`, else the picked range, else the whole recording. */
     #play(from?: number) {
         const row = this.#row, clips = this.#o.clips;
         if (!row || !clips) return;
         this.#sound?.stop();
+        this.#listening = true;
         const [t0, t1] = from != null ? [from, row.durationS ?? from + 60] : this.#sel ?? [0, row.durationS ?? 60];
         let gone = false;
         const mine = { stop: () => { gone = true; if (this.#sound === mine) this.#sound = null; this.#showSound(null); } };
@@ -141,7 +148,7 @@ export class ExpandedView {
             void c.play({ root: this.#o.projectRoot, recordingId: row.id, t0, t1 }, {
                 onTime: (t) => { if (this.#sound === mine) this.#showSound(t); },
                 onEnd: ({ error }) => {
-                    if (this.#sound === mine) { this.#sound = null; this.#showSound(null); }
+                    if (this.#sound === mine) { this.#sound = null; this.#listening = false; this.#showSound(null); }
                     if (error && this.#row === row) { this.#msg = { text: `Cannot play this recording: ${error}`, bad: true }; this.#renderDs(false, false); }
                 },
             });
@@ -161,7 +168,7 @@ export class ExpandedView {
     }
 
     close() {
-        this.#sound?.stop();
+        this.quiet();
         this.el.hidden = true;
         this.#gen++;
         this.#o.onIndex(null);
@@ -170,7 +177,7 @@ export class ExpandedView {
     async step(d: number) {
         const j = this.#i + d;
         if (j < 0 || j >= this.#o.total()) return;
-        await this.show(j, { play: !!this.#sound });   // listening goes on with the next one
+        await this.show(j, { play: this.#listening });   // listening goes on with the next one
     }
 
     /** Keys while open; returns true when handled. */
@@ -179,7 +186,8 @@ export class ExpandedView {
         if (e.key === 'Escape') this.close();
         else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') void this.step(-1);
         else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') void this.step(1);
-        else if (e.key === 'Enter') { this.#sound?.stop(); this.#o.open(this.#i); }
+        else if ((e.key === 'Enter' || e.key === ' ') && (e.target as HTMLElement).closest?.('button, a[href], summary')) return false;   // the button's own
+        else if (e.key === 'Enter') { this.quiet(); this.#o.open(this.#i); }
         else if (e.key === ' ' && this.#o.clips) this.toggleSound();
         else return false;
         e.preventDefault();
@@ -189,6 +197,7 @@ export class ExpandedView {
     async show(i: number, { play = false } = {}) {
         const gen = ++this.#gen;
         this.#sound?.stop();
+        this.#listening = play;   // until stopped, also while the row is on its way
         const row = await this.#o.rowAt(i);
         if (!row || gen !== this.#gen) return;
         if (row.id !== this.#row?.id) { this.#sel = null; this.#msg = null; this.#members = []; }
@@ -234,7 +243,7 @@ export class ExpandedView {
             </div>
           </div>`;
         this.#renderDs(true);
-        if (play) this.#play();
+        if (this.#listening) this.#play();
         void this.#loadMembers(gen);
         const [thumb, detail] = await Promise.all([
             catalogApi.thumbs(this.#o.projectRoot, [row.id], { ...BIG, maxHz }).then((r) => r[0]).catch((e) => ({ thumb: null, error: String(e) })),
