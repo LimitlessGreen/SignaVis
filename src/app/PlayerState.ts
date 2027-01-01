@@ -949,7 +949,12 @@ export class PlayerState {
         this._spectro.clearAudio();
         this._waveformRenderer.resetOverview();
         this._spectroGenerationFor = null;
+        this.bandProfile = null;
+        this.ultrasoundInfo = null;
+        this._updateUltrasoundChip();
+        this._emit('ultrasoundinfo', null);
         for (const c of [this.d.spectrogramCanvas, this.d.amplitudeCanvas, this.d.overviewCanvas, this.d.overviewDetailCanvas]) {
+            releaseThemeRedraw(c);
             c?.getContext('2d')?.clearRect(0, 0, c.width, c.height);
         }
         if (this.d.recomputingOverlay) this.d.recomputingOverlay.hidden = true;

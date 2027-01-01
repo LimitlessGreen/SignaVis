@@ -72,11 +72,14 @@ export class MockAudioEngine extends AudioEngineBase {
     }
 
     async loadFromFile(file: File): Promise<AudioEngineLoadResult> {
+        const before = this._unloads;
         const buf = await file.arrayBuffer();
+        if (before !== this._unloads) throw new Error('Another recording was opened meanwhile.');
         return this.loadFromArrayBuffer(buf, file.name);
     }
 
-    override unload(): void { this._playing = false; this.audioBuffer = null; this._currentTime = 0; }
+    private _unloads = 0;
+    override unload(): void { this._unloads++; this._playing = false; this.audioBuffer = null; this._currentTime = 0; }
 
     // ── Transport ────────────────────────────────────────────────────
 

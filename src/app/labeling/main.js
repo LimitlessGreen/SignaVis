@@ -6627,7 +6627,7 @@ function runsChangedInCatalog(deleted = null, replaced = []) {
   catalogView?.catalogChanged();
   void catalogView?.reload();
   if (deleted != null) reviewUndo.forgetRun(deleted);
-  void reloadProjectRecordings().then(() => dropReplacedAudio(replaced));   // also own labels: those made from a deleted run no longer name its finds
+  void dropReplacedAudio(replaced).then(async (open) => { await reloadProjectRecordings(); await open?.(); });   // also own labels: those made from a deleted run no longer name its finds
   void checkReviewAvailable().then(() => _reviewView?.refresh());
 }
 
@@ -6668,20 +6668,31 @@ async function reloadProjectRecordings() {
   relocalizeAllLabels();
 }
 
-/** The old audio of these recordings is not shown any more; the one that is open is opened anew. */
+/**
+ * The old audio of these recordings is not used any more, before their new labels come: nothing may be measured on it.
+ * If one of them is on screen, gives what opens it anew.
+ */
 async function dropReplacedAudio(replaced) {
-  if (!replaced.length) return;
+  if (!replaced.length) return null;
   const { outdatedAudio } = await import('../lite/server-link.ts');
   const root = projectStore?.rootPath;
+  let open = null;
   for (const { entry, id } of outdatedAudio(recordingManager.getAll(), replaced, (path) => (root ? projectRelativePath(root, path) : null))) {
     const old = entry.audioUrl;
+    const shown = () => recordingManager.activeId === entry.id;
     recordingManager.update(entry.id, { audioUrl: null, isBlobUrl: false });
-    if (recordingManager.getActive()?.id === entry.id) {
-      await openCatalogRecordingById?.(id);
-      selectionMeta.textContent = `${entry.filename}: the file was replaced on the server`;
+    if (shown()) {
+      player.unload();
+      for (const l of state.labels) invalidateBoxStats(l.id);
+      open = async () => {
+        if (!shown()) return;
+        // not there (server away): its labels stay, without audio, and the reason is shown
+        if (await openCatalogRecordingById?.(id)) selectionMeta.textContent = `${entry.filename}: the file was replaced on the server`;
+      };
     }
     URL.revokeObjectURL(old);
   }
+  return open;
 }
 
 /** Double-click on a Review tile: the recording in Annotate, at the detection. */

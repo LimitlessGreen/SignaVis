@@ -150,6 +150,7 @@ export class SnrComputer {
 
     this._worker.onmessage = (e: any) => {
       const { id, status, value } = e.data;
+      if (this._cache.get(id)?.status !== 'pending') return;   // invalidated meanwhile
       this._cache.set(id, status === 'done' ? { status, value } : { status });
       this._onResult?.(id, status, value);
     };

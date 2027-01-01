@@ -49,7 +49,8 @@ export function releaseThemeRedraw(canvas: any) {
     if (!canvas) return;
     canvas._aw_themeObserver?.disconnect();
     canvas._aw_themeOff?.();
-    canvas._aw_themeObserver = canvas._aw_themeOff = canvas._aw_lastRender = null;
+    canvas._aw_themeObserver = canvas._aw_themeOff = canvas._aw_themeRedraw = canvas._aw_lastRender = null;
+    if (canvas.dataset) delete canvas.dataset.awThemeObserverInstalled;   // the next recording installs them again
 }
 
 // ─── Waveform Timeline (private helper) ─────────────────────────────
@@ -361,7 +362,10 @@ export function renderMainWaveform({
 
     installThemeObserver(amplitudeCanvas, () => {
         const s = (amplitudeCanvas as any)._aw_lastRender;
-        if (s) requestAnimationFrame(() => { try { renderMainWaveform(s); } catch {} });
+        if (s) requestAnimationFrame(() => {
+            if ((amplitudeCanvas as any)._aw_lastRender !== s) return;   // another recording meanwhile, or none
+            try { renderMainWaveform(s); } catch {}
+        });
     });
 }
 

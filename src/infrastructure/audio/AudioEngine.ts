@@ -1031,6 +1031,8 @@ export class AudioEngine extends AudioEngineBase {
   /** Let go of the recording; as before the first one. */
   unload() {
     this.dropPendingLoad();
+    this._clearActiveSegment();   // also one that is about to start
+    this._peakFor = null;
     this._closeMediaGraph();
     if (this._customSegmentPlayback) {
       this._stopCustomSegmentPlayback('stopped', 0);

@@ -452,9 +452,24 @@ test('PlayerState: without its recording nothing of it is left', async () => {
     ps._engine.audioBuffer = audio;
     ps._spectro.setAudio(audio, 48000);
     ps._setTransportState('ready', 'test');
+    ps.ultrasoundInfo = { isUltrasonic: true }; ps.bandProfile = {};
     const generation = ps.loadGeneration;
     ps.unload();
     assert.deepEqual([ps.audioBuffer, ps._spectro.currentAudio, ps._spectro.hasData, ps.transportState], [null, null, false, 'idle']);
+    assert.deepEqual([ps.ultrasoundInfo, ps.bandProfile], [null, null]);
     assert.ok(ps.loadGeneration > generation, 'a load under way is dropped');
     ps.dispose();
+});
+
+test('BirdNETPlayer: a load asked for before unload does not start after it', async () => {
+    const { BirdNETPlayer } = await import('../src/app/BirdNETPlayer.ts');
+    const started = [];
+    const player = Object.assign(Object.create(BirdNETPlayer.prototype), { _unloads: 0, ready: Promise.resolve(),
+        _state: { unload() {}, loadUrl: async (u) => { started.push(u); }, loadFile: async (f) => { started.push(f.name); } } });
+    const early = [player.loadUrl('a.wav'), player.loadFile({ name: 'b.wav' })];
+    player.unload();
+    await Promise.all(early);
+    assert.deepEqual(started, []);
+    await player.loadUrl('c.wav');
+    assert.deepEqual(started, ['c.wav']);
 });
