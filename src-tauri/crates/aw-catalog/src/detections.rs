@@ -146,12 +146,12 @@ mod tests {
         let (_, ids) = store_run(&mut cat, &spec("{}"), &xc("XC1"), &[det(0.0, "Strix aluco", 0.9)], "m").unwrap().unwrap();
         let l = LabelRow { uid: "a".into(), t0: 0.0, t1: 3.0, f0: None, f1: None, class: "Strix aluco".into(), polarity: "present".into(),
             source: "accepted".into(), layer: None, annotator: None, run_id: None, detection_id: Some(ids[0]), extra_json: "{}".into() };
-        put_labels(&mut cat, "own", "Mine", &[PutItem { rec: xc("XC1"), labels: vec![l.clone()] }], "m").unwrap();
+        put_labels(&mut cat, "own", "Mine", &[PutItem { rec: xc("XC1"), labels: vec![l.clone()], remove: vec![] }], "m").unwrap();
         let back = &get_labels(&cat, "own", &[xc("XC1")], "m").unwrap()[0][0];
         assert_eq!(back.detection_id, Some(ids[0]));
         assert!(back.run_id.is_some());
         // a detection id that does not exist is dropped instead of failing the save
-        put_labels(&mut cat, "own", "Mine", &[PutItem { rec: xc("XC1"), labels: vec![LabelRow { detection_id: Some(77), ..l }] }], "m").unwrap();
+        put_labels(&mut cat, "own", "Mine", &[PutItem { rec: xc("XC1"), labels: vec![LabelRow { detection_id: Some(77), ..l }], remove: vec![] }], "m").unwrap();
         assert_eq!(get_labels(&cat, "own", &[xc("XC1")], "m").unwrap()[0][0].detection_id, None);
         // re-running the same run replaces the detections
         store_run(&mut cat, &spec("{}"), &xc("XC1"), &[det(0.0, "Strix aluco", 0.8), det(3.0, "Bubo bubo", 0.7)], "m").unwrap();

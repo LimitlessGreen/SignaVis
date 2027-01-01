@@ -10,6 +10,8 @@ pub enum ApiError {
     Conflict(String),
     /// Trouble that passes by itself or after someone fixes it (data folder not mounted).
     Unavailable(String),
+    /// The file is there, but this part of it cannot be decoded.
+    Unreadable(String),
     Internal(crate::Error),
 }
 
@@ -26,6 +28,7 @@ impl IntoResponse for ApiError {
             Self::NotFound(what) => (StatusCode::NOT_FOUND, format!("{what} not found")),
             Self::Conflict(m) => (StatusCode::CONFLICT, m),
             Self::Unavailable(m) => (StatusCode::SERVICE_UNAVAILABLE, m),
+            Self::Unreadable(m) => (StatusCode::UNPROCESSABLE_ENTITY, m),
             Self::Internal(e) => {
                 tracing::error!("{}", full(&*e));
                 (StatusCode::INTERNAL_SERVER_ERROR, "internal error, see the coordinator's log".into())

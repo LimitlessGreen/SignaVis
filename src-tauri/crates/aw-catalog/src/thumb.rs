@@ -6,7 +6,7 @@
 //! per-frequency 20th percentile removed (steady noise and hum fade), scaled to 0..255. Row 0 is the top
 //! (highest frequency). Results are cached in the `thumb` table.
 
-use crate::{Catalog, Result, now_ms};
+use crate::{Catalog, Result, now_ms, server::Place};
 use rusqlite::{OptionalExtension, params};
 use std::fs::File;
 use std::path::Path;
@@ -25,7 +25,7 @@ const MAX_KEPT_FRAMES: usize = 4096;
 pub struct ThumbSpec { pub w: u32, pub h: u32, pub max_hz: f64 }
 
 impl ThumbSpec {
-    fn clamp(self) -> Self {
+    pub fn clamp(self) -> Self {
         Self { w: self.w.clamp(16, 1600), h: self.h.clamp(8, 400), max_hz: if self.max_hz > 0.0 { self.max_hz } else { 12_000.0 } }
     }
 }
@@ -68,29 +68,36 @@ pub fn store(cat: &Catalog, t: &Thumb, key_hz: f64) -> Result<()> {
 
 pub fn clear(cat: &Catalog) -> Result<usize> { Ok(cat.conn.execute("DELETE FROM thumb", [])?) }
 
-/// Thumbnails for several recordings: cached ones from the catalog, the rest rendered from the
-/// files on this machine (`machine`, see `root_location`). The catalog lock is only held for the
-/// database steps, never while decoding.
-pub fn thumbs(cat: &std::sync::Mutex<Catalog>, ids: &[i64], spec: ThumbSpec, machine: &str) -> Vec<ThumbResult> {
+/// Thumbnails for several recordings: cached ones from the catalog, the rest from `draw`, given where the
+/// audio is as seen from this machine (`machine`, see `root_location`). The catalog lock is only held for
+/// the database steps, never while decoding.
+pub fn thumbs(cat: &std::sync::Mutex<Catalog>, ids: &[i64], spec: ThumbSpec, machine: &str,
+              draw: impl Fn(&Place, ThumbSpec) -> std::result::Result<(Vec<u8>, f64), String>) -> Vec<ThumbResult> {
     let spec = spec.clamp();
     let fail = |id, e: String| ThumbResult { recording_id: id, thumb: None, error: Some(e) };
     ids.iter().map(|&id| {
+      // a file that is replaced while it is drawn: once more, the old picture must not stay
+      for _ in 0..3 {
         let looked = cat.lock().map_err(|e| e.to_string()).and_then(|c| {
             let hit = cached(&c, id, spec).map_err(|e| e.to_string())?;
-            let path = if hit.is_none() { crate::recording_path(&c, id, machine).map_err(|e| e.to_string())? } else { None };
-            Ok((hit, path))
+            let place = if hit.is_none() { crate::server::place(&c, id, machine).map_err(|e| e.to_string())? } else { Place::Nowhere };
+            Ok((hit, place, crate::server::version(&c, id).map_err(|e| e.to_string())?))
         });
-        let (hit, path) = match looked { Ok(x) => x, Err(e) => return fail(id, e) };
+        let (hit, place, file) = match looked { Ok(x) => x, Err(e) => return fail(id, e) };
         if let Some(t) = hit { return ThumbResult { recording_id: id, thumb: Some(t), error: None }; }
-        let Some(path) = path else { return fail(id, "file not located on this computer".into()) };
-        match render(&path, spec) {
+        match draw(&place, spec) {
             Ok((data, max_hz)) => {
                 let t = Thumb { recording_id: id, w: spec.w, h: spec.h, max_hz, data };
-                if let Ok(c) = cat.lock() { let _ = store(&c, &t, spec.max_hz); }
-                ThumbResult { recording_id: id, thumb: Some(t), error: None }
+                if let Ok(c) = cat.lock() {
+                    if crate::server::outdated(&c, id, &file).unwrap_or(true) { continue; }
+                    let _ = store(&c, &t, spec.max_hz);
+                }
+                return ThumbResult { recording_id: id, thumb: Some(t), error: None };
             }
-            Err(e) => fail(id, e.to_string()),
+            Err(e) => return fail(id, e),
         }
+      }
+      fail(id, "the file is being changed".into())
     }).collect()
 }
 
@@ -493,6 +500,23 @@ pub(crate) mod tests {
         // 2 kHz of 4 kHz → middle (row 7/8); 3 kHz → row ≈ 3.
         assert!((7..=8).contains(&peak_row(&d, 20, 16, 2).0), "{:?}", peak_row(&d, 20, 16, 2));
         assert!((3..=4).contains(&peak_row(&d, 20, 16, 17).0), "{:?}", peak_row(&d, 20, 16, 17));
+    }
+
+    #[test]
+    fn a_picture_of_a_file_replaced_meanwhile_is_drawn_again() {
+        let cat = Catalog::open_in_memory().unwrap();
+        cat.conn.execute_batch("INSERT INTO root(uid, name, kind) VALUES ('o', 'O', 'referenced'); INSERT INTO root_location(root_id, machine, path) VALUES (1, 'm', '/nowhere');
+            INSERT INTO asset(uid, root_id, rel_path, size, mtime, quick_hash) VALUES ('a', 1, 'a.wav', 1, 1, 'old'); INSERT INTO recording(uid, asset_id, source) VALUES ('r', 1, 'file');").unwrap();
+        let cat = std::sync::Mutex::new(cat);
+        let spec = ThumbSpec { w: 16, h: 16, max_hz: 4000.0 };
+        let n = std::cell::Cell::new(0u8);
+        let draw = |_: &Place, s: ThumbSpec| {
+            n.set(n.get() + 1);
+            if n.get() == 1 { cat.lock().unwrap().conn.execute_batch("UPDATE asset SET quick_hash = 'new'; DELETE FROM thumb").unwrap(); }
+            Ok((vec![n.get(); (s.w * s.h) as usize], 4000.0))
+        };
+        for _ in 0..2 { assert_eq!(thumbs(&cat, &[1], spec, "m", draw)[0].thumb.as_ref().unwrap().data[0], 2); }
+        assert_eq!(n.get(), 2, "and the second one is kept");
     }
 
     #[test]

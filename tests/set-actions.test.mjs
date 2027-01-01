@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { setMenuItems, setBarActions, setKeyAction } from '../src/ui/panels/set-actions.ts';
-import { removeSetLabels, soloHidden, isSoloSet, setDisplayName } from '../src/app/annotation-sets.ts';
+import { LabelStore, labelsToStore } from '../src/app/labeling/label-store.ts';
+import { removeSetLabels, takeOutSetLabels, soloHidden, isSoloSet, setDisplayName } from '../src/app/annotation-sets.ts';
 
 const noop = () => {};
 const labels = (items) => items.filter((i) => !i.separator).map((i) => i.label);
@@ -117,4 +118,39 @@ test('Del and the bar never widen the scope when the local action is disabled', 
   assert.equal(setKeyAction(s, h, { key: 'Delete' }), null);
   assert.ok(!setBarActions(s, h).some((a) => a.key === 'remove'));
   assert.deepEqual(calls, []);
+});
+
+test('takeOutSetLabels: labels drawn while the recording loads go, too, and do not come back with the next save', () => {
+  for (const where of ['all', 'recording']) {
+    const store = new LabelStore({ freeze: true });
+    const entries = [{ id: 'a', annotations: [{ id: 'old', setId: 'own' }, { id: 'x', setId: 'xc' }] }, { id: 'b', annotations: [{ id: 'far', setId: 'own' }] }];
+    const manager = { activeId: 'a', getAll: () => entries, update: (id, p) => Object.assign(entries.find((e) => e.id === id), p) };
+    const save = () => {   // as the app does after every change
+      const todo = labelsToStore(store.entryId, store.labels, 'a', entries[0].annotations, store.savedEarly);
+      if (!todo) return;
+      manager.update('a', { annotations: todo.labels });
+      if (todo.claim) store.claim('a'); else store.savedEarly = todo.early;
+    };
+    store.subscribe(save);
+    store.add([{ id: 'new', setId: 'own' }, { id: 'new2', setId: 'xc' }]);
+    const r = takeOutSetLabels('own', where, 'own', store, manager);
+    save();
+    assert.equal(r.removed, where === 'all' ? 3 : 2, 'each counts once');
+    assert.deepEqual(entries[0].annotations.map((l) => l.id).sort(), ['new2', 'x']);
+    assert.deepEqual(store.labels.map((l) => l.id), ['new2']);
+    assert.equal(entries[1].annotations.length, where === 'all' ? 0 : 1);
+  }
+});
+
+test('takeOutSetLabels: of a recording that is there, and without one', () => {
+  const store = new LabelStore();
+  const entries = [{ id: 'a', annotations: [{ id: 1, setId: 'xc' }] }];
+  const manager = { activeId: 'a', getAll: () => entries, update: () => assert.fail('the live labels are saved by the store') };
+  store.load([{ id: 1, setId: 'xc' }, { id: 2 }], 'a');
+  takeOutSetLabels('xc', 'all', 'own', store, manager);
+  assert.deepEqual([store.labels.map((l) => l.id), store.entryId], [[2], 'a']);
+  const none = new LabelStore();
+  none.add([{ id: 3, setId: 'xc' }]);
+  assert.equal(takeOutSetLabels('xc', 'all', 'own', none, { ...manager, activeId: null, getAll: () => [] }).removed, 1);
+  assert.equal(none.size, 0);
 });

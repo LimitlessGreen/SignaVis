@@ -372,7 +372,9 @@ export class BirdNETPlayer {
      * @returns {Promise<void>}
      */
     async loadUrl(url: string, localPath: string | null = null) {
+        const before = this._unloads;
         await this.ready;
+        if (before !== this._unloads) return;
         return this._state?.loadUrl(url, localPath);
     }
 
@@ -382,9 +384,16 @@ export class BirdNETPlayer {
      * @returns {Promise<void>}
      */
     async loadFile(file: File) {
+        const before = this._unloads;
         await this.ready;
+        if (before !== this._unloads) return;
         return this._state?.loadFile(file);
     }
+
+    /** Show no recording; as before the first one. */
+    unload(): void { this._unloads++; this._state?.unload(); }
+    /** A load asked for before must not start after it. */
+    _unloads = 0;
 
     /** Current playback time in seconds */
     get currentTime() {

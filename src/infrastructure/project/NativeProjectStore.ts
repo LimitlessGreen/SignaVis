@@ -39,6 +39,9 @@ export function folderName(path: string): string {
     return path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path;
 }
 
+/** One run can find less in a recording than before (computed again on a server), or its finds are renamed. */
+const shownKey = (run: RecRun) => [run.runUid, ...run.dets.map((d) => `${d.id} ${d.class}`).sort()].join('\n');
+
 export class NativeProjectStore implements IProjectStore {
     readonly label: string;
     readonly capabilities: ProjectStoreCapabilities = { writeAudio: true, userVisible: true };
@@ -55,6 +58,8 @@ export class NativeProjectStore implements IProjectStore {
     #backedUp = false;
     /** Detection id → review state the catalog holds. */
     #reviews = new Map<number, string | null>();
+    /** Recording id → run last handed to the editor by reloadFromCatalog (see shownKey). */
+    #shownRun = new Map<string, string>();
     #resolveClass: ClassResolver | null = null;
     /** Recordings whose stored labels name a class by its display name (re-sent once a resolver is set). */
     #unresolved = new Set<string>();
@@ -115,6 +120,8 @@ export class NativeProjectStore implements IProjectStore {
             projectRoot: this.rootPath, recs: project.recordings.map((r) => recRef(r, this.rootPath)),
         });
         const merged = mergeRuns(withOwn, runs);
+        this.#shownRun.clear();
+        runs.forEach((run, i) => { if (run) this.#shownRun.set(project.recordings[i].id, shownKey(run)); });
         this.#reviews = runReviews(merged);
         // own labels still in the file (first open with a catalog, older app version): move them now
         // (a failing catalog must not keep the project from opening: they stay in the file for the next save)
@@ -131,24 +138,22 @@ export class NativeProjectStore implements IProjectStore {
         }
         let file = project;
         if (await this.#hasCatalog()) {
-            if (this.#resolveClass && this.#unresolved.size) {
-                for (const id of this.#unresolved) this.#known.delete(id);   // send again with resolved classes
-                this.#unresolved.clear();
-            }
-            const items = changedItems(project, this.rootPath, this.#known, this.#resolveClass);
+            const resend = this.#resolveClass ? this.#unresolved : new Set<string>();   // now their classes can be resolved
+            const items = changedItems(project, this.rootPath, this.#known, this.#resolveClass, resend);
             if (items.length) {
                 if (!this.#backedUp && project.recordings.some((r) => (r.annotations || []).some(isOwnLabel) && !this.#known.has(r.id))) {
                     await this.#backup();
                 }
                 const stored = await this.#call<boolean[]>('catalog_labels_put', {
                     projectRoot: this.rootPath, setUid: CATALOG_LABEL_SET, setName: CATALOG_LABEL_SET_NAME,
-                    items: items.map(({ rec, labels }) => ({ rec, labels })),
+                    items: items.map(({ rec, labels, remove }) => ({ rec, labels, remove })),
                 });
                 items.forEach((it, i) => {
                     if (stored[i]) { this.#known.set(it.recordingId, ownKey(it.own)); this.#notInCatalog.delete(it.recordingId); }
                     else this.#notInCatalog.add(it.recordingId);
                 });
             }
+            resend.clear();
             const now = runReviews(project);
             const changes = reviewChanges(now, this.#reviews);
             if (changes.length) {
@@ -189,43 +194,51 @@ export class NativeProjectStore implements IProjectStore {
         const run: RecRun = { runUid, kind: spec.kind, model: spec.model, paramsJson: spec.paramsJson, createdAt: Date.now(),
             dets: dets.map((d, i) => ({ id: ids[i], ...d, review: d.review ?? null })) };
         for (const d of run.dets) this.#reviews.set(d.id, d.review);
+        this.#shownRun.set(rec.id, shownKey(run));
         // the app's own fields (common name, channel, author) stay on the labels
         const shown = run.dets.map((d, i) => ({ ...labels[i], ...detLabel(d, run, rec.id), label: labels[i].label ?? d.class }));
         return { set: runSet(run), labels: shown };
     }
 
-    /**
-     * The newest run of each recording, as shown in the editor (e.g. after a queue run finished):
-     * per recording its run set and labels, null where no run covers it.
-     */
-    async runsFor(recs: ProjectRecording[]) {
-        if (!(await this.#hasCatalog())) return recs.map(() => null);
-        const runs = await this.#call<(RecRun | null)[]>('catalog_recording_runs', {
-            projectRoot: this.rootPath, recs: recs.map((r) => recRef(r, this.rootPath)),
-        });
-        return runs.map((run, i) => {
-            if (!run) return null;
-            for (const d of run.dets) this.#reviews.set(d.id, d.review === 'rejected' || d.review === 'unsure' ? d.review : null);
-            return { set: runSet(run), labels: run.dets.map((d) => detLabel(d, run, recs[i].id)) };
-        });
+    async #runs(recs: ProjectRecording[]) {
+        return this.#call<(RecRun | null)[]>('catalog_recording_runs', { projectRoot: this.rootPath, recs: recs.map((r) => recRef(r, this.rootPath)) });
+    }
+
+    /** A run as the editor shows it; what it says about reviews is known from now on. */
+    #seeRun(run: RecRun | null, recId: string) {
+        if (!run) return { run: null, same: !this.#shownRun.delete(recId) };   // the last one is gone: once that is news
+        let same = this.#shownRun.get(recId) === shownKey(run);
+        for (const d of run.dets) {
+            const review = d.review === 'rejected' || d.review === 'unsure' ? d.review : null;
+            if (this.#reviews.get(d.id) !== review) same = false;   // also detections not seen before
+            this.#reviews.set(d.id, review);
+        }
+        this.#shownRun.set(recId, shownKey(run));
+        return { run: { set: runSet(run), labels: run.dets.map((d) => detLabel(d, run, recId)) }, same };
     }
 
     /**
      * Own labels and newest run of these recordings as the catalog holds them now (labels written
-     * elsewhere, e.g. the Review space). Updates what the store knows, so the next save sends nothing new.
+     * elsewhere: the Review space, others on a server). Updates what the store knows, so the next save sends
+     * nothing new; the caller has to take the labels over at once. `same`: nothing is different from before.
+     * `ready` is asked when the catalog has answered: if false (the editor has edits of its own by now),
+     * nothing is updated and the result is null.
      */
-    async reloadFromCatalog(recs: ProjectRecording[]) {
+    async reloadFromCatalog(recs: ProjectRecording[], ready: () => boolean = () => true) {
         if (!(await this.#hasCatalog()) || !recs.length) return recs.map(() => null);
         const refs = recs.map((r) => recRef(r, this.rootPath));
         const [rows, runs] = await Promise.all([
             this.#call<LabelRow[][]>('catalog_labels_get', { projectRoot: this.rootPath, setUid: CATALOG_LABEL_SET, recs: refs }),
-            this.runsFor(recs),
+            this.#runs(recs),
         ]);
+        if (!ready()) return null;
         return recs.map((r, i) => {
-            if (this.#notInCatalog.has(r.id)) return { own: null, run: runs[i] };   // its labels are in the file
+            const { run, same: sameRun } = this.#seeRun(runs[i], r.id);
+            if (this.#notInCatalog.has(r.id)) return { own: null, run, same: sameRun };   // its labels are in the file
             const own = (rows[i] || []).map(fromRow);
+            const same = sameRun && ownKey(own) === (this.#known.get(r.id) ?? ownKey([]));
             if (own.length) this.#known.set(r.id, ownKey(own)); else this.#known.delete(r.id);
-            return { own, run: runs[i] };
+            return { own, run, same };
         });
     }
 
@@ -303,10 +316,11 @@ export class NativeProjectStore implements IProjectStore {
     }
 
     async readAudio(path: string): Promise<File | null> {
-        const stat = await this.#stat(path);
-        if (!stat) return null;
+        // Read first: audio of a server project may only be fetched now, and has no file before.
         const bytes = await this.#read(path);
         if (!bytes) return null;
+        const stat = await this.#stat(path);
+        if (!stat) return null;
         const name = path.split('/').pop() || path;
         const ext = name.split('.').pop()?.toLowerCase() || '';
         return new File([bytes], name, { type: MIME[ext] || '', lastModified: stat.lastModified });

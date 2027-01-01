@@ -79,24 +79,32 @@ export function fromRow(r: LabelRow): any {
         ...(r.polarity === 'absent' ? { polarity: 'absent' } : {}) };
 }
 
-/** Fingerprint of a recording's own labels (to send only what changed). */
-export const ownKey = (labels: any[]) => JSON.stringify(labels);
+/** Fingerprint of own labels (to send only what changed). */
+export const ownKey = (labels: any) => JSON.stringify(labels);
 
-export interface SplitItem { recordingId: string; rec: RecRef; labels: LabelRow[]; own: any[] }
+/** `labels`: new and changed ones, `remove`: ids of those that went away, `own`: all as they are now. */
+export interface SplitItem { recordingId: string; rec: RecRef; labels: LabelRow[]; remove: string[]; own: any[] }
 
 /**
- * Own labels per recording that differ from `known` (recording id → fingerprint of what the
- * catalog holds). A recording whose own labels all went away is sent with an empty list.
+ * What changed about the own labels per recording since `known` (recording id → fingerprint of what the
+ * editor knows to be in the catalog). Only that is sent: the catalog can hold labels the editor has
+ * not seen yet, from Review or from others on a server, and saving must not touch them.
+ * `resend`: recordings whose labels are all sent again.
  */
 export function changedItems(project: WorkspaceProject, root: string, known: Map<string, string>,
-    resolveClass?: ClassResolver | null): SplitItem[] {
+    resolveClass?: ClassResolver | null, resend?: Set<string>): SplitItem[] {
     const out: SplitItem[] = [];
     for (const rec of project.recordings) {
         const own = (rec.annotations || []).filter(isOwnLabel);
         const key = ownKey(own);
         const before = known.get(rec.id) ?? ownKey([]);
-        if (key === before) continue;
-        out.push({ recordingId: rec.id, rec: recRef(rec, root), labels: own.map((l) => toRow(l, resolveClass)), own });
+        const all = !!resend?.has(rec.id);
+        if (key === before && !(all && own.length)) continue;
+        const was = new Map<string, string>((JSON.parse(before) as any[]).map((l) => [String(l.id), ownKey(l)]));
+        const ids = new Set(own.map((l: any) => String(l.id)));
+        out.push({ recordingId: rec.id, rec: recRef(rec, root), own,
+            labels: own.filter((l: any) => all || was.get(String(l.id)) !== ownKey(l)).map((l) => toRow(l, resolveClass)),
+            remove: [...was.keys()].filter((id) => !ids.has(id)) });
     }
     return out;
 }
@@ -113,15 +121,16 @@ export function stripOwn(project: WorkspaceProject, inCatalog: (recordingId: str
 
 /**
  * Merge catalog labels into the loaded project. Own labels still in the file (older app
- * version, catalog not reachable when saving) win for their recording: they are newer.
+ * version, recording not in the catalog when saving) are newer than the catalog's of the same id.
  * Returns the merged project and which recordings' labels came from the file.
  */
 export function mergeOwn(project: WorkspaceProject, rows: LabelRow[][]): { project: WorkspaceProject; fromFile: string[] } {
     const fromFile: string[] = [];
     const recordings = project.recordings.map((r, i) => {
         const fileOwn = (r.annotations || []).filter(isOwnLabel);
-        if (fileOwn.length) { fromFile.push(r.id); return r; }
-        const cat = (rows[i] || []).map(fromRow);
+        if (fileOwn.length) fromFile.push(r.id);
+        const inFile = new Set(fileOwn.map((l: any) => String(l.id)));
+        const cat = (rows[i] || []).map(fromRow).filter((l) => !inFile.has(String(l.id)));
         return cat.length ? { ...r, annotations: [...(r.annotations || []), ...cat] } : r;
     });
     return { project: { ...project, recordings }, fromFile };

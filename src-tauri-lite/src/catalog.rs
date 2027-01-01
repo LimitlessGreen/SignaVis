@@ -47,6 +47,11 @@ impl CatalogState {
         Ok(c)
     }
 
+    /// Project folders and catalogs open now.
+    pub(crate) fn open_ones(&self) -> Vec<(String, Arc<Mutex<Catalog>>)> {
+        self.open.lock().map(|o| o.iter().map(|(k, c)| (k.clone(), c.clone())).collect()).unwrap_or_default()
+    }
+
     /// Scan of `source` with the profile's scan options: cached per (folder, options), the walk
     /// itself on the blocking pool (a slow network folder must not hold an async worker).
     async fn scan(&self, source: &str, spec: &ProfileSpec, refresh: bool) -> Result<Arc<ScanResult>, String> {
@@ -178,15 +183,17 @@ pub async fn catalog_heatmap(state: tauri::State<'_, CatalogState>, project_root
     blocking(move || aw_catalog::query::heatmap(&*cat.lock().map_err(err)?, &filter).map_err(err)).await
 }
 
-/// Absolute path of a recording on this machine (None: its root is not located here).
+/// Absolute path of a recording on this machine (None: its root is not located here). A file on a server is
+/// fetched first; how far it is comes as an event meanwhile (server_source.rs).
 #[tauri::command]
 pub async fn catalog_recording_path(
     state: tauri::State<'_, CatalogState>, project_root: String, recording_id: i64,
 ) -> Result<Option<String>, String> {
     let cat = state.get(&project_root)?;
     blocking(move || {
-        let p = aw_catalog::recording_path(&*cat.lock().map_err(err)?, recording_id, &machine_name()).map_err(err)?;
-        Ok(p.map(|p| p.to_string_lossy().into_owned()))
+        let known = aw_catalog::server::place(&*cat.lock().map_err(err)?, recording_id, &machine_name()).map_err(err)?;
+        if known == aw_catalog::server::Place::Nowhere { return Ok(None); }
+        Ok(Some(crate::server_source::local_file(&cat, recording_id)?.to_string_lossy().into_owned()))
     }).await
 }
 
@@ -196,11 +203,7 @@ pub async fn catalog_clip(
     state: tauri::State<'_, CatalogState>, project_root: String, recording_id: i64, t0: f64, t1: f64,
 ) -> Result<tauri::ipc::Response, String> {
     let cat = state.get(&project_root)?;
-    blocking(move || {
-        let path = aw_catalog::recording_path(&*cat.lock().map_err(err)?, recording_id, &machine_name()).map_err(err)?
-            .ok_or("The file is not on this computer.")?;
-        aw_catalog::clip::wav(&path, t0, t1).map(tauri::ipc::Response::new).map_err(err)
-    }).await
+    blocking(move || crate::server_source::clip(&cat, recording_id, t0, t1).map(tauri::ipc::Response::new)).await
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -382,7 +385,16 @@ pub async fn catalog_site_fields(state: tauri::State<'_, CatalogState>, project_
 #[tauri::command]
 pub async fn catalog_save_site(state: tauri::State<'_, CatalogState>, project_root: String, site_id: Option<i64>, fields: SiteFields) -> Result<i64, String> {
     let cat = state.get(&project_root)?;
-    blocking(move || ent::save_site(&*cat.lock().map_err(err)?, site_id, &fields).map_err(err)).await
+    let id = blocking(move || ent::save_site(&*cat.lock().map_err(err)?, site_id, &fields).map_err(err)).await?;
+    crate::server_source::soon(&project_root);
+    Ok(id)
+}
+
+/// Recordings whose results come from a location filter set to another place or week than they have now.
+#[tauri::command]
+pub async fn catalog_moved_since(state: tauri::State<'_, CatalogState>, project_root: String) -> Result<usize, String> {
+    let cat = state.get(&project_root)?;
+    blocking(move || aw_catalog::runs::moved_since(&*cat.lock().map_err(err)?).map_err(err)).await
 }
 
 #[tauri::command]
@@ -408,7 +420,9 @@ pub async fn catalog_delete_entity(state: tauri::State<'_, CatalogState>, projec
 #[tauri::command]
 pub async fn catalog_merge(state: tauri::State<'_, CatalogState>, project_root: String, table: String, from: Vec<i64>, into: i64) -> Result<usize, String> {
     let cat = state.get(&project_root)?;
-    blocking(move || ent::merge(&mut *cat.lock().map_err(err)?, &table, &from, into).map_err(err)).await
+    let n = blocking(move || ent::merge(&mut *cat.lock().map_err(err)?, &table, &from, into).map_err(err)).await?;
+    crate::server_source::soon(&project_root);
+    Ok(n)
 }
 
 #[tauri::command]
@@ -555,7 +569,7 @@ pub async fn catalog_thumbs(
     state: tauri::State<'_, CatalogState>, project_root: String, ids: Vec<i64>, spec: aw_catalog::thumb::ThumbSpec,
 ) -> Result<Vec<aw_catalog::thumb::ThumbResult>, String> {
     let cat = state.get(&project_root)?;
-    blocking(move || Ok(aw_catalog::thumb::thumbs(&cat, &ids, spec, &machine_name()))).await
+    blocking(move || Ok(aw_catalog::thumb::thumbs(&cat, &ids, spec, &machine_name(), |p, s| crate::server_source::picture(p, None, s)))).await
 }
 
 #[tauri::command]
@@ -670,7 +684,7 @@ pub async fn catalog_import_run(state: tauri::State<'_, CatalogState>, project_r
     }).await
 }
 
-/// Replace the own labels of each given recording (see aw_catalog::labels). Per item: stored or not.
+/// Write what changed about the own labels of each given recording (see aw_catalog::labels). Per item: stored or not.
 #[tauri::command]
 pub async fn catalog_labels_put(
     state: tauri::State<'_, CatalogState>, project_root: String, set_uid: String, set_name: String,
@@ -778,18 +792,20 @@ pub async fn review_tile_images(
 ) -> Result<Vec<crate::embed_map::Tile>, String> {
     let cat = state.get(&project_root)?;
     // one entry per requested id, in that order: a detection may be gone by now (a rerun replaced it)
-    let dets: Vec<Option<rv::Tile>> = blocking(move || {
-        let found: std::collections::HashMap<i64, rv::Tile> = rv::by_ids(&*cat.lock().map_err(err)?, &ids, &machine_name()).map_err(err)?
-            .into_iter().map(|d| (d.tile.id, d.tile)).collect();
+    type Det = Option<(rv::Tile, aw_catalog::server::Place)>;
+    let dets: Vec<Det> = blocking(move || {
+        let (c, machine) = (cat.lock().map_err(err)?, machine_name());
+        let found: HashMap<i64, (rv::Tile, aw_catalog::server::Place)> = rv::by_ids(&c, &ids, &machine).map_err(err)?.into_iter()
+            .map(|d| Ok((d.tile.id, (d.tile.clone(), aw_catalog::server::place(&c, d.tile.recording_id, &machine).map_err(err)?)))).collect::<Result<_, String>>()?;
         Ok(ids.iter().map(|id| found.get(id).cloned()).collect())
     }).await?;
     tauri::async_runtime::spawn_blocking(move || {
         let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(8).max(1);
         // surroundings per detection (s on both sides)
         let pads: Vec<f64> = (0..dets.len()).map(|i| pads.get(i).copied().unwrap_or(0.0).clamp(0.0, 30.0)).collect();
-        let one = |(t, pad): (&Option<rv::Tile>, &f64)| -> crate::embed_map::Tile {
-            let r = t.as_ref().ok_or_else(|| "detection no longer exists".to_string()).and_then(|t| t.path.as_ref().ok_or_else(|| "file not on this machine".to_string()).and_then(|p|
-                aw_catalog::thumb::render_window(Path::new(p), (t.t0 - pad).max(0.0), t.t1 + pad, spec).map_err(|e| e.to_string())));
+        let one = |(t, pad): (&Det, &f64)| -> crate::embed_map::Tile {
+            let r = t.as_ref().ok_or_else(|| "detection no longer exists".to_string())
+                .and_then(|(t, place)| crate::server_source::picture(place, Some(((t.t0 - pad).max(0.0), t.t1 + pad)), spec));
             match r {
                 Ok((data, max_hz)) => crate::embed_map::Tile { w: spec.w, h: spec.h, max_hz, data, error: None },
                 Err(e) => crate::embed_map::Tile { w: 0, h: 0, max_hz: 0.0, data: Vec::new(), error: Some(e) },

@@ -2,15 +2,15 @@
 // ui/panels/library/add-recordings.ts — "Add recordings": where from?
 //
 // First question of every import: a folder or ZIP (SD card, hard disk, an
-// export), a shared online folder (Nextcloud/WebDAV) or straight from phones
-// (BirdNET Live). A drop zone takes the quick case. The format (AudioMoth,
+// export), a shared online folder (Nextcloud/WebDAV), straight from phones
+// (BirdNET Live) or the group's SignaVis server. A drop zone takes the quick case. The format (AudioMoth,
 // Song Meter, BirdNET Live) is recognised afterwards, not asked here.
 // Mockup S2: SignaVis-lab/plans/import-sources/mockup.html.
 // ═══════════════════════════════════════════════════════════════════════
 
 import { pickFile, pickFolder } from '../../../infrastructure/tauri/catalogApi.ts';
 
-export type AddWay = { kind: 'folder'; path?: string } | { kind: 'webdav' } | { kind: 'phones' };
+export type AddWay = { kind: 'folder'; path?: string } | { kind: 'webdav' } | { kind: 'phones' } | { kind: 'server' };
 
 export interface AddRecordingsOptions {
     onPick: (way: AddWay) => void;
@@ -54,13 +54,19 @@ export class AddRecordings {
               <span>Phones with BirdNET Live upload to this computer while in the same Wi‑Fi. No cloud needed.</span>
               <span class="lib-add-tags"><i>BirdNET Live app</i><i>QR invite</i></span>
             </button>
+            <button class="lib-add-card" data-way="server">
+              <span class="lib-add-icon" aria-hidden="true">🖧</span>
+              <b>From a SignaVis server</b>
+              <span>A project your group keeps on its server, with what it has computed. The audio stays there.</span>
+              <span class="lib-add-tags"><i>many recorders</i><i>shared results</i></span>
+            </button>
           </div>
           <div class="lib-add-drop">
             <b>Drop a folder or ZIP here</b>
             <span class="lib-row">or <button class="btn btn--sm" data-act="add-folder">Choose folder…</button>
               <button class="btn btn--sm" data-act="add-zip">Choose ZIP…</button></span>
           </div>
-          <p class="lib-hint">Files are referenced, not copied — unless they come from a phone or an online folder.</p>`;
+          <p class="lib-hint">Files are referenced, not copied — unless they come from a phone, an online folder or a server.</p>`;
         this.el.addEventListener('click', (e) => void this.#onClick(e));
         void this.#listenDrop();
     }

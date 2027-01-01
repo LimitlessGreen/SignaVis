@@ -28,6 +28,8 @@ export class ProjectAutosaver {
     #timer: any = null;
     #dirty = false;
     #running: Promise<void> | null = null;
+    /** Counts the changes, also those saved since. */
+    revision = 0;
 
     constructor(o: ProjectAutosaverOptions) {
         this.store = o.store;
@@ -45,6 +47,7 @@ export class ProjectAutosaver {
 
     /** Mark the project changed; saves after `delayMs` of quiet. */
     schedule() {
+        this.revision++;
         if (this.readOnly) return;
         this.#dirty = true;
         this.#onStatus('pending');
@@ -80,6 +83,23 @@ export class ProjectAutosaver {
     }
 
     get hasUnsavedChanges() { return this.#dirty || !!this.#running; }
+}
+
+/**
+ * Read what the project holds for the labels being edited. An answer counts only if nothing was edited since it was
+ * asked for, even if that is saved by now; else the edit is saved (`save`) and `read` asked again, up to `tries` times.
+ * `read` has to check `ready` before it takes anything over. Null: edited each time.
+ */
+export async function readBetweenEdits<T>(saver: Pick<ProjectAutosaver, 'flush' | 'hasUnsavedChanges' | 'revision'> | null,
+    save: () => void, read: (ready: () => boolean) => Promise<T | null>, tries = 5): Promise<T | null> {
+    for (let i = 0; i < tries; i++) {
+        save();
+        await saver?.flush();
+        const at = saver?.revision;
+        const got = await read(() => !saver?.hasUnsavedChanges && saver?.revision === at);
+        if (got) return got;
+    }
+    return null;
 }
 
 /**

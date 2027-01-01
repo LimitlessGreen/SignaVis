@@ -1,6 +1,6 @@
 # ADR 003 – Coordinator und Worker
 
-Stand: 2026-12-23 · Phase 2 und Anfang von Phase 3 des Plattformplans. Baut auf ADR 001
+Stand: 2026-12-24 · Phase 2 und Anfang von Phase 3 des Plattformplans. Baut auf ADR 001
 (Postgres + pgvector, Rust) und ADR 002 (Schema des Katalogs) auf. Code: `server/`.
 
 ## Entscheidungen
@@ -22,6 +22,23 @@ Stand: 2026-12-23 · Phase 2 und Anfang von Phase 3 des Plattformplans. Baut auf
 Das frühere Node-Gerüst in `platform/` (Keycloak, Redis; Jobs nur simuliert) ist damit abgelöst und gelöscht.
 Zuletzt enthalten in Commit 9295dfa7.
 
+## Lite als Client
+
+| Thema | Entscheidung |
+|---|---|
+| Kopie statt Fernzugriff | Lite legt Aufnahmen, Standorte, Läufe und Detektionen im eigenen Katalog ab. Browse, Review und Analyse bleiben unverändert und gehen auch ohne Verbindung |
+| Zuordnung | über `uid`; Läufe über den Lauf-Schlüssel, damit hier und dort Gerechnetes ein Lauf ist |
+| Abgleich | `GET /state` nennt Prüfsummen, geholt wird nur, was sich unterscheidet. `run_coverage.server_done_at` trennt kopierte Ergebnisse von eigenen; eigene werden nie ersetzt |
+| Aufnahmeliste | Prüfsumme je 1000 IDs (`/recordings/blocks`); nur geänderte Blöcke kommen noch einmal |
+| Eigene Änderungen | Eine Zeile wird nur neu geschrieben, wenn sie sich auf dem Server geändert hat |
+| Standorte | Position, Höhe und Notizen gehen in beide Richtungen. Beide Seiten geändert: der Server gilt, Lite nennt, was ersetzt wurde. `was` im PATCH verhindert, dass eine Änderung dazwischen verloren geht |
+| Ort der Ergebnisse | `run_coverage.place` hält Position und Woche fest, mit denen der Ortsfilter gerechnet hat. Weichen sie ab, wird die Aufnahme neu gerechnet; der Lauf-Schlüssel bleibt |
+| Labels teilen | je Verbindung einzuschalten, vorher bleiben sie hier. Fortlaufende Nummer je Projekt, vergeben unter Sperre; wer Nummer n gesehen hat, kennt alle davor |
+| Zwei ändern dasselbe Label | die erste Änderung gilt, eine Bearbeitung schlägt eine Löschung. Dieselbe Detektion ergibt ein Label, auch wenn zwei gleichzeitig entscheiden |
+| Was ein Label ist | Bezug zur Detektion über Lauf, Zeit und Klasse, nicht über IDs. Messwerte (`measure`, `snr`) zählen nicht: der Editor misst jedes Label beim Öffnen, sonst gälte Ansehen als Ändern |
+| Audio | Ausschnitte und Bilder rechnet der Coordinator, ganze Dateien holt Lite erst beim Öffnen oder Analysieren |
+| Token | im Schlüsselbund des Systems, nicht im Projekt; `http://` nur im lokalen Netz |
+
 ## Befunde
 
 - **Deadlock beim Fertigwerden:** Ändert eine Transaktion eine `task`-Zeile zweimal, prüft Postgres den
@@ -31,10 +48,17 @@ Zuletzt enthalten in Commit 9295dfa7.
   Abtastwert für Abtastwert gleich wie aus der ganzen Datei; 90 min FLAC brauchen 0,4 GB samt Modell.
 - **Gleiche Ergebnisse** wie `birdnet-cli` (ohne Geo-Filter): 20 kurze Aufnahmen mit 24 Detektionen identisch; eine
   Aufnahme von 90 min mit 2492 Detektionen gleich, Scores bis auf 1,3 · 10⁻⁶.
+- **Kopie in Lite** (100 000 Aufnahmen, 1 Mio. Detektionen, Debug-Build auf belastetem Rechner): erstes Mal 139 s,
+  ohne Änderung 0,5 s, 500 neue Ergebnisse 2,6 s, eine geänderte Aufnahme 0,9 s (ohne Blöcke 20 s).
+- **50 000 geteilte Labels** in dieser Kopie (Release): kommen in etwa 7 s, ohne Änderung 0,5 s, eines geändert 2,5 s,
+  weil jedes eigene Label verglichen wird. Die Detektion zu einem Label muss über die Aufnahme gesucht werden; SQLite
+  nahm von sich aus den Index über Lauf und Klasse, 18 statt 0,3 ms je Label (`CROSS JOIN` legt die Reihenfolge fest).
+- **IDs von Detektionen** dürfen in SQLite nicht wiederkehren (`AUTOINCREMENT`): Labels nennen ihre Detektion.
 
 ## Offen
 
 - Verschobene Dateien wiedererkennen (`quick_hash` ist gespeichert; Lite kann es schon), Uhr-Perioden,
   Importprofil nachträglich ändern.
 - BirdNET auf der GPU, Perch-Embeddings und Suche mit pgvector.
-- Verbindung aus Lite, Labels auf dem Server, Projektmitglieder.
+- Projektmitglieder und Rechte: Bisher sieht jedes Token alle Projekte, und wer teilt, darf alle geteilten Labels ändern.
+- Nicht geteilt: „unsicher“, Namen eigener Ebenen, in Lite angelegte Standorte und neue Zuordnungen, Standortnamen.

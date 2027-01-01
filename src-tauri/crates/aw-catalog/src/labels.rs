@@ -1,7 +1,7 @@
 //! Own labels of a project in the catalog (`label_set` / `label`).
 //!
-//! The app hands over the labels of one recording and set as a whole (like it saved the recording
-//! into the project file before); `put_labels` replaces them in one transaction. The label object
+//! The editor hands over what changed about the labels of one recording and set; labels it does not
+//! mention stay, for it may not have seen them yet (`put_labels`). The label object
 //! itself travels in `extra_json` unchanged, so no app field is lost; the columns repeat what
 //! filters and statistics need (time, band, class, presence, layer, origin).
 //!
@@ -10,7 +10,6 @@
 
 use crate::{new_uid, now_ms, Catalog, Result};
 use rusqlite::{params, OptionalExtension, Transaction};
-use std::collections::HashMap;
 use std::path::Path;
 
 /// Which recording a project entry is.
@@ -152,15 +151,19 @@ fn ensure_set(tx: &Transaction, uid: &str, name: &str) -> Result<i64> {
     Ok(tx.query_row("SELECT id FROM label_set WHERE uid = ?1", [uid], |x| x.get(0))?)
 }
 
-/// One recording's labels of one set, as the app holds them.
+/// What changed about one recording's labels of one set.
 #[derive(Debug, Clone, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PutItem {
     pub rec: RecRef,
+    /// New and changed ones.
     pub labels: Vec<LabelRow>,
+    /// Uids of those deleted.
+    #[serde(default)]
+    pub remove: Vec<String>,
 }
 
-/// Replace the labels of set `set_uid` on each item's recording (one transaction for all).
+/// Write the changes to the labels of set `set_uid` on each item's recording (one transaction for all).
 /// Returns per item whether it was stored (false: recording could not be identified – the app
 /// keeps those labels in the project file).
 pub fn put_labels(cat: &mut Catalog, set_uid: &str, set_name: &str, items: &[PutItem], machine: &str) -> Result<Vec<bool>> {
@@ -170,16 +173,8 @@ pub fn put_labels(cat: &mut Catalog, set_uid: &str, set_name: &str, items: &[Put
     let mut out = Vec::with_capacity(items.len());
     for it in items {
         let Some(rec) = ensure_in(&tx, &it.rec, machine)? else { out.push(false); continue };
-        // keep created_at of labels that stay (also when one moved here from another recording)
-        let mut created: HashMap<String, i64> = HashMap::new();
-        {
-            let mut st = tx.prepare("SELECT uid, created_at FROM label WHERE label_set_id = ?1 AND recording_id = ?2")?;
-            for row in st.query_map(params![set_id, rec], |x| Ok((x.get::<_, String>(0)?, x.get::<_, i64>(1)?)))? {
-                let (u, c) = row?;
-                created.insert(u, c);
-            }
-        }
-        tx.execute("DELETE FROM label WHERE label_set_id = ?1 AND recording_id = ?2", params![set_id, rec])?;
+        // Only here: a label moved to another recording is written there, maybe before this one.
+        for u in &it.remove { tx.execute("DELETE FROM label WHERE uid = ?1 AND label_set_id = ?2 AND recording_id = ?3", params![u, set_id, rec])?; }
         let mut ins = tx.prepare(
             "INSERT INTO label(uid, label_set_id, recording_id, t0, t1, f0, f1, class, polarity, source, run_id, detection_id,
                                annotator, extra_json, layer, created_at, updated_at)
@@ -201,7 +196,7 @@ pub fn put_labels(cat: &mut Catalog, set_uid: &str, set_name: &str, items: &[Put
             };
             let polarity = match l.polarity.as_str() { "absent" | "unsure" => l.polarity.as_str(), _ => "present" };
             ins.execute(params![l.uid, set_id, rec, l.t0, l.t1, l.f0, l.f1, l.class, polarity, l.source,
-                run_id, detection_id, l.annotator, l.extra_json, l.layer, created.get(&l.uid).copied().unwrap_or(now), now])?;
+                run_id, detection_id, l.annotator, l.extra_json, l.layer, now, now])?;
         }
         out.push(true);
     }
@@ -331,21 +326,20 @@ mod tests {
     fn put_get_round_trip_and_replace() {
         let mut cat = Catalog::open_in_memory().unwrap();
         let rec = RecRef { source: "file".into(), abs_path: Some(tmp_file("rt")), ..Default::default() };
-        let item = |labels| PutItem { rec: rec.clone(), labels };
-        assert_eq!(put_labels(&mut cat, "own", "Mine", &[item(vec![row("a", 0.0, "Strix aluco"), row("b", 2.0, "Turdus merula")])], "m").unwrap(), vec![true]);
+        let item = |labels, remove: &[&str]| PutItem { rec: rec.clone(), labels, remove: remove.iter().map(|s| s.to_string()).collect() };
+        assert_eq!(put_labels(&mut cat, "own", "Mine", &[item(vec![row("a", 0.0, "Strix aluco"), row("b", 2.0, "Turdus merula")], &[])], "m").unwrap(), vec![true]);
         let got = get_labels(&cat, "own", &[rec.clone()], "m").unwrap();
         assert_eq!(got[0].iter().map(|l| l.uid.as_str()).collect::<Vec<_>>(), vec!["a", "b"]);
         assert_eq!(got[0][0], row("a", 0.0, "Strix aluco"));
-        // replacing drops b and keeps a's creation time
+        // a change to one label leaves the other and keeps the creation time
         let created: i64 = cat.conn.query_row("SELECT created_at FROM label WHERE uid = 'a'", [], |x| x.get(0)).unwrap();
-        put_labels(&mut cat, "own", "Mine", &[item(vec![row("a", 0.5, "Strix aluco")])], "m").unwrap();
+        put_labels(&mut cat, "own", "Mine", &[item(vec![row("a", 0.5, "Strix aluco")], &[])], "m").unwrap();
         let got = get_labels(&cat, "own", &[rec.clone()], "m").unwrap();
-        assert_eq!(got[0].len(), 1);
-        assert_eq!(got[0][0].t0, 0.5);
+        assert_eq!(got[0].iter().map(|l| (l.uid.as_str(), l.t0)).collect::<Vec<_>>(), [("a", 0.5), ("b", 2.0)]);
         let again: i64 = cat.conn.query_row("SELECT created_at FROM label WHERE uid = 'a'", [], |x| x.get(0)).unwrap();
         assert_eq!(created, again);
         // the same call twice is a no-op (migration can run again)
-        put_labels(&mut cat, "own", "Mine", &[item(vec![row("a", 0.5, "Strix aluco")])], "m").unwrap();
+        put_labels(&mut cat, "own", "Mine", &[item(vec![row("a", 0.5, "Strix aluco")], &["b"])], "m").unwrap();
         assert_eq!(crate::count(&cat, "SELECT COUNT(*) FROM label").unwrap(), 1);
         assert_eq!(crate::count(&cat, "SELECT COUNT(*) FROM recording").unwrap(), 1);
     }
@@ -354,7 +348,7 @@ mod tests {
     fn add_and_remove_by_recording_id() {
         let mut cat = Catalog::open_in_memory().unwrap();
         let rec = RecRef { source: "xc".into(), xc_id: Some("XC9".into()), ..Default::default() };
-        put_labels(&mut cat, "own", "Mine", &[PutItem { rec: rec.clone(), labels: vec![row("a", 0.0, "x")] }], "m").unwrap();
+        put_labels(&mut cat, "own", "Mine", &[PutItem { rec: rec.clone(), labels: vec![row("a", 0.0, "x")], remove: vec![] }], "m").unwrap();
         let id = find_recording(&cat, &rec, "m").unwrap().unwrap();
         add_labels(&mut cat, "own", "Mine", &[(id, row("b", 1.0, "y"))]).unwrap();
         assert_eq!(get_labels(&cat, "own", &[rec.clone()], "m").unwrap()[0].len(), 2);
@@ -372,9 +366,9 @@ mod tests {
     fn other_sets_stay() {
         let mut cat = Catalog::open_in_memory().unwrap();
         let rec = RecRef { source: "xc".into(), xc_id: Some("XC1".into()), ..Default::default() };
-        put_labels(&mut cat, "own", "Mine", &[PutItem { rec: rec.clone(), labels: vec![row("a", 0.0, "x")] }], "m").unwrap();
-        put_labels(&mut cat, "other", "Other", &[PutItem { rec: rec.clone(), labels: vec![row("b", 0.0, "y")] }], "m").unwrap();
-        put_labels(&mut cat, "own", "Mine", &[PutItem { rec: rec.clone(), labels: vec![] }], "m").unwrap();
+        put_labels(&mut cat, "own", "Mine", &[PutItem { rec: rec.clone(), labels: vec![row("a", 0.0, "x")], remove: vec![] }], "m").unwrap();
+        put_labels(&mut cat, "other", "Other", &[PutItem { rec: rec.clone(), labels: vec![row("b", 0.0, "y")], remove: vec![] }], "m").unwrap();
+        put_labels(&mut cat, "own", "Mine", &[PutItem { rec: rec.clone(), labels: vec![], remove: vec!["a".into(), "b".into()] }], "m").unwrap();
         assert!(get_labels(&cat, "own", &[rec.clone()], "m").unwrap()[0].is_empty());
         assert_eq!(get_labels(&cat, "other", &[rec], "m").unwrap()[0].len(), 1);
     }
@@ -388,14 +382,14 @@ mod tests {
         cat.conn.execute("INSERT INTO asset(uid, root_id, rel_path, size, mtime) VALUES ('as', ?1, 'a.wav', 4, 0)", [root]).unwrap();
         cat.conn.execute("INSERT INTO recording(uid, asset_id, source) VALUES ('r', 1, 'file')", []).unwrap();
         let rec = RecRef { source: "file".into(), abs_path: Some(file), ..Default::default() };
-        put_labels(&mut cat, "own", "Mine", &[PutItem { rec, labels: vec![row("a", 0.0, "x")] }], "m").unwrap();
+        put_labels(&mut cat, "own", "Mine", &[PutItem { rec, labels: vec![row("a", 0.0, "x")], remove: vec![] }], "m").unwrap();
         assert_eq!(crate::count(&cat, "SELECT COUNT(*) FROM recording").unwrap(), 1);
         assert_eq!(crate::count(&cat, "SELECT COUNT(*) FROM root").unwrap(), 1);
         // a missing file or an entry without anything to match is not stored
         let gone = RecRef { source: "file".into(), abs_path: Some("/nowhere/x.wav".into()), ..Default::default() };
         let blank = RecRef { source: "file".into(), ..Default::default() };
-        let r = put_labels(&mut cat, "own", "Mine", &[PutItem { rec: gone, labels: vec![row("g", 0.0, "x")] },
-            PutItem { rec: blank, labels: vec![row("h", 0.0, "x")] }], "m").unwrap();
+        let r = put_labels(&mut cat, "own", "Mine", &[PutItem { rec: gone, labels: vec![row("g", 0.0, "x")], remove: vec![] },
+            PutItem { rec: blank, labels: vec![row("h", 0.0, "x")], remove: vec![] }], "m").unwrap();
         assert_eq!(r, vec![false, false]);
     }
 
@@ -403,8 +397,8 @@ mod tests {
     fn loose_files_get_one_root_per_folder() {
         let mut cat = Catalog::open_in_memory().unwrap();
         let rec = RecRef { source: "file".into(), abs_path: Some(tmp_file("loose")), ..Default::default() };
-        put_labels(&mut cat, "own", "Mine", &[PutItem { rec: rec.clone(), labels: vec![row("a", 0.0, "x")] }], "m").unwrap();
-        put_labels(&mut cat, "own", "Mine", &[PutItem { rec, labels: vec![row("a", 0.0, "x"), row("b", 1.0, "x")] }], "m").unwrap();
+        put_labels(&mut cat, "own", "Mine", &[PutItem { rec: rec.clone(), labels: vec![row("a", 0.0, "x")], remove: vec![] }], "m").unwrap();
+        put_labels(&mut cat, "own", "Mine", &[PutItem { rec, labels: vec![row("a", 0.0, "x"), row("b", 1.0, "x")], remove: vec![] }], "m").unwrap();
         assert_eq!(crate::count(&cat, "SELECT COUNT(*) FROM root").unwrap(), 1);
         assert_eq!(crate::count(&cat, "SELECT COUNT(*) FROM label").unwrap(), 2);
     }
@@ -413,11 +407,11 @@ mod tests {
     fn xc_recording_keeps_its_labels_when_the_audio_becomes_a_file() {
         let mut cat = Catalog::open_in_memory().unwrap();
         let remote = RecRef { source: "xc".into(), xc_id: Some("XC5".into()), ..Default::default() };
-        put_labels(&mut cat, "own", "Mine", &[PutItem { rec: remote.clone(), labels: vec![row("a", 0.0, "x")] }], "m").unwrap();
+        put_labels(&mut cat, "own", "Mine", &[PutItem { rec: remote.clone(), labels: vec![row("a", 0.0, "x")], remove: vec![] }], "m").unwrap();
         let local = RecRef { abs_path: Some(tmp_file("xc")), ..remote };
         assert_eq!(get_labels(&cat, "own", &[local.clone()], "m").unwrap()[0].len(), 1);
         // the next save ties the file to the same recording
-        put_labels(&mut cat, "own", "Mine", &[PutItem { rec: local.clone(), labels: vec![row("a", 0.0, "x"), row("b", 1.0, "x")] }], "m").unwrap();
+        put_labels(&mut cat, "own", "Mine", &[PutItem { rec: local.clone(), labels: vec![row("a", 0.0, "x"), row("b", 1.0, "x")], remove: vec![] }], "m").unwrap();
         assert_eq!(get_labels(&cat, "own", &[local], "m").unwrap()[0].len(), 2);
         assert_eq!(crate::count(&cat, "SELECT COUNT(*) FROM recording WHERE asset_id IS NOT NULL").unwrap(), 1);
         assert_eq!(crate::count(&cat, "SELECT COUNT(*) FROM recording").unwrap(), 1);
@@ -427,7 +421,7 @@ mod tests {
     fn a_review_decision_is_all_or_nothing() {
         let mut cat = Catalog::open_in_memory().unwrap();
         let rec = RecRef { source: "xc".into(), xc_id: Some("XC1".into()), ..Default::default() };
-        put_labels(&mut cat, "own", "Mine", &[PutItem { rec: rec.clone(), labels: vec![row("a", 0.0, "x")] }], "m").unwrap();
+        put_labels(&mut cat, "own", "Mine", &[PutItem { rec: rec.clone(), labels: vec![row("a", 0.0, "x")], remove: vec![] }], "m").unwrap();
         // the new label names a recording that does not exist: the old one must stay
         assert!(apply_review(&mut cat, "own", "Mine", &["a".into()], &[(999, row("b", 0.0, "x"))], &[]).is_err());
         assert_eq!(get_labels(&cat, "own", &[rec], "m").unwrap()[0][0].uid, "a");

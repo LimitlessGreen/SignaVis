@@ -265,6 +265,7 @@ $lib-cols: minmax(240px, 3fr) 150px minmax(90px, 1fr) minmax(90px, 1fr) 70px 54p
 
 // Sites & recorders, statistics.
 .lib-entities { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+.lib-entities > .lib-hint { margin: 0; padding: 8px 14px; }
 .lib-tabs { padding: 8px 14px 0; }
 .lib-merge-bar { margin-bottom: 8px; padding: 6px 8px; border: 1px solid var(--color-accent); border-radius: 6px; &[hidden] { display: none; } }
 .lib-edit {
@@ -563,6 +564,9 @@ $lib-cols: minmax(240px, 3fr) 150px minmax(90px, 1fr) minmax(90px, 1fr) 70px 54p
 .lib-online { display: flex; flex-direction: column; gap: 10px; max-width: 460px; h4 { margin: 0; } }
 .lib-online-item { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border: 1px solid var(--color-border); border-radius: 8px;
     background: var(--color-bg-secondary); small { display: block; } }
+.lib-online-item.is-off { opacity: .7; }
+.lib-online-item .lib-error { color: var(--color-error, #d0576b); }
+.lib-server-step { display: contents; }
 .lib-online-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 
 // Map without a single position: say so instead of showing an unrelated region.

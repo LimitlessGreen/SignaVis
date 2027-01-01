@@ -35,7 +35,8 @@ import { isFolderAccessSupported, folderStore, pickProjectFolder, ensurePermissi
 import { isLite, installExternalLinkHandler } from '../../infrastructure/tauri/runtime.ts';
 import { pickAudioFile, readAudioPath } from '../../infrastructure/tauri/nativeFiles.ts';
 import { saveFile } from '../../infrastructure/saveFile.ts';
-import { ProjectAutosaver, acquireTabLock } from '../../app/project-autosave.ts';
+import { ProjectAutosaver, acquireTabLock, readBetweenEdits } from '../../app/project-autosave.ts';
+import { FileReplacements } from '../../app/file-replacements.ts';
 import { serializeProject, toProjectRecording, deserializeProject, filesNotInProject, folderFileEntry, projectRelativePath, xcRecordingPath, xcMetaPath } from '../../domain/project/workspaceProject.ts';
 import { ProjectLocationPanel } from '../../ui/panels/project-location.ts';
 import { validateAnnotaPayload } from '../../infrastructure/xeno-canto/annotaPayload.ts';
@@ -50,7 +51,7 @@ import { openLabelNameEditor } from '../../domain/annotations.ts';
 import { SimilarReview } from '../../ui/components/similar-review/similar-review.ts';
 import { keyScope, setKeyTarget } from '../../shared/keymap.ts';
 import { installOverlayPeekKey } from '../../ui/components/similar-review/overlay-peek.ts';
-import { newLabelId, isOwnSet, normalizeSet, setStatusFromValidation, adoptLabels, labelsToAdopt, adoptedSourceIds, withoutAdopted, labelsInBox, applyPlayerRestore, migrateSessionState, setDisplayName, removeSetLabels, soloHidden, isSoloSet } from '../../app/annotation-sets.ts';
+import { newLabelId, isOwnSet, normalizeSet, setStatusFromValidation, adoptLabels, labelsToAdopt, adoptedSourceIds, withoutAdopted, labelsInBox, applyPlayerRestore, migrateSessionState, setDisplayName, takeOutSetLabels, soloHidden, isSoloSet } from '../../app/annotation-sets.ts';
 import { OWN_SOURCE_ID, DEFAULT_LAYER_ID, migrateToOwnSource, activeLayerId, asOwnLabel, isOwnLabel, ownLayers, addLayer, renameLayer, setActiveLayer, removeLayer, setLayerAnnotator } from '../../app/label-sources.ts';
 import { XenoCantoPanel, defaultSetInfo, SET_LICENSES } from '../../ui/panels/xc-panel.ts';
 import { AnnotatorProfile, onboardingPending } from '../../app/annotator-profile.ts';
@@ -97,7 +98,7 @@ import {
 } from '../../app/lite-handoff.ts';
 import { loadRecent, saveRecent, addRecent, recentMenuItems } from '../../app/recent-items.ts';
 import { RenderScheduler } from './render-scheduler.ts';
-import { LabelStore } from './label-store.ts';
+import { LabelStore, labelsToStore } from './label-store.ts';
 import { installThemeToggle, installAccent, createAccentSection } from './features/theme.ts';
 import { createRavenExport } from './features/raven-export.ts';
 import { installAnnotaImport } from './features/annota-import.ts';
@@ -240,8 +241,10 @@ document.getElementById('helpShowDailyTipsBtn')?.addEventListener('click', showD
 const _xcBar  = document.getElementById('xcDownloadBar');
 const _xcFill = document.getElementById('xcDownloadFill');
 let   _xcHideTimer = null;
+let   _xcRunning = false;
 
 function xcProgressStart() {
+  _xcRunning = true;
   clearTimeout(_xcHideTimer);
   if (_xcFill) { _xcFill.style.width = '0%'; _xcFill.style.opacity = '1'; }
 }
@@ -257,7 +260,8 @@ function xcProgressUpdate(fraction) {
   }
 }
 function xcProgressDone() {
-  if (!_xcFill) return;
+  if (!_xcFill || !_xcRunning) return;
+  _xcRunning = false;
   _xcFill.style.transition = 'width 0.2s ease';
   _xcFill.style.width = '100%';
   _xcHideTimer = setTimeout(() => {
@@ -435,6 +439,8 @@ function fmtMB(bytes) {
  * Writes to the top bar, the file label and the spectrogram overlay.
  */
 function makeXcProgress(xcId) {
+  const epoch = _activations;
+  const outdated = () => epoch !== _activations;   // another recording was opened: the display is its
   xcProgressStart();
   const title = `Downloading XC${String(xcId).replace(/^xc/i, '')}…`;
   let source = 'Direct';
@@ -447,12 +453,14 @@ function makeXcProgress(xcId) {
   show(title, { detail: 'Connecting…', progress: null });
   return {
     onStatus: (msg) => {
+      if (outdated()) return;
       // xcPanel reports "Loading XC123 (Direct)…" / "(CorsProxy)…" when it (re)tries a source.
       const m = /\(([^)]+)\)/.exec(msg);
       if (m && m[1] !== source) { source = m[1]; t0 = performance.now(); }
       show(title, { detail: source === 'Direct' ? 'Connecting…' : `Direct download failed — trying ${source}…`, progress: null });
     },
     onProgress: (fraction, received = 0, total = 0) => {
+      if (outdated()) return;
       xcProgressUpdate(fraction);
       if (!received) return;
       const now = performance.now();
@@ -1359,6 +1367,13 @@ let _lastAudioUrl = null;           // track current audio URL for reference pla
 // through labelStore (the array is frozen in development); state.labels reads it.
 const labelStore = new LabelStore({ freeze: !!import.meta.env.DEV });
 
+/** Labels of a recording: those on screen, or stored with it (also of the active one while it still loads). */
+const labelsOf = (entry) => (labelStore.holds(entry.id) ? state.labels : (entry.annotations || []));
+function setLabelsOf(entry, labels) {
+  if (labelStore.holds(entry.id)) labelStore.replaceAll(labels);
+  else recordingManager.update(entry.id, { annotations: labels });
+}
+
 // Every label change: save it to its recording now, redraw the views in the next microtask.
 // A change can name the views it needs (meta.views), e.g. leave out the player when the
 // player made the change itself. load/clear show stored labels: nothing to save back.
@@ -1681,7 +1696,7 @@ async function migrateBirdnetSets() {
   window.location.reload();
 }
 
-// recordings whose runs were looked up (at load, after a queue run, or when first opened)
+// recordings whose runs were looked up (at load or when first opened)
 const _runsChecked = new Set();
 function watchRunsOnOpen() {
   recordingManager.addEventListener('activechange', () => {
@@ -1701,38 +1716,10 @@ async function loadFromCatalogOnOpen(entry) {
   if (!got || (!got.own?.length && !got.run)) return;
   if (got.run && !state.labelSets.has(got.run.set.id)) state.labelSets.set(got.run.set.id, got.run.set);
   const isRun = (l) => String(l?.setId || '').startsWith('run:');
-  const active = entry.id === recordingManager.activeId;
-  const list = active ? state.labels : (entry.annotations || []);
-  const hasOwn = list.some(isOwnLabel);
-  const next = [...list.filter((l) => !isRun(l) && (hasOwn || !isOwnLabel(l))), ...(hasOwn ? [] : got.own ?? []), ...(got.run ? got.run.labels : list.filter(isRun))];
-  if (active) labelStore.replaceAll(next);
-  else recordingManager.update(entry.id, { annotations: next });
-  syncToPlayer();
-  relocalizeAllLabels();
-}
-
-/**
- * Show the newest run of every project recording again (a queue run finished). Run labels of
- * a recording are replaced only when its run changed, so reviews in progress are not touched.
- */
-async function refreshRunsFromCatalog(only = null) {
-  if (!projectStore?.runsFor) return;
-  saveCurrentAnnotationsIfNeeded();
-  const entries = only ? only.filter(Boolean) : recordingManager.getAll();
-  for (const e of entries) _runsChecked.add(e.id);
-  let fresh;
-  try { fresh = await projectStore.runsFor(entries.map(toProjectRecording)); } catch (e) { console.warn('[runs] refresh failed', e); return; }
-  const isRun = (l) => String(l?.setId || '').startsWith('run:');
-  entries.forEach((entry, i) => {
-    const run = fresh[i];
-    if (run && !state.labelSets.has(run.set.id)) state.labelSets.set(run.set.id, run.set);
-    const active = entry.id === recordingManager.activeId;
-    const list = active ? state.labels : (entry.annotations || []);
-    if (run ? list.some((l) => l.setId === run.set.id) : !list.some(isRun)) return;   // already the shown run, or none
-    const next = [...list.filter((l) => !isRun(l)), ...(run?.labels ?? [])];
-    if (active) labelStore.replaceAll(next);
-    else recordingManager.update(entry.id, { annotations: next });
-  });
+  const list = labelsOf(entry);
+  const have = new Set(list.filter(isOwnLabel).map((l) => String(l.id)));
+  const next = [...list.filter((l) => !isRun(l)), ...(got.own ?? []).filter((l) => !have.has(String(l.id))), ...(got.run ? got.run.labels : list.filter(isRun))];
+  setLabelsOf(entry, next);
   syncToPlayer();
   relocalizeAllLabels();
 }
@@ -2005,11 +1992,12 @@ async function addFolderFiles(paths) {
 }
 
 /** Folder recordings: read the audio file from the project folder into a blob URL. */
+const fileReplacements = new FileReplacements();
 async function resolveProjectAudio(entry) {
   // Lite: a local file outside the project, remembered by its absolute path.
   if (isLite() && entry?.filePath && !entry.path && !entry.audioUrl) {
     try {
-      const file = await readAudioPath(entry.filePath);
+      const file = await fileReplacements.read(() => readAudioPath(entry.filePath));
       if (file) recordingManager.update(entry.id, { audioUrl: URL.createObjectURL(file), isBlobUrl: true });
       else selectionMeta.textContent = `File not found: ${entry.filePath}`;
     } catch (e) {
@@ -2019,7 +2007,7 @@ async function resolveProjectAudio(entry) {
   }
   if (!projectStore || !entry?.path) return;
   if (entry.audioUrl?.startsWith('blob:')) return;
-  const file = await projectStore.readAudio(entry.path);
+  const file = await fileReplacements.read(() => projectStore.readAudio(entry.path));
   if (!file) {
     if (entry.source !== 'xc') selectionMeta.textContent = `File missing in project folder: ${entry.path}`;
     return;
@@ -2156,11 +2144,7 @@ function removeLabelSet(id, where = 'all') {
   const name = setDisplayName(s, own ? 'My labels' : 'set');
   const undo = snapshotLabels();   // saves the recording on screen first
   const activeId = recordingManager.activeId || null;
-  // While a recording loads its stored labels are not live yet: treat it like any other entry
-  const live = !activeId || labelStore.entryId === activeId;
-  const r = removeSetLabels(id, where, live ? state.labels : [], recordingManager.getAll(), live ? activeId : null, OWN_SOURCE_ID);
-  for (const [entryId, anns] of r.entries) recordingManager.update(entryId, { annotations: anns });
-  if (live) labelStore.replaceAll(r.live);
+  const r = takeOutSetLabels(id, where, OWN_SOURCE_ID, labelStore, recordingManager);
   if (!own && !r.usedElsewhere) {
     // BirdBox keeps its raw rows to re-fuse on slider changes: drop them with the set
     if (s?.origin === BIRDBOX_ORIGIN) forgetBirdboxResults();
@@ -2211,8 +2195,7 @@ function setRecordingCount(id) {
   const inSet = (l) => (l?.setId || OWN_SOURCE_ID) === id;
   let n = 0;
   for (const e of recordingManager.getAll()) {
-    const anns = e.id === activeId ? state.labels : (e.annotations || []);
-    if (anns.some(inSet)) n++;
+    if (labelsOf(e).some(inSet)) n++;
   }
   if (!activeId && state.labels.some(inSet)) n++;
   return n;
@@ -2354,15 +2337,14 @@ function adoptSetLabels(setId) {
   saveCurrentAnnotationsIfNeeded();
   let total = 0, found = 0;
   for (const entry of recordingManager.getAll()) {
-    const all = entry.id === recordingManager.activeId ? state.labels : (entry.annotations || []);
+    const all = labelsOf(entry);
     const inSet = all.filter((l) => l.setId === setId);
     found += inSet.length;
     const src = adoptSources(inSet, all, 'all');   // already copied ones are skipped
     if (!src.length) continue;
     const copies = adoptLabels(src, OWN_SOURCE_ID, new Date(), activeLayerId(state.labelSets));
     total += copies.length;
-    if (entry.id === recordingManager.activeId) labelStore.add(copies);
-    else recordingManager.update(entry.id, { annotations: [...(entry.annotations || []), ...copies] });
+    setLabelsOf(entry, [...all, ...copies]);
   }
   if (!recordingManager.activeId) {
     const inSet = state.labels.filter((l) => l.setId === setId);
@@ -2493,8 +2475,13 @@ let workbench = null;
  * Saves current labels, loads the new entry's audio, restores its labels.
  */
 async function activateRecordingEntry(entry) {
-  _activations++;
+  // Loading takes a while, and another recording may be opened meanwhile: that one is shown then,
+  // and this call ends without touching anything (its labels are with its entry).
+  const epoch = ++_activations;
+  const outdated = () => epoch !== _activations;
+  player._state?.dropPendingLoad?.();
   leaveHome();
+  xcProgressDone();   // of a download this one overtakes
   closeSimilarReview();
   try { groupReview.close(); } catch { /* before the overview exists */ }
   // 1. Save current labels into the leaving entry (guarded helper avoids
@@ -2524,16 +2511,28 @@ async function activateRecordingEntry(entry) {
   workbench?.recordingChanged();   // what was found in the one before must not be kept in this one
 
   // 4. Load audio
-  await resolveProjectAudio(entry);
-  let _audioFailed = false;
-  if (entry.audioUrl || entry.xcId) {
+  let _audioFailed = false, _audioThere = false;
+  try { await resolveProjectAudio(entry); }
+  catch (e) {
+    if (outdated()) return false;
+    _audioFailed = true;
+    player.hideLoadingOverlay();
+    selectionMeta.textContent = `Could not load audio: ${e?.message || e}`;
+    showLoadError(e?.message || e);
+  }
+  if (outdated()) return false;
+  if (!entry.audioUrl && !entry.xcId) player.hideLoadingOverlay();   // of the one opened before
+  if (!_audioFailed && (entry.audioUrl || entry.xcId)) {
     try {
       // Local files linked to an XC number keep playing their own audio
       if (entry.xcId && (!entry.audioUrl || /xeno-canto\.org/i.test(entry.audioUrl))) {
         // Re-fetch through xcPanel so CORS proxy fallback is active
-        if (!await checkXcDuration(entry.xcId)) return;
+        const _go = await checkXcDuration(entry.xcId);
+        if (outdated()) return false;
+        if (!_go) { player.unload(); return; }
         const _xcp1 = makeXcProgress(entry.xcId);
         const audio = await xcPanel.fetchAudio(entry.xcId, _xcp1.onStatus, _xcp1.onProgress);
+        if (outdated()) return false;
         _xcp1.decoding(audio.buffer.byteLength);
         const blob = new Blob([audio.buffer], { type: 'audio/mpeg' });
         _lastAudioUrl = URL.createObjectURL(blob);
@@ -2545,12 +2544,15 @@ async function activateRecordingEntry(entry) {
         if (_lastAudioUrl) {
           // As a File with its name, so a start time in the file name is found again.
           const blob = await (await fetch(entry.audioUrl)).blob();
+          if (outdated()) return false;
           await player.loadFile(new File([blob], (entry.filename || 'audio').split('/').pop(), { type: blob.type }));
         } else {
           await player.loadUrl(entry.audioUrl);
         }
       }
+      _audioThere = true;
     } catch (e) {
+      if (outdated()) return false;
       _audioFailed = true;
       xcProgressDone();
       player.hideLoadingOverlay();
@@ -2561,6 +2563,9 @@ async function activateRecordingEntry(entry) {
       }
     }
   }
+  if (outdated()) return false;
+  // Its labels must not meet the audio of the recording before: they would be measured on it.
+  if (!_audioThere) player.unload();
   // Keep the status bar's load error visible instead of the plain filename.
   if (!_audioFailed) fileLabel.textContent = entry.filename;
 
@@ -2653,7 +2658,9 @@ function snapshotLabels() {
       if (recordingManager.getById(id)) recordingManager.update(id, { annotations: anns, needsXcImport });
     }
     const active = recordingManager.activeId || null;
-    if (active === activeAt) {
+    if (active && !labelStore.holds(active)) {
+      labelStore.clear();   // still loading: its labels are with its entry and come in with its audio
+    } else if (active === activeAt && labelsEntryId === active) {
       labelStore.load(labels, labelsEntryId);
       syncActiveSimilar();   // the one under review stays editable
     } else {
@@ -2683,7 +2690,8 @@ function removeRecordingWithUndo(entry) {
   forgetBirdboxResults(entry.id);
   showUndoToast(`Removed ${toXcId(entry.xcId) || entry.filename} from the session`, () => {
     recordingManager.add(snapshot);
-    if (wasActive) { recordingManager.setActive(snapshot.id); labelStore.claim(snapshot.id); }
+    // Not if another one was opened since: the labels on screen are that one's.
+    if (wasActive && !recordingManager.activeId) recordingManager.setActive(snapshot.id);
   });
 }
 
@@ -2775,7 +2783,7 @@ const recordingExplorer = new RecordingExplorer({
   isSetSolo: (id) => isSetSolo(id),
   onToggleLockSet: (id) => toggleLockSet(id),
   onActivate: (entry) => activateRecordingEntry(entry),
-  getEntryLabels: (entry) => (entry.id === recordingManager.activeId ? state.labels : entry.annotations) || [],
+  getEntryLabels: (entry) => labelsOf(entry),
   getSetInfo: (setId) => state.labelSets.get(setId),
   isSetHidden: (setId) => state.hiddenSetIds.has(setId),
   // Same rule as "Copy to mine": detections count by the call boxes still to copy
@@ -3186,7 +3194,7 @@ const mobileApp = new MobileApp({
     id: e.id,
     title: e.xcId ? `${e.xcId}${e.xcRecordingMeta?.en ? ' · ' + e.xcRecordingMeta.en : ''}` : (e.filename || 'Aufnahme'),
     meta: e.xcId ? 'Xeno-canto' : (e.sampleRate ? `${Math.round(e.sampleRate / 100) / 10} kHz` : mt('rec.audioFile')),
-    labels: e.id === recordingManager.activeId ? state.labels : (e.annotations || []),
+    labels: labelsOf(e),
     active: e.id === recordingManager.activeId,
     duration: e.duration ?? null,
     thumb: e.thumb ?? null,
@@ -3535,7 +3543,7 @@ const birdnetPanel = new BirdNETPanel({
       // the editor shows the newest run of a recording (as after a reload): it replaces the run shown so far
       if (!state.labelSets.has(run.set.id)) state.labelSets.set(run.set.id, run.set);
       const fresh = (list) => [...list.filter((l) => !String(l.setId || '').startsWith('run:')), ...run.labels];
-      if (_runFor !== recordingManager?.activeId) {
+      if (!labelStore.holds(_runFor) && _runFor) {   // another recording by now, or loading
         const entry = recordingManager.getById(_runFor);
         if (entry) recordingManager.update(_runFor, { annotations: fresh(entry.annotations || []) });
         recordingExplorer.render?.();
@@ -3555,7 +3563,7 @@ const birdnetPanel = new BirdNETPanel({
     }
     const _bnRecordingId = startedFor ?? recordingManager?.activeId ?? null;
     // Another recording was opened while BirdNET ran: the results belong to the one analysed.
-    if (_bnRecordingId && _bnRecordingId !== recordingManager?.activeId) {
+    if (_bnRecordingId && !labelStore.holds(_bnRecordingId)) {
       const entry = recordingManager.getById(_bnRecordingId);
       if (entry) {
         const add = labels.map((lbl) => ({ ...lbl, setId: birdnetSetId, recordingId: _bnRecordingId }));
@@ -3599,7 +3607,7 @@ const birdboxPanel = new BirdBoxPanel({
     const own = labels.map((lbl) => ({ ...lbl, setId, recordingId }));
     // Only the recording on screen has its labels in state.labels; another one (switched
     // away during detection) gets them in its stored entry
-    if (recordingId !== (recordingManager?.activeId || null)) {
+    if (recordingId ? !labelStore.holds(recordingId) : recordingManager?.activeId) {
       const entry = recordingId ? recordingManager.getById(recordingId) : null;
       if (!entry) return;
       const kept = (entry.annotations || []).filter((l) => l.setId !== setId);
@@ -4180,6 +4188,7 @@ let mountLibraryPanel = () => {};
 /** Spaces: a library part's panel (map, stats) became visible. */
 let libraryPartShown = (_part) => {};
 let libraryQuiet = () => {};
+let libraryForgetPictures = null;
 /** Spaces: the new-dataset dialog of the library (view bar "Save as dataset"). */
 let librarySaveAsDataset = () => {};
 /** Open a catalog row in Annotate (Ctrl K recordings); set where the library lives. */
@@ -4271,18 +4280,16 @@ async function markSimilarHits(hits, polarity) {
   const { newLabelId } = await import('../../app/annotation-sets.ts');
   saveCurrentAnnotationsIfNeeded();
   const entryOf = (path) => recordingManager.getAll().find((e) => e.path === path) || null;
-  const active = recordingManager.activeId;
   const byPath = hitLabels(hits, tpl, polarity, {
     setId: OWN_SOURCE_ID, layer: activeLayerId(state.labelSets), id: newLabelId,
-    existing: (path) => { const e = entryOf(path); return !e ? [] : e.id === active ? state.labels : (e.annotations || []); },
+    existing: (path) => { const e = entryOf(path); return e ? labelsOf(e) : []; },
   });
   const made = [];   // [entryId, ids]
   let n = 0;
   for (const [path, labels] of byPath) {
     let entry = entryOf(path);
     if (!entry) { entry = recordingManager.add(folderFileEntry(path, { pinned: false })); }
-    if (entry.id === active) labelStore.add(labels);
-    else recordingManager.update(entry.id, { annotations: [...(entry.annotations || []), ...labels] });
+    setLabelsOf(entry, [...labelsOf(entry), ...labels]);
     made.push([entry.id, new Set(labels.map((l) => l.id))]);
     n += labels.length;
   }
@@ -4295,11 +4302,8 @@ async function markSimilarHits(hits, polarity) {
   const msg = `${n} window${n === 1 ? '' : 's'} labelled ${polarity === 'absent' ? 'absent: ' : ''}${tpl.name} in ${recs} recording${recs === 1 ? '' : 's'}`;
   showUndoToast(msg, () => {
     for (const [id, ids] of made) {
-      if (id === recordingManager.activeId) labelStore.remove((l) => ids.has(l.id));
-      else {
-        const e = recordingManager.getAll().find((x) => x.id === id);
-        if (e) recordingManager.update(id, { annotations: (e.annotations || []).filter((l) => !ids.has(l.id)) });
-      }
+      const e = recordingManager.getById(id);
+      if (e) setLabelsOf(e, labelsOf(e).filter((l) => !ids.has(l.id)));
     }
     syncToPlayer();
     scheduleProjectAutosave();
@@ -4333,7 +4337,7 @@ function addFoundLabels(finds, origin) {
 function similarMarkOf(hit) {
   const e = recordingManager.getAll().find((x) => x.path === hit.path);
   if (!e) return null;
-  const all = e.id === recordingManager.activeId ? state.labels : (e.annotations || []);
+  const all = labelsOf(e);
   const own = all.find((l) => l.setId === OWN_SOURCE_ID
     && Math.min(l.end, hit.end) - Math.max(l.start, hit.start) >= 0.5 * (hit.end - hit.start));
   return own ? { name: own.label || own.scientificName || '?', absent: own.polarity === 'absent' } : null;
@@ -4367,6 +4371,7 @@ if (isLite()) {
   const closeLibrary = () => { libView?.dispose(); libView?.el.remove(); libView = null; void refreshLibraryPanel(); };
   libraryPartShown = (part) => libView?.partShown(part);
   libraryQuiet = () => libView?.quiet();
+  libraryForgetPictures = (ids) => libView?.forgetPictures(ids);
   librarySaveAsDataset = () => libView?.saveAsDataset();
   libraryOpenRow = async (row) => {
     const root = libRoot();
@@ -4377,9 +4382,11 @@ if (isLite()) {
   };
   /** The file of a catalog row, or null (load error shown) when its folder is not on this computer. */
   async function catalogRowPath(root, id) {
-    const path = await catalogApi.recordingPath(root, id);
+    let why = '';
+    // A recording on a server is fetched first (progress in the status line); that can fail.
+    const path = await catalogApi.recordingPath(root, id).catch((e) => { why = String(e?.message || e); return null; });
     if (!path) {
-      const msg = 'This recording\'s source folder is not located on this computer.';
+      const msg = why || 'This recording\'s source folder is not located on this computer.';
       showLoadError(msg, 'Cannot open');
       // The file label is not shown outside Annotate (e.g. Ctrl K from Browse): say it in a dialog there.
       if (spaces && spaces.active !== 'annotate') void appAlert(msg, { title: 'Cannot open' });
@@ -4490,7 +4497,7 @@ if (isLite()) {
     let audio = null;
     if (!entry || (!rel && !entry.audioUrl)) {
       let file = null;
-      try { file = rel ? await projectStore.readAudio(rel) : await readAudioPath(path); }
+      try { file = await fileReplacements.read(() => (rel ? projectStore.readAudio(rel) : readAudioPath(path))); }
       catch (e) { if (seq === _catalogOpenSeq) showLoadError(`Could not read ${path}: ${e?.message || e}`, 'Cannot open'); return; }
       if (seq !== _catalogOpenSeq) return;
       if (!file) { showLoadError(`File not found: ${path}`, 'Cannot open'); return; }
@@ -4587,22 +4594,13 @@ function labelsToSave() {
 }
 
 function saveCurrentAnnotationsIfNeeded() {
-  if (!recordingManager?.activeId) return;
-  // If the in-memory labels are already marked as belonging to the active
-  // entry, persist them (including the empty-array case when user cleared).
-  if (labelStore.entryId === recordingManager.activeId) {
-    recordingManager.saveAnnotations(labelsToSave());
-    scheduleProjectAutosave();   // saveAnnotations only updates the entry, not the project store
-    return;
-  }
-  // If we have labels in memory but they aren't marked as belonging to the
-  // active entry, assume they should be saved to the active entry and mark
-  // ownership to avoid future ambiguity.
-  if (Array.isArray(state.labels) && state.labels.length > 0) {
-    recordingManager.saveAnnotations(labelsToSave());
-    labelStore.claim(recordingManager.activeId);
-    scheduleProjectAutosave();
-  }
+  const activeId = recordingManager?.activeId;
+  const todo = labelsToStore(labelStore.entryId, labelsToSave(), activeId, recordingManager?.getActive()?.annotations, labelStore.savedEarly);
+  if (!todo) return;
+  recordingManager.saveAnnotations(todo.labels);
+  if (todo.claim) labelStore.claim(activeId);
+  else labelStore.savedEarly = todo.early;
+  scheduleProjectAutosave();   // saveAnnotations only updates the entry, not the project store
 }
 function _computeLockedIds() {
   return state.labels
@@ -4710,8 +4708,9 @@ async function loadFromArrayBuffer(arrayBuffer, filename = 'audio.wav', mimeType
   // Fixed lastModified keeps the WASM spectrogram cache key stable across re-downloads.
   // A decode error propagates to the caller (no loadUrl retry: it would decode the same bytes again).
   const file = new File([blob], filename, { type: mimeType, lastModified: 0 });
+  const epoch = _activations;
   await player.loadFile(file);
-  fileLabel.textContent = filename;
+  if (epoch === _activations) fileLabel.textContent = filename;
 }
 
 /**
@@ -4781,7 +4780,13 @@ function promoteXcAnnotationSets(labels, xcId) {
 }
 
 async function importXenoCantoLabels(xcId) {
+  const askedFor = recordingManager?.activeId ?? null, held = labelStore.holds(askedFor);
   const result = await xcPanel.importLabels(xcId, state.sampleRate);
+  if ((recordingManager?.activeId ?? null) !== askedFor || (held && !labelStore.holds(askedFor))) {
+    // Another recording is open by now, or this one is loading again: these are fetched again when it is shown.
+    if (askedFor && recordingManager.getById(askedFor)) recordingManager.update(askedFor, { needsXcImport: true });
+    return { xcId: result.xcId, imported: 0 };
+  }
   state.xcLabelPool = XenoCantoPanel.buildLabelPool(result);
   state.recordingMeta = result.recordingMeta || null;
   birdnetPanel.setLocationFromMeta(state.recordingMeta);
@@ -4838,8 +4843,12 @@ async function importXenoCantoLabels(xcId) {
 
   promoteXcAnnotationSets(result.labels, result.xcId);
 
-  if (recordingManager?.activeId) labelStore.load(result.labels, recordingManager.activeId);
-  else labelStore.replaceAll(result.labels);
+  // What is there already stays, e.g. drawn while these were fetched
+  const ids = new Set(result.labels.map((l) => l.id));
+  const active = recordingManager?.getActive();
+  const all = [...(active ? labelsOf(active) : state.labels).filter((l) => !ids.has(l.id)), ...result.labels];
+  if (active) setLabelsOf(active, all);   // while it loads they wait with it: on screen there is still other audio
+  else labelStore.replaceAll(all);
   relocalizeAllLabels();
   syncToPlayer();
   return { xcId: result.xcId, imported: result.labels.length };
@@ -5022,6 +5031,16 @@ async function loadXenoCanto(input) {
   _xcLoading = true;
   try { return await _loadXenoCanto(raw); } finally { _xcLoading = false; }
 }
+/** Downloaded, but another recording was opened meanwhile: that one stays, this one joins the list. */
+function listXcRecording({ xcId, audioUrl }) {
+  if (recordingManager.findByXcId(xcId)) return;
+  recordingManager.add({ xcId, filename: `XC${xcId}.mp3`, audioUrl: audioUrl || `https://xeno-canto.org/${xcId}/download`, isBlobUrl: false, needsXcImport: true });
+}
+/** The audio of a new recording is there: show its labels, which may have come while it loaded (import, drawn). */
+function showStoredLabels(entry) {
+  saveCurrentAnnotationsIfNeeded();
+  labelStore.load((entry.annotations || []).map((a) => ({ ...a })), entry.id);
+}
 async function _loadXenoCanto(raw) {
   // Deduplicate: if this XC ID is already in the session, just switch to it.
   // The canonical parser, so a link with a query string (…/1089065?ref=2) finds it too.
@@ -5036,11 +5055,13 @@ async function _loadXenoCanto(raw) {
   if (_prep.cancel) return false;
   xcLoadBtn.disabled = true;
   xcLoadBtn.textContent = '…';
+  let epoch = _activations;
   try {
     if (!await checkXcDuration(raw)) { xcLoadBtn.disabled = false; xcLoadBtn.textContent = 'Load'; return false; }
     const _xcp2 = makeXcProgress(raw);
     xcPanel.prefetchRecording(raw); // labels/metadata load in parallel with the audio
     const audio = await xcPanel.fetchAudio(raw, _xcp2.onStatus, _xcp2.onProgress);
+    if (epoch !== _activations) { listXcRecording(audio); return false; }   // another one was opened meanwhile
     _xcp2.decoding(audio.buffer.byteLength);
     currentXcId = audio.xcId;
     updateUrlXcId(audio.xcId);
@@ -5052,9 +5073,12 @@ async function _loadXenoCanto(raw) {
       audioUrl: audio.audioUrl || `https://xeno-canto.org/${audio.xcId}/download`,
       isBlobUrl: false,
     });
+    epoch = ++_activations;
+    labelStore.clear();
     recordingManager.setActive(_xcEntry.id);
-    labelStore.claim(_xcEntry.id);  // empty labels now belong to the new entry
     await loadFromArrayBuffer(audio.buffer, `XC${audio.xcId}.mp3`, 'audio/mpeg');
+    if (epoch !== _activations) { recordingManager.update(_xcEntry.id, { needsXcImport: true }); return false; }   // another one was opened meanwhile
+    showStoredLabels(_xcEntry);
     finishRecordingLoad(_prep);
     showXcNokeyModal();
     try {
@@ -5071,8 +5095,7 @@ async function _loadXenoCanto(raw) {
     recordingExplorer.render();
     return true;
   } catch (err) {
-    xcProgressDone();
-    player.hideLoadingOverlay();
+    if (epoch === _activations) { xcProgressDone(); player.hideLoadingOverlay(); }
     showXcError(err);
     return false;
   } finally {
@@ -5198,11 +5221,13 @@ async function autoLoadFromParams(p = new URLSearchParams(window.location.search
     if (_cur && (_cur.xcId || _cur.audioUrl || _cur.path)) await activateRecordingEntry(_cur);
     return;
   }
+  let epoch = _activations;
   try {
     if (!await checkXcDuration(xcid)) return;
     const _xcp3 = makeXcProgress(xcid);
     xcPanel.prefetchRecording(xcid); // labels/metadata load in parallel with the audio
     const audio = await xcPanel.fetchAudio(xcid, _xcp3.onStatus, _xcp3.onProgress);
+    if (epoch !== _activations) { listXcRecording(audio); return; }   // another one was opened meanwhile
     _xcp3.decoding(audio.buffer.byteLength);
     currentXcId = audio.xcId;
     updateUrlXcId(audio.xcId);
@@ -5213,9 +5238,11 @@ async function autoLoadFromParams(p = new URLSearchParams(window.location.search
       audioUrl: audio.audioUrl || `https://xeno-canto.org/${audio.xcId}/download`,
       isBlobUrl: false,
     });
+    epoch = ++_activations;
     recordingManager.setActive(_autoEntry.id);
-    labelStore.claim(_autoEntry.id);  // empty labels now belong to the new entry
     await loadFromArrayBuffer(audio.buffer, `XC${audio.xcId}.mp3`, 'audio/mpeg');
+    if (epoch !== _activations) { recordingManager.update(_autoEntry.id, { needsXcImport: true }); return; }   // another one was opened meanwhile
+    showStoredLabels(_autoEntry);
     finishRecordingLoad(_prep);
     showXcNokeyModal();
     try {
@@ -5229,8 +5256,7 @@ async function autoLoadFromParams(p = new URLSearchParams(window.location.search
       }
     }
   } catch (err) {
-    xcProgressDone();
-    player.hideLoadingOverlay();
+    if (epoch === _activations) { xcProgressDone(); player.hideLoadingOverlay(); }
     showXcError(err);
   }
 }
@@ -5320,12 +5346,22 @@ async function loadLocalAudioFile(file, extra = {}, { copyIntoProject = true } =
   syncToPlayer();
   // Set before loading: the 'ready' event reads it for the properties panel.
   fileLabel.textContent = file.name;
+  const epoch = ++_activations;
+  xcProgressDone();
   try {
     await player.loadFile(file);
   } catch (err) {
+    if (epoch !== _activations) return;
     fileInput.value = '';
     selectionMeta.textContent = `Could not load audio: ${err?.message || err}`;
     showLoadError(err?.message || err);
+    return;
+  }
+  if (epoch !== _activations) {
+    // Another recording was opened meanwhile: that one stays, the file joins the list
+    fileInput.value = '';
+    const later = recordingManager.add({ filename: file.name, audioUrl: URL.createObjectURL(file), isBlobUrl: true, ...extra });
+    if (copyIntoProject) await keepFileInProjectFolder(later, file);
     return;
   }
   // Clear any saved original when a new file is explicitly loaded by the user
@@ -5373,7 +5409,10 @@ async function loadDemoRecording() {
   updateUrlXcId(null);
   syncToPlayer();
   fileLabel.textContent = 'signavis-demo.wav';
+  const epoch = ++_activations;
+  xcProgressDone();
   await player.loadUrl('./samples/signavis-demo.wav');
+  if (epoch !== _activations) return;
   const _sampleEntry = recordingManager.add({
     filename: 'signavis-demo.wav',
     audioUrl: './samples/signavis-demo.wav',
@@ -6444,11 +6483,15 @@ function reviewSpace() {
       clips,
       autoplay: { get: () => prefs.get(REVIEW_AUTOPLAY_KEY) !== '0', set: (on) => { prefs.set(REVIEW_AUTOPLAY_KEY, on ? '1' : '0'); } },
       viewKey: () => JSON.stringify(f()),
-      badge: (open) => spaces?.setSpaceBadge?.('review', open ? (open > 999 ? `${Math.round(open / 1000)} k` : String(open)) : ''),
+      badge: reviewBadge,
     });
     return _reviewView;
   })();
   return _reviewViewP;
+}
+
+function reviewBadge(open) {
+  spaces?.setSpaceBadge?.('review', open ? (open > 999 ? `${Math.round(open / 1000)} k` : String(open)) : '');
 }
 
 /** The Review tab shows once the project has recordings (badge: open ones of the newest run in the view). */
@@ -6459,9 +6502,7 @@ async function checkReviewAvailable() {
     const { invoke } = await import('@tauri-apps/api/core');
     const runs = await invoke('review_runs', { projectRoot: catalogView.projectRoot, filter: catalogView.filter || {} });
     if (runs.length || catalogView.allTotal > 0) spaces.setAvailable('review');
-    if (!runs.length) return;
-    const open = runs[0].open;
-    spaces.setSpaceBadge?.('review', open ? (open > 999 ? `${Math.round(open / 1000)} k` : String(open)) : '');
+    reviewBadge(runs[0]?.open ?? 0);
   } catch (e) { console.warn('[review] runs', e); }
 }
 
@@ -6580,37 +6621,78 @@ async function writeCatalogLabels(add, what) {
   })().catch((e) => appAlert(`Could not undo: ${e?.message || e}`, { title: 'Import' })));
 }
 
-/** A run came or went: facets, suggestions in the editor, Review and the pages that offer runs. */
-function runsChangedInCatalog(deleted = null) {
+/** A run came or went: facets, suggestions in the editor, Review and the pages that offer runs. `replaced`: recordings whose files have other content now. */
+function runsChangedInCatalog(deleted = null, replaced = []) {
+  if (replaced.length) { fileReplacements.note(); libraryForgetPictures?.(replaced.map((r) => r.id)); }
   catalogView?.catalogChanged();
   void catalogView?.reload();
   if (deleted != null) reviewUndo.forgetRun(deleted);
-  // labels made from a deleted run no longer name its finds: the editor takes them anew
-  void (deleted != null ? reloadProjectRecordings() : refreshRunsFromCatalog());
+  void dropReplacedAudio(replaced).then(async (open) => { await reloadProjectRecordings(); await open?.(); });   // also own labels: those made from a deleted run no longer name its finds
   void checkReviewAvailable().then(() => _reviewView?.refresh());
 }
 
 /** Project recordings whose labels may have changed in the catalog: take its state into the editor. */
+let _reloadLater = null;
 async function reloadProjectRecordings() {
   if (!projectStore?.reloadFromCatalog) return;
-  saveCurrentAnnotationsIfNeeded();
-  const entries = recordingManager.getAll();
-  const fresh = await projectStore.reloadFromCatalog(entries.map(toProjectRecording)).catch(() => []);
+  clearTimeout(_reloadLater);
+  const store = projectStore;
+  let entries;
+  // What is edited while the catalog answers must not be lost: it is saved, and the catalog asked again.
+  const fresh = await readBetweenEdits(projectAutosaver, saveCurrentAnnotationsIfNeeded, (ready) => {
+    entries = recordingManager.getAll();
+    return store.reloadFromCatalog(entries.map(toProjectRecording), ready).catch(() => []);
+  });
+  if (!fresh) {
+    // edited all the time: once there is a pause
+    const later = () => { _reloadLater = setTimeout(() => {
+      if (projectStore !== store) return;
+      if (projectAutosaver?.hasUnsavedChanges) later(); else void reloadProjectRecordings();
+    }, 2000); };
+    clearTimeout(_reloadLater);
+    later();
+    return;
+  }
+  if (!fresh.some((got) => got && !got.same)) return;
   const isRun = (l) => String(l?.setId || '').startsWith('run:');
   entries.forEach((entry, i) => {
     const got = fresh[i];
-    if (!got) return;
+    if (!got || got.same) return;
     if (got.run && !state.labelSets.has(got.run.set.id)) state.labelSets.set(got.run.set.id, got.run.set);
-    const active = entry.id === recordingManager.activeId;
-    const list = active ? state.labels : (entry.annotations || []);
+    const list = labelsOf(entry);
     const others = list.filter((l) => !isOwnLabel(l) && !isRun(l));
     // own labels the catalog does not hold (file not known to it) stay as they are
-    const next = [...others, ...(got.own ?? list.filter(isOwnLabel)), ...(got.run?.labels ?? [])];
-    if (active) labelStore.replaceAll(next);
-    else recordingManager.update(entry.id, { annotations: next });
+    setLabelsOf(entry, [...others, ...(got.own ?? list.filter(isOwnLabel)), ...(got.run?.labels ?? [])]);
   });
   syncToPlayer();
   relocalizeAllLabels();
+}
+
+/**
+ * The old audio of these recordings is not used any more, before their new labels come: nothing may be measured on it.
+ * If one of them is on screen, gives what opens it anew.
+ */
+async function dropReplacedAudio(replaced) {
+  if (!replaced.length) return null;
+  const { outdatedAudio } = await import('../lite/server-link.ts');
+  const root = projectStore?.rootPath;
+  let open = null;
+  for (const { entry, id } of outdatedAudio(recordingManager.getAll(), replaced, (path) => (root ? projectRelativePath(root, path) : null))) {
+    const old = entry.audioUrl;
+    const shown = () => recordingManager.activeId === entry.id;
+    recordingManager.update(entry.id, { audioUrl: null, isBlobUrl: false });
+    if (shown()) {
+      player.unload();
+      for (const l of state.labels) invalidateBoxStats(l.id);
+      open = async () => {
+        if (!shown()) return;
+        // not there (server away): its labels stay, without audio, and the reason is shown
+        if (await openCatalogRecordingById?.(id)) selectionMeta.textContent = `${entry.filename}: the file was replaced on the server`;
+      };
+    }
+    URL.revokeObjectURL(old);
+  }
+  return open;
 }
 
 /** Double-click on a Review tile: the recording in Annotate, at the detection. */
@@ -6841,15 +6923,17 @@ function ensureJobs() {
   void installJobs(jobsAnchor).catch((e) => { jobsInstalled = false; console.warn('[jobs] not available:', e); });
 }
 async function installJobs(beforeEl) {
-  const [{ JobsChip, openRunDialog }, { chipText, endText, makesDetections }, { invoke }, { listen }] = await Promise.all([
+  const [{ JobsChip, openRunDialog }, { chipText, endText, makesDetections }, { invoke }, { listen }, { serverApi }, { changedCatalog, outdatedAudio, reportText, ServerJobs, worthSaying }] = await Promise.all([
     import('../../ui/components/jobs/jobs-chip.ts'), import('../lite/jobs.ts'),
     import('@tauri-apps/api/core'), import('@tauri-apps/api/event'),
+    import('../../infrastructure/tauri/serverApi.ts'), import('../lite/server-link.ts'),
   ]);
   const root = () => catalogView?.projectRoot;
+  const serverJobs = new ServerJobs((r) => serverApi.jobs(r), () => chip.refresh());
   const chip = new JobsChip({
-    list: () => invoke('jobs_list', { projectRoot: root() }),
-    cancel: (id) => invoke('jobs_cancel', { projectRoot: root(), id }),
-    errors: (id) => invoke('jobs_errors', { projectRoot: root(), id }),
+    list: async () => [...await invoke('jobs_list', { projectRoot: root() }), ...serverJobs.get(root())].sort((a, b) => b.createdAt - a.createdAt),
+    cancel: (j) => j.server ? serverApi.cancelJob(root(), j.server.link, j.id).then(() => serverJobs.refresh(root())) : invoke('jobs_cancel', { projectRoot: root(), id: j.id }),
+    errors: (j) => j.server ? serverApi.jobErrors(root(), j.server.link, j.id) : invoke('jobs_errors', { projectRoot: root(), id: j.id }),
   });
   beforeEl.parentElement?.insertBefore(chip.el, beforeEl);
   await listen('lite-jobs', ({ payload }) => {
@@ -6865,20 +6949,47 @@ async function installJobs(beforeEl) {
       runsChangedInCatalog();
     }
   });
+  // Copies of server projects: made in the background, or from the "SignaVis server" form.
+  const serverTrouble = new Map(), serverSaid = new Map();   // said once, not every few minutes
+  await serverApi.onSync((e) => {
+    if (e.projectRoot !== root() || !e.finished) return;
+    const key = `${e.projectRoot}\n${e.link}`;
+    if (e.error && serverTrouble.get(key) !== e.error) selectionMeta.textContent = `${e.name}: ${e.error}`;
+    serverTrouble.set(key, e.error);
+    if (e.report && !e.error) {   // after an error, what came before it still changed the catalog
+      const text = worthSaying(e.report) ? `${e.name}: ${reportText(e.report)}` : '';
+      if (text && (serverSaid.get(key) !== text || changedCatalog(e.report))) selectionMeta.textContent = text;
+      serverSaid.set(key, text);
+    }
+    if (changedCatalog(e.report)) runsChangedInCatalog(null, e.report.replaced);
+    void serverJobs.refresh(root());
+  });
+  await serverApi.onFile((e) => {
+    selectionMeta.textContent = e.finished ? (e.bytes ? `${e.name} is here` : `${e.name} could not be fetched`)
+      : `Fetching ${e.name} from the server · ${Math.round((e.bytes / Math.max(1, e.size)) * 100)} %`;
+  });
   runBirdnetOnView = async () => {
     const r = root();
     if (!r || !catalogView) return;
-    const status = await invoke('birdnet_model_status');
+    const [status, there] = await Promise.all([invoke('birdnet_model_status'), serverApi.count(r, catalogView.filter).catch(() => [])]);
     const label = catalogView.active?.name || (Object.keys(catalogView.filter || {}).length ? 'filtered view' : 'all recordings');
-    const params = await openRunDialog({
+    const choice = await openRunDialog({
       count: catalogView.total, label, modelPresent: status.present,
+      onServer: there.length ? { count: there.reduce((n, s) => n + s.count, 0), name: there.map((s) => s.name).join(', ') } : null,
       download: async (progress) => {
         const un = await listen('lite-birdnet-model', ({ payload }) => progress(payload.file, payload.total ? payload.bytes / payload.total : null));
         try { await invoke('birdnet_model_download'); } finally { un(); }
       },
     });
-    if (!params) return;
+    if (!choice) return;
+    const { params } = choice;
     try {
+      if (choice.where === 'server') {
+        const n = await serverApi.runBirdnet(r, catalogView.filter, label, params);
+        selectionMeta.textContent = `BirdNET queued on the server for ${n} recordings; results appear here as they are ready`;
+        void serverJobs.refresh(r);
+        return;
+      }
       await invoke('jobs_birdnet_start', { projectRoot: r, filter: catalogView.filter, label, params });
       selectionMeta.textContent = `BirdNET queued for ${catalogView.total} recordings`;
     } catch (e) { selectionMeta.textContent = `BirdNET: ${e?.message || e}`; }

@@ -6,7 +6,7 @@ class FakePath { constructor() { this.seg = []; } moveTo(x, y) { this.seg.push([
 globalThis.Path2D = FakePath;
 globalThis.document = { documentElement: {} };
 globalThis.getComputedStyle = () => ({ getPropertyValue: (n) => ({ '--color-accent': '#0284c7', '--color-danger': '#dc2626' })[n] ?? '' });
-globalThis.MutationObserver = class { observe() {} };
+globalThis.MutationObserver = class { observe() {} disconnect() {} };
 globalThis.requestAnimationFrame = () => 0;
 
 function fakeCanvas() {
@@ -115,4 +115,21 @@ test('band on: the filtered signal is drawn, clipping is still judged on the raw
     assert.ok(height(5, 40) < 0.2 * mid, `rumble half ${height(5, 40)}`);
     const red = amp.strokes.filter((st) => st.color === '#dc2626').flatMap((st) => st.seg).map((sg) => Math.floor(sg[1]));
     assert.ok(red.length && red.every((x) => x >= 39 && x <= 42), `clip marks from the raw signal: ${[...new Set(red)]}`);
+});
+
+test('a canvas that let go of its recording is not drawn again by a theme change, until there is a new one', async () => {
+    const { releaseThemeRedraw } = await import('../src/ui/components/waveform/waveform.ts');
+    const frames = [], before = globalThis.requestAnimationFrame;
+    globalThis.requestAnimationFrame = (f) => { frames.push(f); return 0; };
+    try {
+        const amp = await draw([0.1, 0.5, -0.5, 0.2], { scale: 'linear', reference: 'full', dbRange: 60, rms: false });
+        const redraw = amp._aw_themeRedraw, drawn = amp.strokes.length;
+        redraw();
+        releaseThemeRedraw(amp);
+        frames.forEach((f) => f());
+        redraw();
+        assert.equal(amp.strokes.length, drawn);
+        assert.equal(frames.length, 1);
+        assert.equal(amp.dataset.awThemeObserverInstalled, undefined);
+    } finally { globalThis.requestAnimationFrame = before; }
 });

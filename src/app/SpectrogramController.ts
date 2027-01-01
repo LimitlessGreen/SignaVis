@@ -239,6 +239,25 @@ export class SpectrogramController extends EventTarget {
         this.updateMaxFreqOptions(sampleRateHz);
     }
 
+    /** No recording: nothing to draw. */
+    clearAudio() {
+        this._generateSeq++;
+        this._tileManager?.dispose();
+        this._tileManager = null;
+        this._audioBuffer = null;
+        this._sourceFile = null;
+        this._sourcePath = null;
+        this._lastView = null;
+        this._externalMode = false;
+        this._externalImageConfig = null;
+        this._data = null;
+        this._nFrames = 0;
+        this._baseCanvas = null;
+        this._grayInfo = null;
+        this._spectralFeatures = null;
+        this._ridges = null;
+    }
+
     /** The buffer generate() works on (set by setAudio). */
     get currentAudio(): AudioBuffer | null { return this._audioBuffer ?? null; }
 

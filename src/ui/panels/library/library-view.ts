@@ -30,6 +30,7 @@ import { showContextMenu } from '../../components/context-menu/context-menu.ts';
 import { ImportDialog, bnlImportSummary, timeZones } from './import-dialog.ts';
 import { EntitiesDialog } from './entities-dialog.ts';
 import { ReceiveDialog } from './receive-dialog.ts';
+import { ServerDialog } from './server-dialog.ts';
 import { AddRecordings, type AddWay } from './add-recordings.ts';
 import { SelectionPanel } from './selection-panel.ts';
 import { StatsDialog } from './stats-dialog.ts';
@@ -38,8 +39,8 @@ import { ExpandedView } from './expanded-view.ts';
 import { DatasetDialog } from './dataset-dialog.ts';
 
 /** Origin of recordings: icon and description per source kind. */
-const SOURCE_ICON: Record<string, string> = { folder: '🗀', webdav: '☁', phones: '📱' };
-const SOURCE_KIND: Record<string, string> = { folder: 'Folder or ZIP', webdav: 'Online folder (WebDAV)', phones: 'Phones (BirdNET Live upload)' };
+const SOURCE_ICON: Record<string, string> = { folder: '🗀', webdav: '☁', phones: '📱', server: '🖧' };
+const SOURCE_KIND: Record<string, string> = { folder: 'Folder or ZIP', webdav: 'Online folder (WebDAV)', phones: 'Phones (BirdNET Live upload)', server: 'SignaVis server' };
 
 const esc = (s: unknown) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
 const ROW_H = 26;
@@ -79,8 +80,8 @@ const readStopped = new Set<string>();
 
 export interface LibraryViewOptions {
     projectRoot: string;
-    /** Open a recording (absolute path) in the editor. */
-    openRecording: (path: string, row: CatalogRow) => Promise<void> | void;
+    /** Open a recording in the editor; its absolute path, or one still looked up (null: none, already said). Of several asked for, the last one wins. */
+    openRecording: (path: string | Promise<string | null>, row: CatalogRow) => Promise<void> | void;
     /** Readable name of a detection class (eBird code or scientific name → common name), '' if unknown. */
     className?: (cls: string) => string;
     /** Overlay only: the user closed the library. */
@@ -187,7 +188,7 @@ export class LibraryView {
             <button class="btn btn--sm btn--ghost" data-act="open-entities" title="Sites, recorders and deployments: names, coordinates, habitat, model, merge duplicates">Sites &amp; recorders…</button>
             <button class="btn btn--sm btn--ghost" data-act="open-map" title="Sites, recordings with their own position (mobile, GPS), GPS tracks; filter by area">Map…</button>
             <button class="btn btn--sm btn--ghost" data-act="open-stats" title="Coverage per site and week, recorder gaps, files, labels, detections">Statistics…</button>
-            <button class="btn btn--sm btn--primary" data-act="open-import" title="From a folder or ZIP, a shared online folder, or straight from phones">+ Add<span class="lib-add-long"> recordings…</span></button>
+            <button class="btn btn--sm btn--primary" data-act="open-import" title="From a folder or ZIP, a shared online folder, phones, or a SignaVis server">+ Add<span class="lib-add-long"> recordings…</span></button>
             ${o.embedded ? '' : '<button class="btn btn--sm btn--ghost" data-act="close" title="Close (Esc)">✕</button>'}
           </header>
           <div class="lib-body">
@@ -300,6 +301,7 @@ export class LibraryView {
             if (p.error) this.#setStats(`Reading files stopped: ${p.error} (start it again to continue)`);
             if (!p.finished) { this.#renderIntegrity(); return; }
             void this.#loadIntegrity();
+            this.forgetPictures();   // those of files with other content are gone from the catalog
             // durations and embedded metadata are there now: table, statistics and fields show them
             if (this.#headersPending) { this.#v.catalogChanged(); void this.reload({ keepPicks: true }); }
         }).then((u) => { if (this.#disposed) u(); else this.#unlisten = u; }).catch(() => {});
@@ -375,6 +377,8 @@ export class LibraryView {
 
     dispose() {
         this.#disposed = true;
+        this.#hostDispose?.();
+        this.#hostDispose = null;
         if (this.#searchTimer) { clearTimeout(this.#searchTimer); this.#searchTimer = null; }
         this.#resizeObs?.disconnect();
         this.#resizeObs = null;
@@ -1138,6 +1142,16 @@ export class LibraryView {
         }
     }
 
+    /** Pictures asked for before this was counted up may show old content. */
+    #thumbsForgotten = 0;
+
+    /** The files of these recordings have other content now (without `ids`: of any). */
+    forgetPictures(ids: number[] | null = null) {
+        this.#thumbsForgotten++;
+        if (ids) for (const id of ids) this.#thumbs.delete(id); else this.#thumbs.clear();
+        this.#renderRows();
+    }
+
     /** Fetch thumbnails for the visible tiles, one batch at a time (scrolling replaces the wish list). */
     async #pumpThumbs() {
         if (this.#thumbBusy) return;
@@ -1147,8 +1161,8 @@ export class LibraryView {
                 const batch = this.#thumbWanted.filter((id) => !this.#thumbs.has(id)).slice(0, THUMB_BATCH);
                 if (!batch.length) break;
                 let res;
-                const spec = this.#spec;
-                const stale = () => spec.w !== this.#spec.w || spec.maxHz !== this.#spec.maxHz;   // size/range changed meanwhile
+                const spec = this.#spec, forgotten = this.#thumbsForgotten;
+                const stale = () => forgotten !== this.#thumbsForgotten || spec.w !== this.#spec.w || spec.maxHz !== this.#spec.maxHz;   // size, range or content changed meanwhile
                 try {
                     res = await catalogApi.thumbs(this.#o.projectRoot, batch, spec);
                     if (stale()) continue;
@@ -1175,11 +1189,13 @@ export class LibraryView {
         const row = this.#v.rows[i];
         if (!row) return;
         this.#v.select(i);
-        const path = await catalogApi.recordingPath(this.#o.projectRoot, row.id);
-        if (!path) {
-            this.#setStats('This recording\'s source folder is not located on this computer.');
-            return;
-        }
+        // the large preview covers the line above the list
+        const say = (text: string) => { this.#setStats(text); this.#expand.note(row, text); };
+        // Not awaited here: a file on a server takes a while, and another recording may be opened meanwhile.
+        const path = catalogApi.recordingPath(this.#o.projectRoot, row.id).then((p) => {
+            if (!p) say('This recording\'s source folder is not located on this computer.');
+            return p || null;
+        }, (e) => { say(`Cannot open: ${(e as Error)?.message || e}`); return null; });   // on a server that cannot be reached
         await this.#o.openRecording(path, row);
     }
 
@@ -1356,6 +1372,7 @@ export class LibraryView {
 
     #onAddWay(w: AddWay) {
         if (w.kind === 'phones') { this.#showReceive(); return; }
+        if (w.kind === 'server') { this.showServers(); return; }
         let path = w.kind === 'folder' ? w.path : undefined;
         if (path && /\.zip$/i.test(path)) {
             // A session ZIP of BirdNET Live: its folder is the source (other session ZIPs there come along).
@@ -1391,6 +1408,13 @@ export class LibraryView {
 
     /** "Phones": receive BirdNET Live uploads, invite phones (mockup S5). */
     showPhones() { this.#showReceive(); }
+
+    /** Projects of SignaVis servers: connect one, see how far their copies are. */
+    showServers() {
+        const dlg = new ServerDialog({ projectRoot: this.#o.projectRoot });
+        this.#showHost('SignaVis server', dlg.el);
+        this.#hostDispose = () => dlg.dispose();
+    }
 
     #showReceive() {
         const dlg = new ReceiveDialog({

@@ -130,17 +130,18 @@ fn wav_chunks(path: &Path) -> std::io::Result<Vec<(String, String)>> {
     Ok(out)
 }
 
-/// Recordings of a root whose header has not been read yet: (recording id, relative path).
-/// Recordings whose header is still to be read (present files, no earlier read error).
+/// Recordings whose header is still to be read (present files, no earlier read error; those of a server are read there).
 pub const PENDING_HEADERS_SQL: &str = "SELECT COUNT(*) FROM recording r JOIN asset a ON a.id = r.asset_id WHERE r.sample_rate IS NULL AND a.status != 'missing'
+    AND a.root_id NOT IN (SELECT root_id FROM server_root)
     AND NOT EXISTS (SELECT 1 FROM meta m WHERE m.recording_id = r.id AND m.key = 'header:error')";
 
+/// Recordings of a root whose header has not been read yet: (recording id, relative path).
 pub fn header_todo(cat: &Catalog, root_id: i64) -> Result<Vec<(i64, String)>> {
-    let mut st = cat.conn.prepare(
+    let mut st = cat.conn.prepare(&format!(
         "SELECT r.id, a.rel_path FROM recording r JOIN asset a ON a.id = r.asset_id
-         WHERE a.root_id = ?1 AND r.sample_rate IS NULL AND a.status != 'missing'
+         WHERE a.root_id = ?1 AND r.sample_rate IS NULL AND a.status != 'missing' AND {}
            AND NOT EXISTS (SELECT 1 FROM meta m WHERE m.recording_id = r.id AND m.key = 'header:error')
-         ORDER BY a.rel_path")?;
+         ORDER BY a.rel_path", crate::server::LOCAL_ONLY))?;
     let v = st.query_map([root_id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<std::result::Result<_, _>>()?;
     Ok(v)
 }

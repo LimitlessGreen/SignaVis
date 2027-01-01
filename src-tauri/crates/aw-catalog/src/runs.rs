@@ -75,14 +75,64 @@ pub fn ensure_run(cat: &Catalog, spec: &RunSpec) -> Result<i64> {
     Ok(cat.conn.last_insert_rowid())
 }
 
-/// Of `ids`, those the run has not processed yet (order kept).
+/// Whether results of a run with these parameters depend on where and when the recording was made.
+fn uses_geo(kind: &str, params_json: Option<&str>) -> bool {
+    kind == "inference" && params_json.and_then(|p| serde_json::from_str::<serde_json::Value>(p).ok()).is_some_and(|p| p.get("geo").is_some_and(|g| !g.is_null()))
+}
+
+/// Of `ids`, those the run has not processed yet (order kept). With the location filter also those
+/// that have moved since: their results left out other species than they would now.
 pub fn uncovered(cat: &Catalog, run_id: i64, ids: &[i64]) -> Result<Vec<i64>> {
-    let mut st = cat.conn.prepare_cached("SELECT 1 FROM run_coverage WHERE run_id = ?1 AND recording_id = ?2")?;
+    let geo = cat.conn.query_row("SELECT kind, params_json FROM run WHERE id = ?1", [run_id], |r| Ok(uses_geo(&r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?.as_deref()))).optional()?.unwrap_or(false);
+    let mut st = cat.conn.prepare_cached("SELECT place FROM run_coverage WHERE run_id = ?1 AND recording_id = ?2")?;
     let mut out = Vec::new();
     for &id in ids {
-        if !st.exists(params![run_id, id])? { out.push(id); }
+        let done = match st.query_row(params![run_id, id], |r| r.get::<_, Option<String>>(0)).optional()? {
+            None => false,
+            Some(Some(then)) if geo => target(cat, id)?.is_none_or(|t| t.place() == then),
+            Some(_) => true,
+        };
+        if !done { out.push(id); }
     }
     Ok(out)
+}
+
+/// Coverage of the runs with the location filter: run, recording, the place it was computed for, the place now.
+fn geo_coverage(conn: &rusqlite::Connection, mut each: impl FnMut(i64, i64, Option<String>, String) -> Result<()>) -> Result<()> {
+    let runs: Vec<(i64, String, Option<String>)> = conn.prepare("SELECT id, kind, params_json FROM run")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<std::result::Result<_, _>>()?;
+    let mut st = conn.prepare(
+        "SELECT r.id, r.start_ms, r.local_offset_min, COALESCE(r.lat, s.lat), COALESCE(r.lon, s.lon), c.place
+         FROM run_coverage c JOIN recording r ON r.id = c.recording_id LEFT JOIN site s ON s.id = r.site_id WHERE c.run_id = ?1")?;
+    for (run, ..) in runs.iter().filter(|(_, kind, p)| uses_geo(kind, p.as_deref())) {
+        let mut rows = st.query([run])?;
+        while let Some(r) = rows.next()? {
+            let t = RecTarget { id: r.get(0)?, start_ms: r.get(1)?, local_offset_min: r.get(2)?, lat: r.get(3)?, lon: r.get(4)? };
+            each(*run, t.id, r.get(5)?, t.place())?;
+        }
+    }
+    Ok(())
+}
+
+/// How many recordings have results from a location filter that was set to another place or week than
+/// they have now. The results stay until BirdNET runs again.
+pub fn moved_since(cat: &Catalog) -> Result<usize> {
+    let mut moved = std::collections::HashSet::new();
+    geo_coverage(&cat.conn, |_, rec, then, now| { if then.is_some_and(|t| t != now) { moved.insert(rec); } Ok(()) })?;
+    Ok(moved.len())
+}
+
+/// Coverage from before places were noted: take today's, so that later changes show.
+pub(crate) fn backfill_places(conn: &rusqlite::Connection) -> Result<()> {
+    let mut rows = Vec::new();
+    geo_coverage(conn, |run, rec, _, now| { rows.push((run, rec, now)); Ok(()) })?;
+    let tx = conn.unchecked_transaction()?;
+    {
+        let mut st = tx.prepare("UPDATE run_coverage SET place = ?3 WHERE run_id = ?1 AND recording_id = ?2")?;
+        for r in rows { st.execute(r)?; }
+    }
+    tx.commit()?;
+    Ok(())
 }
 
 /// What a run needs to know about a recording: its start (for the geo week) and position
@@ -95,6 +145,18 @@ pub struct RecTarget {
     pub local_offset_min: Option<i64>,
     pub lat: Option<f64>,
     pub lon: Option<f64>,
+}
+
+impl RecTarget {
+    /// What the location filter sees of the recording: position to about 100 m and BirdNET's week of the
+    /// year (four per month; 0: no date). Empty without a position: nothing is filtered then.
+    pub fn place(&self) -> String {
+        use chrono::Datelike;
+        let (Some(lat), Some(lon)) = (self.lat, self.lon) else { return String::new() };
+        let week = self.start_ms.and_then(|s| chrono::DateTime::from_timestamp_millis(s + self.local_offset_min.unwrap_or(0) * 60_000))
+            .map_or(0, |d| d.month0() * 4 + (d.day0() / 7).min(3) + 1);
+        format!("{} {} {week}", (lat * 1000.0).round() as i64, (lon * 1000.0).round() as i64)
+    }
 }
 
 pub fn target(cat: &Catalog, id: i64) -> Result<Option<RecTarget>> {
@@ -133,23 +195,37 @@ pub(crate) fn drop_detections(conn: &rusqlite::Connection, run_id: i64, recordin
 
 pub(crate) fn mark_covered(conn: &rusqlite::Connection, run_id: i64, recording_id: i64) -> Result<()> {
     conn.execute("INSERT INTO run_coverage(run_id, recording_id, done_at) VALUES (?1, ?2, ?3)
-                  ON CONFLICT(run_id, recording_id) DO UPDATE SET done_at = excluded.done_at", params![run_id, recording_id, now_ms()])?;
+                  ON CONFLICT(run_id, recording_id) DO UPDATE SET done_at = excluded.done_at, server_done_at = NULL, place = NULL", params![run_id, recording_id, now_ms()])?;
     Ok(())
 }
 
 /// Replace the run's detections for one recording and mark it covered (one transaction:
 /// an interrupted job never leaves half a recording).
-pub fn store_results(cat: &mut Catalog, run_id: i64, recording_id: i64, dets: &[Det]) -> Result<()> {
+pub fn store_results(cat: &mut Catalog, run_id: i64, recording_id: i64, dets: &[Det]) -> Result<()> { store_results_at(cat, run_id, recording_id, dets, None) }
+
+/// The same for a run with the location filter. `place`: [`RecTarget::place`] it was set to; read before
+/// computing, the recording may have moved in the meantime.
+pub fn store_results_at(cat: &mut Catalog, run_id: i64, recording_id: i64, dets: &[Det], place: Option<&str>) -> Result<()> {
     let tx = cat.conn.transaction()?;
-    let last = last_detection_id(&tx)?;
+    put_results(&tx, run_id, recording_id, dets, place, None)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// The same within a transaction. `server_done_at`: copied from a server, which finished it then.
+pub(crate) fn put_results(tx: &rusqlite::Connection, run_id: i64, recording_id: i64, dets: &[Det], place: Option<&str>, server_done_at: Option<i64>) -> Result<()> {
+    let last = last_detection_id(tx)?;
     {
         let mut ins = tx.prepare_cached(
             "INSERT INTO detection(run_id, recording_id, t0, t1, f0, f1, class, score) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)")?;
         for d in dets { ins.execute(params![run_id, recording_id, d.t0, d.t1, d.f0, d.f1, d.class, d.score])?; }
     }
-    drop_detections(&tx, run_id, recording_id, last)?;
-    mark_covered(&tx, run_id, recording_id)?;
-    tx.commit()?;
+    drop_detections(tx, run_id, recording_id, last)?;
+    mark_covered(tx, run_id, recording_id)?;
+    if place.is_some() { tx.prepare_cached("UPDATE run_coverage SET place = ?3 WHERE run_id = ?1 AND recording_id = ?2")?.execute(params![run_id, recording_id, place])?; }
+    if server_done_at.is_some() {
+        tx.prepare_cached("UPDATE run_coverage SET done_at = ?3, server_done_at = ?3 WHERE run_id = ?1 AND recording_id = ?2")?.execute(params![run_id, recording_id, server_done_at])?;
+    }
     Ok(())
 }
 
@@ -380,6 +456,44 @@ mod tests {
         let t2 = target(&cat, r2).unwrap().unwrap();
         assert_eq!((t2.lat, t2.lon), (Some(1.0), Some(2.0)));
     }
+
+    /// The location filter leaves species out by place and week: results of another place are not final.
+    #[test]
+    fn moved_recordings_are_computed_again_with_the_location_filter() {
+        use crate::entities::{SiteFields, save_site};
+        let mut cat = Catalog::open_in_memory().unwrap();
+        let at = |lat, lon| SiteFields { name: "S".into(), lat, lon, ..Default::default() };
+        let site = save_site(&cat, None, &at(Some(52.0), Some(8.0))).unwrap();
+        let (r1, r2) = (rec(&cat), rec(&cat));
+        cat.conn.execute("UPDATE recording SET site_id = ?1", [site]).unwrap();
+        cat.conn.execute("UPDATE recording SET lat = 47.0, lon = 11.0 WHERE id = ?1", [r2]).unwrap();   // has its own position
+        let p = BirdnetParams::default();
+        let geo = ensure_run(&cat, &p.spec("m", true)).unwrap();
+        let all = ensure_run(&cat, &BirdnetParams { use_geo: false, ..p }.spec("m", true)).unwrap();
+        for r in [r1, r2] {
+            let place = target(&cat, r).unwrap().unwrap().place();
+            store_results_at(&mut cat, geo, r, &[], Some(&place)).unwrap();
+            store_results(&mut cat, all, r, &[]).unwrap();
+        }
+        let todo = |cat: &Catalog, run| uncovered(cat, run, &[r1, r2]).unwrap();
+        assert!(todo(&cat, geo).is_empty());
+        save_site(&cat, Some(site), &at(Some(52.0002), Some(8.0))).unwrap();
+        assert!(todo(&cat, geo).is_empty(), "20 m make no difference");
+        save_site(&cat, Some(site), &at(Some(53.0), Some(8.0))).unwrap();
+        assert_eq!((todo(&cat, geo), todo(&cat, all), moved_since(&cat).unwrap()), (vec![r1], vec![], 1));
+        save_site(&cat, Some(site), &at(None, None)).unwrap();
+        assert_eq!(todo(&cat, geo), vec![r1]);
+        save_site(&cat, Some(site), &at(Some(52.0), Some(8.0))).unwrap();
+        assert_eq!((todo(&cat, geo), moved_since(&cat).unwrap()), (vec![], 0), "back again: the results hold");
+        cat.conn.execute("UPDATE recording SET start_ms = 90 * 86400000 WHERE id = ?1", [r2]).unwrap();
+        assert_eq!(todo(&cat, geo), vec![r2], "another week");
+        // from before places were noted
+        cat.conn.execute("UPDATE run_coverage SET place = NULL", []).unwrap();
+        assert!(todo(&cat, geo).is_empty());
+        backfill_places(&cat.conn).unwrap();
+        save_site(&cat, Some(site), &at(Some(53.0), Some(8.0))).unwrap();
+        assert_eq!((todo(&cat, geo), todo(&cat, all)), (vec![r1], vec![]));
+    }
 }
 
 #[cfg(test)]
@@ -418,5 +532,59 @@ mod fk_tests {
         let left: (i64, i64, i64, Option<i64>) = cat.conn.query_row("SELECT (SELECT COUNT(*) FROM run), (SELECT COUNT(*) FROM call_measure), (SELECT COUNT(*) FROM label), run_id FROM label",
             [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap();
         assert_eq!(left, (0, 1, 1, None));
+    }
+
+    /// A label names the detection it came from (`det:<id>` in the editor): the id must never become another detection.
+    #[test]
+    fn ids_of_removed_detections_do_not_come_back() {
+        let mut cat = Catalog::open_in_memory().unwrap();
+        cat.conn.execute("INSERT INTO recording(uid, source) VALUES ('r', 'url')", []).unwrap();
+        let rec = cat.conn.last_insert_rowid();
+        let find = |cat: &mut Catalog, model: &str, class: &str| -> (i64, i64) {
+            let run = ensure_run(cat, &RunSpec { kind: "detector".into(), model: model.into(), model_version: None, params_json: "{}".into() }).unwrap();
+            store_results(cat, run, rec, &[Det { t0: 0.0, t1: 3.0, f0: None, f1: None, class: class.into(), score: 0.5 }]).unwrap();
+            (run, cat.conn.query_row("SELECT id FROM detection WHERE run_id = ?1", [run], |r| r.get(0)).unwrap())
+        };
+        let (run, owl) = find(&mut cat, "a", "owl");
+        delete_run(&mut cat, run).unwrap();
+        let (_, wren) = find(&mut cat, "b", "wren");
+        assert_ne!(owl, wren);
+    }
+
+    #[test]
+    fn older_catalogs_stop_reusing_ids_as_well() {
+        let dir = std::env::temp_dir().join(format!("aw-det-ids-{}", crate::new_uid()));
+        let file = dir.join("catalog.sqlite");
+        {
+            let cat = Catalog::open(&file).unwrap();
+            cat.conn.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE detection;
+                CREATE TABLE detection (id INTEGER PRIMARY KEY, run_id INTEGER NOT NULL REFERENCES run(id) ON DELETE CASCADE,
+                    recording_id INTEGER NOT NULL REFERENCES recording(id) ON DELETE CASCADE, t0 REAL NOT NULL, t1 REAL NOT NULL, f0 REAL, f1 REAL,
+                    class TEXT NOT NULL, score REAL NOT NULL, review TEXT);
+                INSERT INTO recording(id, uid, source) VALUES (1, 'r', 'url');
+                INSERT INTO run(id, uid, kind, model, status, created_at) VALUES (1, 'u', 'detector', 'm', 'open', 0);
+                INSERT INTO detection VALUES (7, 1, 1, 0, 3, NULL, NULL, 'owl', 0.5, 'unsure');
+                INSERT INTO label_set(id, uid, name, kind, created_at, updated_at) VALUES (1, 'own', 'Mine', 'annotation', 0, 0);
+                INSERT INTO label(uid, label_set_id, recording_id, t0, t1, class, polarity, source, run_id, detection_id, extra_json, created_at, updated_at) VALUES
+                    ('a', 1, 1, 0, 3, 'owl', 'present', 'accepted', 1, 7, '{\"adoptedFrom\":{\"id\":\"det:7\"}}', 0, 0),
+                    ('b', 1, 1, 3, 6, 'owl', 'present', 'accepted', NULL, NULL, '{\"adoptedFrom\":{\"id\":\"det:90\"}}', 0, 0),
+                    ('c', 1, 1, 3, 6, 'owl', 'present', 'accepted', NULL, NULL, '{\"adoptedFrom\":{\"id\":null}}', 0, 0),
+                    ('d', 1, 1, 3, 6, 'owl', 'present', 'manual', NULL, NULL, NULL, 0, 0);").unwrap();
+        }
+        for _ in 0..2 {   // the second time there is nothing left to do
+            let cat = Catalog::open(&file).unwrap();
+            let kept: (i64, String, String, i64) = cat.conn.query_row("SELECT d.id, d.class, d.review, l.detection_id FROM detection d JOIN label l ON l.uid = 'a'", [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap();
+            assert_eq!(kept, (7, "owl".into(), "unsure".into(), 7));
+            let n: (i64, i64, i64) = cat.conn.query_row("SELECT (SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND tbl_name = 'detection'),
+                (SELECT COUNT(*) FROM pragma_foreign_key_check), (SELECT foreign_keys FROM pragma_foreign_keys)", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+            assert_eq!(n, (2, 0, 1));
+            assert_eq!(crate::count(&cat, "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'detection'").unwrap(), 1, "measurements still go with their detection");
+        }
+        let mut cat = Catalog::open(&file).unwrap();
+        store_results(&mut cat, 1, 1, &[Det { t0: 0.0, t1: 3.0, f0: None, f1: None, class: "wren".into(), score: 0.5 }]).unwrap();
+        let id: i64 = cat.conn.query_row("SELECT id FROM detection", [], |r| r.get(0)).unwrap();
+        assert_eq!(id, 91, "labels still name detections up to 90");
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

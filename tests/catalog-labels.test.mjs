@@ -50,7 +50,9 @@ function fakeShell({ catalog = true, refuse = [] } = {}) {
             }
             case 'catalog_labels_put': return args.items.map((it) => {
                 if (refuse.includes(it.rec.absPath)) return false;
-                labels.set(it.rec.absPath, it.labels);
+                const at = it.rec.absPath;
+                const kept = (labels.get(at) || []).filter((l) => !it.remove.includes(l.uid)).map((l) => it.labels.find((x) => x.uid === l.uid) ?? l);
+                labels.set(at, [...kept, ...it.labels.filter((l) => !kept.some((x) => x.uid === l.uid))]);
                 return true;
             });
             default: throw new Error(`unknown command ${cmd}`);
@@ -78,19 +80,44 @@ test('recRef: project file, outside file, XC', () => {
     assert.deepEqual(recRef({ source: 'xc', path: null, xcId: 'XC1', url: null }, '/p'), { source: 'xc', absPath: null, xcId: 'XC1', url: null });
 });
 
-test('changedItems sends only what differs, an emptied recording as empty list', () => {
+test('changedItems sends only what differs, label by label', () => {
     const p = project([['r1', 'a.wav', [own('a', 0)]], ['r2', 'b.wav', []], ['r3', 'c.wav', [birdnet('n')]]]);
     assert.deepEqual(changedItems(p, '/p', new Map()).map((i) => i.recordingId), ['r1']);
     const known = new Map([['r1', JSON.stringify([own('a', 0)])], ['r2', JSON.stringify([own('z', 0)])]]);
     const items = changedItems(p, '/p', known);
-    assert.deepEqual(items.map((i) => [i.recordingId, i.labels.length]), [['r2', 0]]);
+    assert.deepEqual(items.map((i) => [i.recordingId, i.labels.length, i.remove]), [['r2', 0, ['z']]]);
+    const q = project([['r1', 'a.wav', [own('a', 0), own('b', 2), own('c', 3)]]]);
+    const [it] = changedItems(q, '/p', new Map([['r1', JSON.stringify([own('a', 0), own('b', 1), own('d', 9)])]]));
+    assert.deepEqual([it.labels.map((l) => l.uid), it.remove, it.own.length], [['b', 'c'], ['d'], 3]);
+    assert.deepEqual(changedItems(q, '/p', new Map([['r1', JSON.stringify(it.own)]]), null, new Set(['r1'])).map((i) => i.labels.length), [3], 'sent again on request');
 });
 
-test('mergeOwn: labels still in the file win for their recording', () => {
+test('store: saving leaves labels alone that came to the catalog from elsewhere', async () => {
+    const shell = fakeShell();
+    const store = new NativeProjectStore('/p', { invoke: shell.invoke, catalogLabels: true });
+    const p = project([['r1', 'a.wav', [own('a', 0), own('b', 1), own('c', 2)]]]);
+    await store.saveProject(p);
+    // another person: adds x, moves b, removes c
+    const theirs = toRow(own('b', 7));
+    shell.labels.set('/p/a.wav', [toRow(own('a', 0)), theirs, toRow(own('x', 5))]);
+    // here meanwhile, without having seen any of it: a is moved, n is new
+    p.recordings[0].annotations = [own('a', 4), own('b', 1), own('c', 2), own('n', 9)];
+    await store.saveProject(p);
+    assert.deepEqual(shell.labels.get('/p/a.wav').map((r) => [r.uid, r.t0]), [['a', 4], ['b', 7], ['x', 5], ['n', 9]]);
+    const at = (ready) => store.reloadFromCatalog(p.recordings, ready);
+    assert.equal(await at(() => false), null, 'the editor was edited meanwhile');
+    await store.saveProject(p);
+    assert.equal(shell.labels.get('/p/a.wav').length, 4, 'an answer not taken over does not count as known');
+    const [got] = await at();
+    assert.deepEqual([got.same, got.own.map((l) => l.id)], [false, ['a', 'b', 'x', 'n']]);
+    assert.equal((await at())[0].same, true);
+});
+
+test('mergeOwn: labels still in the file win over the same ones in the catalog, the others stay', () => {
     const p = project([['r1', 'a.wav', [own('file', 0)]], ['r2', 'b.wav', [birdnet('n')]]]);
-    const { project: m, fromFile } = mergeOwn(p, [[toRow(own('cat', 0))], [toRow(own('cat2', 1))]]);
+    const { project: m, fromFile } = mergeOwn(p, [[toRow(own('cat', 0)), toRow(own('file', 5))], [toRow(own('cat2', 1))]]);
     assert.deepEqual(fromFile, ['r1']);
-    assert.deepEqual(m.recordings[0].annotations.map((a) => a.id), ['file']);
+    assert.deepEqual(m.recordings[0].annotations.map((a) => [a.id, a.start]), [['file', 0], ['cat', 0]]);
     assert.deepEqual(m.recordings[1].annotations.map((a) => a.id), ['n', 'cat2']);
 });
 
@@ -167,6 +194,28 @@ test('runs: newest run shows as a BirdNET set, reviews go to the catalog, nothin
     shell.reviews.length = 0;
     await store.saveProject(p);
     assert.deepEqual(shell.reviews, [], 'unchanged reviews are not sent again');
+});
+
+test('runs: the same run with other or fewer finds is news to the editor', async () => {
+    const shell = fakeShell();
+    const det = (id) => ({ id, t0: id, t1: id + 3, f0: null, f1: null, class: 'Strix aluco', score: 0.9, review: null });
+    const computed = (...ids) => shell.runs.set('/p/a.wav', { runUid: 'r1', kind: 'inference', model: 'BirdNET V3.0', paramsJson: null, createdAt: 1, dets: ids.map(det) });
+    computed(1, 2, 3);
+    await new NativeProjectStore('/p', { invoke: shell.invoke }).saveProject(project([['r1', 'a.wav', []]]));
+    const store = new NativeProjectStore('/p', { invoke: shell.invoke, catalogLabels: true });
+    const p = await store.loadProject();
+    const at = async () => { const [got] = await store.reloadFromCatalog(p.recordings); return [got.same, got.run.labels.map((l) => l.id)]; };
+    assert.deepEqual(await at(), [true, ['det:1', 'det:2', 'det:3']]);
+    computed(4, 5, 6);
+    assert.deepEqual(await at(), [false, ['det:4', 'det:5', 'det:6']]);
+    computed(4);
+    assert.deepEqual(await at(), [false, ['det:4']]);
+    shell.runs.get('/p/a.wav').dets[0].class = 'Asio otus';   // a group was renamed: nothing else changes
+    assert.deepEqual(await at(), [false, ['det:4']]);
+    assert.deepEqual(await at(), [true, ['det:4']]);
+    computed();
+    assert.deepEqual(await at(), [false, []]);
+    assert.deepEqual(await at(), [true, []]);
 });
 
 test('runs: editor results are stored as a run, project BirdNET sets move on request', async () => {

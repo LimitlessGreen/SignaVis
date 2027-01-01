@@ -199,3 +199,13 @@ test('MockAudioEngine: destroy clears audioBuffer and stops playing', async () =
     assert.equal(engine.audioBuffer, null);
     assert.equal(engine.isPlaying(), false);
 });
+
+test('MockAudioEngine: a file still being read does not come back after unload', async () => {
+    const engine = new MockAudioEngine();
+    let go;
+    const loading = engine.loadFromFile({ name: 'a.wav', arrayBuffer: () => new Promise((r) => { go = r; }) });
+    engine.unload();
+    go(new ArrayBuffer(8));
+    await assert.rejects(loading, /opened meanwhile/);
+    assert.equal(engine.audioBuffer, null);
+});

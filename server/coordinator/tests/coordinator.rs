@@ -440,6 +440,19 @@ async fn a_new_position_of_a_site_drops_what_the_location_filter_decided() {
     for r in recs(&t) { s.deliver(&t, r, 1).await; }
     s.birdnet(p, json!({})).await;
     assert_eq!(recs(&s.claim("w1", "M").await).len(), 2, "only that site is computed again");
+
+    // single fields; what is left out stays, null clears, coordinates only as a pair
+    let patch = async |body: Value| s.call(&s.user, Method::PATCH, &format!("/sites/{site}"), body).await;
+    let (_, v) = patch(json!({"notes": "pond"})).await;
+    assert_eq!((v["lat"].as_f64(), v["notes"].as_str()), (Some(47.0), Some("pond")));
+    for bad in [json!({"lat": 1.0}), json!({"lat": 1.0, "lon": null}), json!({"lat": 91.0, "lon": 1.0}), json!({"name": "x"})] { assert!(patch(bad.clone()).await.0.is_client_error(), "{bad}"); }
+    assert_eq!(patch(json!({"notes": "x", "was": {"notes": "lake"}})).await.0, 409);
+    let (_, v) = patch(json!({"notes": null, "was": {"notes": "pond", "lat": 47.0, "elevation": null}})).await;
+    assert_eq!((v["notes"].clone(), v["lat"].as_f64()), (Value::Null, Some(47.0)));
+    s.lose_leases().await;
+    patch(json!({"lat": null, "lon": null})).await;
+    let t = s.claim("w1", "M").await;
+    assert!(recs(&t).iter().any(|r| r["lat"].is_null()), "{t}");
     s.done().await;
 }
 
@@ -478,5 +491,396 @@ async fn lost_leases_count_against_the_recording_they_were_lost_at() {
     s.lose_leases().await;
     for _ in 0..2 { s.claim("w1", "M").await; s.lose_leases().await; }
     assert_eq!(s.get(&format!("/jobs/{job}/errors")).await[0]["recording"], next["id"]);
+    s.done().await;
+}
+
+// ── A client with a copy (SignaVis Lite) ──────────────────────────────────
+
+/// What Lite does over HTTP, with the code that Lite uses.
+struct LiteClient { base: String, token: String, http: Client, rt: tokio::runtime::Handle }
+impl LiteClient {
+    fn send(&self, r: reqwest::RequestBuilder) -> aw_catalog::Result<Vec<u8>> {
+        self.rt.block_on(async { Ok(r.bearer_auth(&self.token).send().await?.error_for_status()?.bytes().await?.to_vec()) })
+    }
+}
+impl aw_catalog::server::Remote for LiteClient {
+    fn get(&self, path: &str) -> aw_catalog::Result<Vec<u8>> { self.send(self.http.get(format!("{}{path}", self.base))) }
+    fn post(&self, path: &str, body: &Value) -> aw_catalog::Result<Vec<u8>> { self.send(self.http.post(format!("{}{path}", self.base)).json(body)) }
+    fn patch(&self, path: &str, body: &Value) -> aw_catalog::Result<Vec<u8>> { self.send(self.http.patch(format!("{}{path}", self.base)).json(body)) }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_keeps_a_copy() {
+    use aw_catalog::{Catalog, server};
+    use std::sync::{Arc, Mutex, atomic::AtomicBool};
+    let Some(s) = server().await else { return };
+    let (p, root) = s.project(5).await;
+    let remote = Arc::new(LiteClient { base: s.base.clone(), token: s.user.clone(), http: s.http.clone(), rt: tokio::runtime::Handle::current() });
+    let cat = Arc::new(Mutex::new(Catalog::open_in_memory().unwrap()));
+    let state: server::State = serde_json::from_value(s.get(&format!("/projects/{p}/state")).await).unwrap();
+    let link = server::connect(&cat.lock().unwrap(), &s.base, &state, None, "m").unwrap();
+    let copy = || {
+        let (cat, remote, dir) = (cat.clone(), remote.clone(), s.data.join("lite"));
+        async move {
+            tokio::task::spawn_blocking(move || server::Sync { cat: &cat, link, remote: &*remote, project_dir: &dir, machine: "m", cancel: &AtomicBool::new(false) }.run(&mut |_| {}).unwrap()).await.unwrap()
+        }
+    };
+    let get = |sql: &str| cat.lock().unwrap().conn.query_row(sql, [], |r| r.get::<_, String>(0)).unwrap();
+
+    let r = copy().await;
+    assert_eq!((r.new, r.results), (5, 0));
+    // the list in parts: what one part says is what the ids in it are
+    let blocks = s.get(&format!("/projects/{p}/recordings/blocks")).await;
+    assert_eq!((blocks[0][0].clone(), blocks[0][1].clone()), (json!(0), s.get(&format!("/projects/{p}/state")).await["recordings"].clone()));
+    let all = s.get(&format!("/projects/{p}/recordings")).await;
+    assert_eq!(s.get(&format!("/projects/{p}/recordings?before={}", all[2]["id"])).await.as_array().unwrap().len(), 2);
+    assert_eq!(get("SELECT group_concat(x) FROM (SELECT s.name || ' ' || r.duration_s || ' ' || r.start_ms x FROM recording r JOIN site s ON s.id = r.site_id ORDER BY r.start_ms LIMIT 2)"),
+        "S1 1.0 1714518000000,S2 1.0 1714518060000");
+    assert!(copy().await.is_empty());
+
+    // results come as they are delivered, also of recordings without a find
+    let job = s.birdnet(p, json!({})).await;
+    let task = s.claim("w1", "BirdNET").await;
+    for (i, r) in recs(&task).iter().take(3).enumerate() { assert_eq!(s.deliver(&task, r, i).await, StatusCode::NO_CONTENT); }
+    let r = copy().await;
+    assert_eq!((r.new + r.changed, r.results, r.detections, r.open_jobs), (0, 3, 3, 1));
+    for (i, r) in recs(&task).iter().skip(3).enumerate() { assert_eq!(s.deliver(&task, r, i).await, StatusCode::NO_CONTENT); }
+    let r = copy().await;
+    assert_eq!((r.results, r.detections, r.open_jobs), (2, 1, 0));
+    assert_eq!(s.get(&format!("/jobs/{job}")).await["status"], "done");
+    // the key of the run is the one Lite computes for the same settings: it will not compute them again
+    let spec = aw_catalog::runs::BirdnetParams::default().spec("BirdNET", true);
+    {
+        let c = cat.lock().unwrap();
+        let run = aw_catalog::runs::ensure_run(&c, &spec).unwrap();
+        let all: Vec<i64> = c.conn.prepare("SELECT id FROM recording").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+        assert_eq!((aw_catalog::runs::list_runs(&c).unwrap().len(), aw_catalog::runs::uncovered(&c, run, &all).unwrap().len()), (1, 0));
+    }
+
+    // a new position of a site drops the results made with it; a file with other content its own; a file goes
+    let site = s.get(&format!("/projects/{p}/sites")).await[1]["id"].clone();
+    s.ok(&s.user, Method::PATCH, &format!("/sites/{site}"), json!({"lat": 51.9, "lon": 8.7})).await;
+    s.write("rec/S1/20240501_000000.wav", 2.0);
+    std::fs::remove_file(s.data.join("rec/S1/20240501_000200.wav")).unwrap();
+    s.scan(&root).await;
+    let r = copy().await;
+    assert_eq!((r.new, r.changed, r.missing, r.dropped), (0, 1, 1, 2), "{r:?}");
+    assert_eq!(get("SELECT group_concat(name || ':' || COALESCE(lat, '-')) FROM (SELECT name, lat FROM site ORDER BY name)"), "S1:-,S2:51.9");
+    assert_eq!(get("SELECT CAST(COUNT(*) AS TEXT) FROM run_coverage"), "2", "changed: 1, new position: 2 of 5; the missing file keeps its own");
+    assert!(copy().await.is_empty());
+
+    // a position set in Lite goes to the server, which drops what the location filter decided there
+    s.birdnet(p, json!({})).await;
+    let task = s.claim("w1", "BirdNET").await;
+    for r in recs(&task) { s.deliver(&task, r, 0).await; }
+    copy().await;
+    let run: i64 = get("SELECT CAST(id AS TEXT) FROM run").parse().unwrap();
+    let todo = || { let c = cat.lock().unwrap(); let all: Vec<i64> = c.conn.prepare("SELECT r.id FROM recording r JOIN asset a ON a.id = r.asset_id WHERE a.status = 'ok'").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect(); aw_catalog::runs::uncovered(&c, run, &all).unwrap().len() };
+    assert_eq!(todo(), 0, "places are noted alike on both sides");
+    cat.lock().unwrap().conn.execute("UPDATE site SET lat = 48.0, lon = 11.0, notes = 'ridge' WHERE name = 'S2'", []).unwrap();
+    assert_eq!(todo(), 2);
+    let r = copy().await;
+    assert_eq!((r.sites_sent, r.dropped, r.notes.len()), (1, 2, 0), "{r:?}");
+    let there = s.get(&format!("/projects/{p}/sites")).await[1].clone();
+    assert_eq!((there["lat"].as_f64(), there["notes"].as_str()), (Some(48.0), Some("ridge")));
+    assert!(copy().await.is_empty());
+    s.done().await;
+}
+
+/// A Lite project of one person, connected to the server.
+struct Person { cat: std::sync::Arc<std::sync::Mutex<aw_catalog::Catalog>>, link: i64, remote: std::sync::Arc<LiteClient>, dir: PathBuf }
+impl Person {
+    async fn new(s: &Server, project: i64, name: &str) -> Person {
+        let cat = aw_catalog::Catalog::open_in_memory().unwrap();
+        let state: aw_catalog::server::State = serde_json::from_value(s.get(&format!("/projects/{project}/state")).await).unwrap();
+        let link = aw_catalog::server::connect(&cat, &s.base, &state, None, "m").unwrap();
+        aw_catalog::server::share_labels(&cat, link, true).unwrap();
+        let remote = LiteClient { base: s.base.clone(), token: s.user.clone(), http: s.http.clone(), rt: tokio::runtime::Handle::current() };
+        Person { cat: std::sync::Arc::new(std::sync::Mutex::new(cat)), link, remote: std::sync::Arc::new(remote), dir: s.data.join(name) }
+    }
+    async fn go(&self, only_labels: bool) -> aw_catalog::server::Report {
+        let (cat, link, remote, dir) = (self.cat.clone(), self.link, self.remote.clone(), self.dir.clone());
+        tokio::task::spawn_blocking(move || {
+            let sync = aw_catalog::server::Sync { cat: &cat, link, remote: &*remote, project_dir: &dir, machine: "m", cancel: &std::sync::atomic::AtomicBool::new(false) };
+            if only_labels { sync.labels(&mut |_| {}) } else { sync.run(&mut |_| {}) }.unwrap()
+        }).await.unwrap()
+    }
+    async fn sync(&self) -> aw_catalog::server::Report { self.go(false).await }
+    fn sql(&self, sql: &str) { self.cat.lock().unwrap().conn.execute_batch(sql).unwrap(); }
+    fn get<T: rusqlite::types::FromSql>(&self, sql: &str) -> T { self.cat.lock().unwrap().conn.query_row(sql, [], |r| r.get(0)).unwrap() }
+    /// Own labels: uid, start, class, polarity.
+    fn labels(&self) -> String { self.get("SELECT COALESCE(group_concat(uid || ' ' || t0 || ' ' || class || ' ' || polarity, ', '), '') FROM (SELECT * FROM label ORDER BY uid)") }
+    /// As the editor and Review write them. `det`: decide about the detection of this start in the first recording.
+    fn label(&self, uid: &str, t0: f64, class: &str, det: Option<(f64, &str)>) {
+        let mut c = self.cat.lock().unwrap();
+        let rec: i64 = c.conn.query_row("SELECT MIN(recording_id) FROM server_recording", [], |r| r.get(0)).unwrap();
+        let id: Option<i64> = det.map(|d| c.conn.query_row("SELECT id FROM detection WHERE recording_id = ?1 AND t0 = ?2", rusqlite::params![rec, d.0], |r| r.get(0)).unwrap());
+        let polarity = det.map_or("present", |d| d.1);
+        let extra = json!({"id": uid, "label": "in my language", "scientificName": class, "start": t0, "adoptedFrom": id.map(|i| json!({"id": format!("det:{i}")}))});
+        aw_catalog::labels::remove_labels(&mut c, &[uid.to_string()]).unwrap();
+        let row = aw_catalog::labels::LabelRow { uid: uid.into(), t0, t1: t0 + 3.0, f0: None, f1: None, class: class.into(), polarity: polarity.into(), source: "manual".into(),
+            layer: Some("default".into()), annotator: None, run_id: None, detection_id: id, extra_json: extra.to_string() };
+        let reviews: Vec<_> = id.into_iter().map(|i| (i, (polarity == "absent").then(|| "rejected".to_string()))).collect();
+        aw_catalog::labels::apply_review(&mut c, "own", "Mine", &[], &[(rec, row)], &reviews).unwrap();
+    }
+    fn remove(&self, uid: &str) { aw_catalog::labels::remove_labels(&mut self.cat.lock().unwrap(), &[uid.to_string()]).unwrap(); }
+}
+
+/// Something happens here while the server is sent labels.
+struct Meanwhile<F> { to: std::sync::Arc<LiteClient>, then: F }
+impl<F: Fn()> aw_catalog::server::Remote for Meanwhile<F> {
+    fn get(&self, path: &str) -> aw_catalog::Result<Vec<u8>> { self.to.get(path) }
+    fn post(&self, path: &str, body: &Value) -> aw_catalog::Result<Vec<u8>> { let r = self.to.post(path, body); (self.then)(); r }
+    fn patch(&self, path: &str, body: &Value) -> aw_catalog::Result<Vec<u8>> { self.to.patch(path, body) }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn people_share_their_labels() {
+    let Some(s) = server().await else { return };
+    let (p, root) = s.project(2).await;
+    let (ann, ben) = (Person::new(&s, p, "ann").await, Person::new(&s, p, "ben").await);
+    ann.sync().await;
+    ben.sync().await;
+    s.birdnet(p, json!({})).await;
+    let task = s.claim("w1", "BirdNET").await;
+    for r in recs(&task) { s.deliver(&task, r, 3).await; }
+    ann.sync().await;
+
+    // Ben gets the labels before the detections they decide about
+    ann.label("a1", 0.30000000000000004, "Parus major", None);
+    ann.label("a2", 0.0, "Strix aluco", Some((0.0, "present")));
+    ann.label("a3", 1.0, "Strix aluco", Some((1.0, "absent")));
+    assert_eq!(ann.go(true).await.labels_sent, 3);
+    let r = ben.go(true).await;
+    assert_eq!((r.labels_received, r.labels_tied), (3, 0));
+    let all = "a1 0.3 Parus major present, a2 0.0 Strix aluco present, a3 1.0 Strix aluco absent";
+    assert_eq!((ben.labels(), ann.labels()), (all.into(), all.into()));
+    assert_eq!(ben.get::<f64>("SELECT t0 FROM label WHERE uid = 'a1'"), 0.30000000000000004);
+    let r = ben.sync().await;
+    assert_eq!((r.detections, r.labels_tied), (6, 2));
+    assert_eq!(ben.get::<String>("SELECT group_concat(d.t0 || COALESCE(d.review, '-') || (l.extra_json LIKE '%\"det:' || d.id || '\"%'), ' ') FROM (SELECT * FROM label ORDER BY uid) l JOIN detection d ON d.id = l.detection_id"), "0.0-1 1.0rejected1");
+    assert_eq!(ben.get::<String>("SELECT json_extract(extra_json, '$.label') FROM label WHERE uid = 'a1'"), "Parus major", "not in Ann's language");
+    for who in [&ann, &ben, &ann, &ben] { let r = who.sync().await; assert!(r.is_empty(), "nothing goes back and forth: {r:?}"); }
+
+    // Ben opens the recording: the editor measures the labels, which is no change
+    ben.sql("UPDATE label SET extra_json = json_set(extra_json, '$.snr', 3.5, '$.measure', json('{\"v\": 2}')), updated_at = updated_at + 1");
+    let r = ben.sync().await;
+    assert!(r.is_empty(), "{r:?}");
+    // the measurements stay as long as the box is the same
+    let snr = "SELECT group_concat(uid || COALESCE(json_extract(extra_json, '$.snr') || json_extract(extra_json, '$.measure.v'), '-'), ' ') FROM (SELECT * FROM label ORDER BY uid)";
+    ann.sql("UPDATE label SET annotator = 'Ann', updated_at = updated_at + 1 WHERE uid = 'a2'");
+    ann.sync().await;
+    assert_eq!(ben.sync().await.labels_received, 1);
+    assert_eq!(ben.get::<String>(snr), "a13.52 a23.52 a33.52");
+
+    // the same label changed by both: the first one holds, and the second one hears of it
+    ben.label("a1", 5.0, "Parus major", None);
+    ann.label("a1", 7.0, "Parus major", None);
+    assert_eq!(ben.sync().await.labels_sent, 1);
+    let r = ann.sync().await;
+    assert_eq!((r.labels_received, r.labels_sent, r.notes.len()), (1, 0, 1), "{r:?}");
+    assert_eq!(ann.get::<String>("SELECT t0 || json_extract(extra_json, '$.label') FROM label WHERE uid = 'a1'"), "5.0in my language", "her own name for the species stays");
+    // deleted by one, changed by the other: it stays, whoever comes first
+    ann.remove("a1");
+    ben.label("a1", 6.0, "Parus major", None);
+    ann.sync().await;
+    let r = ben.sync().await;
+    assert_eq!((r.labels_sent, r.notes.len()), (1, 0), "{r:?}");
+    ann.sync().await;
+    assert_eq!(ann.get::<f64>("SELECT t0 FROM label WHERE uid = 'a1'"), 6.0);
+    ben.label("a1", 8.0, "Parus major", None);
+    ben.sync().await;
+    ann.remove("a1");
+    ann.sync().await;
+    assert_eq!(ann.get::<f64>("SELECT t0 FROM label WHERE uid = 'a1'"), 8.0);
+    // deleted for good; the rejected find is open again
+    ann.remove("a1");
+    ann.remove("a3");
+    assert_eq!(ann.sync().await.labels_sent, 2);
+    assert_eq!(ben.sync().await.labels_received, 2);
+    assert_eq!((ben.labels().as_str(), ben.get::<i64>("SELECT COUNT(*) FROM detection WHERE review IS NOT NULL")), ("a2 0.0 Strix aluco present", 0));
+
+    // both decide about the same find: one label is enough
+    ann.label("a4", 2.0, "Strix aluco", Some((2.0, "present")));
+    ben.label("b4", 2.0, "Strix aluco", Some((2.0, "present")));
+    ann.label("a5", 1.0, "Strix aluco", Some((1.0, "absent")));
+    ben.label("b5", 1.0, "Strix aluco", Some((1.0, "present")));
+    ann.sync().await;
+    let r = ben.sync().await;
+    assert!(r.notes.len() == 1 && r.notes[0].starts_with("1 label "), "only the one they do not agree on: {:?}", r.notes);
+    ann.sync().await;
+    let all = "a2 0.0 Strix aluco present, a4 2.0 Strix aluco present, a5 1.0 Strix aluco absent";
+    assert_eq!((ben.labels(), ann.labels()), (all.into(), all.into()));
+    assert_eq!(ben.get::<i64>("SELECT COUNT(*) FROM detection WHERE review = 'rejected'"), 1);
+
+    // the run computed again: labels keep their finds, and nobody has to hear of it
+    ben.sql("UPDATE run_coverage SET server_done_at = 1; UPDATE server_run SET stamp = NULL");
+    let r = ben.sync().await;
+    assert_eq!((r.results, r.labels_tied, r.labels_sent), (2, 3, 0), "{r:?}");
+
+    // Ben deletes the run: his labels stay and lose their finds, which is no change either; connected again, he gets both back
+    {
+        let mut c = ben.cat.lock().unwrap();
+        let run = c.conn.query_row("SELECT id FROM run", [], |r| r.get(0)).unwrap();
+        aw_catalog::runs::delete_run(&mut c, run).unwrap();
+        c.conn.execute("UPDATE label SET updated_at = updated_at + 1", []).unwrap();
+    }
+    let r = ben.sync().await;
+    assert!(r.is_empty(), "{r:?}");
+    let state: aw_catalog::server::State = serde_json::from_value(s.get(&format!("/projects/{p}/state")).await).unwrap();
+    aw_catalog::server::connect(&ben.cat.lock().unwrap(), &s.base, &state, None, "m").unwrap();
+    let r = ben.sync().await;
+    assert_eq!((r.results, r.labels_tied, r.labels_sent), (2, 3, 0), "{r:?}");
+
+    // a new recording with a label reaches Ben with the labels first
+    s.write("rec/S1/20240503_000000.wav", 1.0);
+    s.scan(&root).await;
+    ann.sync().await;
+    ann.sql("UPDATE label SET recording_id = (SELECT MAX(recording_id) FROM server_recording), updated_at = updated_at + 1 WHERE uid = 'a4'");
+    ann.go(true).await;
+    assert_eq!(ben.go(true).await.labels_received, 0);
+    assert_eq!(ben.sync().await.labels_received, 1);
+    assert_eq!(ben.get::<i64>("SELECT recording_id = (SELECT MAX(recording_id) FROM server_recording) FROM label WHERE uid = 'a4'"), 1);
+
+    // recordings removed here take their labels along, but only here
+    ben.sql("DELETE FROM recording");
+    let r = ben.go(true).await;
+    assert_eq!((r.labels_sent, ben.labels().as_str()), (0, ""));
+    assert!(ann.sync().await.is_empty());
+    // connected again, everything is back
+    let state: aw_catalog::server::State = serde_json::from_value(s.get(&format!("/projects/{p}/state")).await).unwrap();
+    aw_catalog::server::connect(&ben.cat.lock().unwrap(), &s.base, &state, None, "m").unwrap();
+    ben.sync().await;
+    assert_eq!(ben.labels(), ann.labels());
+
+    // sharing switched off: nothing leaves, nothing comes
+    aw_catalog::server::share_labels(&ben.cat.lock().unwrap(), ben.link, false).unwrap();
+    ben.label("b9", 9.0, "Parus major", None);
+    ann.label("a9", 9.0, "Parus major", None);
+    assert_eq!((ben.sync().await.labels_sent, ann.sync().await.labels_received), (0, 0));
+    assert!(!ben.labels().contains("a9"));
+    s.done().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn shared_labels_follow_what_happens_in_between() {
+    let Some(s) = server().await else { return };
+    let (p, _) = s.project(1).await;
+    let (ann, ben) = (Person::new(&s, p, "ann").await, Person::new(&s, p, "ben").await);
+    s.birdnet(p, json!({})).await;
+    let task = s.claim("w1", "BirdNET").await;
+    for r in recs(&task) { s.deliver(&task, r, 3).await; }
+    ann.sync().await;
+    ben.sync().await;
+
+    // a rejection is moved to another find: the first one is open again, unless someone else rejects it, too
+    let rejected = "SELECT COALESCE(group_concat(t0, ' '), '') FROM (SELECT t0 FROM detection WHERE review = 'rejected' ORDER BY t0)";
+    ann.label("a1", 0.0, "Strix aluco", Some((0.0, "absent")));
+    ann.sync().await;
+    ben.sync().await;
+    assert_eq!(ben.get::<String>(rejected), "0.0");
+    ann.label("a1", 1.0, "Strix aluco", Some((1.0, "absent")));
+    ann.sync().await;
+    ben.sync().await;
+    assert_eq!(ben.get::<String>(rejected), "1.0");
+    ben.sql("INSERT INTO label(uid, label_set_id, recording_id, t0, t1, class, polarity, source, layer, detection_id, created_at, updated_at)
+             SELECT 'other', label_set_id, recording_id, t0, t1, class, polarity, source, 'second', detection_id, 1, 1 FROM label WHERE uid = 'a1'");
+    ann.remove("a1");
+    ann.sync().await;
+    ben.sync().await;
+    assert_eq!(ben.get::<String>(rejected), "1.0", "the other label still says so");
+    // someone accepts it on another layer: it stays rejected, also when that is taken back
+    ann.label("a3", 1.0, "Strix aluco", Some((1.0, "present")));
+    ann.sync().await;
+    ben.sync().await;
+    assert!(ben.labels().contains("a3 1.0 Strix aluco present"), "{}", ben.labels());
+    assert_eq!(ben.get::<String>(rejected), "1.0");
+    ann.remove("a3");
+    ann.sync().await;
+    ben.sync().await;
+    assert_eq!(ben.get::<String>(rejected), "1.0");
+    ben.remove("other");
+    ben.sync().await;
+    ann.sync().await;
+
+    // deleted here while it is sent: nobody keeps it
+    assert!(ann.sync().await.is_empty());
+    ann.label("a2", 2.0, "Parus major", None);
+    let (cat, link, dir) = (ann.cat.clone(), ann.link, ann.dir.clone());
+    let once = std::sync::Once::new();
+    let gone = ann.cat.clone();
+    let remote = Meanwhile { to: ann.remote.clone(), then: move || once.call_once(|| { aw_catalog::labels::remove_labels(&mut gone.lock().unwrap(), &["a2".to_string()]).unwrap(); }) };
+    tokio::task::spawn_blocking(move || {
+        aw_catalog::server::Sync { cat: &cat, link, remote: &remote, project_dir: &dir, machine: "m", cancel: &std::sync::atomic::AtomicBool::new(false) }.labels(&mut |_| {}).unwrap()
+    }).await.unwrap();
+    ben.sync().await;
+    ann.sync().await;
+    assert_eq!((ann.labels().as_str(), ben.labels().as_str()), ("", ""));
+    s.done().await;
+}
+
+#[tokio::test]
+async fn changes_of_labels_are_counted_and_checked() {
+    let Some(s) = server().await else { return };
+    let (p, _) = s.project(1).await;
+    let rec = s.get(&format!("/projects/{p}/recordings")).await[0]["id"].clone();
+    let label = |t0: f64| json!({"recording": rec, "t0": t0, "t1": t0 + 1.0, "class": "x", "polarity": "present", "source": "manual", "extra": {"n": 0.1, "o": {"b": 1, "a": 2}}});
+    let send = async |changes: Value| s.ok(&s.user, Method::POST, &format!("/projects/{p}/labels"), json!({"changes": changes})).await;
+    let one = async |uid: &str, base: Value, l: Value| send(json!([{"uid": uid, "base": base, "createdAt": 5, "label": l}])).await[0].clone();
+    assert_eq!(one("a", Value::Null, label(1.0)).await["rev"], 1);
+    assert_eq!(one("a", Value::Null, label(1.0)).await["rev"], 1, "sent again because the answer was lost");
+    let r = one("a", Value::Null, label(2.0)).await;
+    assert_eq!((r["rev"].clone(), r["other"]["rev"].clone(), r["other"]["by"].clone()), (Value::Null, json!(1), json!("u")));
+    assert_eq!(one("a", json!(1), label(2.0)).await["rev"], 2);
+    assert_eq!(one("a", json!(1), Value::Null).await["other"]["label"]["t0"].as_f64(), Some(2.0), "not deleted: changed since");
+    assert_eq!(one("a", json!(2), Value::Null).await["rev"], 3);
+    assert_eq!(one("a", json!(1), Value::Null).await["rev"], 3);
+    assert_eq!(one("a", json!(2), label(4.0)).await["rev"], 4, "an edit beats a deletion");
+    // what is wrong with one does not hold up the others
+    let mut bad = [label(1.0), label(1.0), label(1.0), label(1.0), label(1.0)];
+    bad[0]["recording"] = json!(999); bad[1]["polarity"] = json!("maybe"); bad[2]["t1"] = json!(0.5); bad[3]["extra"] = json!({"x": "\u{0}"}); bad[4]["class"] = json!("x\u{0}");
+    let mut v: Vec<Value> = bad.into_iter().enumerate().map(|(i, l)| json!({"uid": format!("bad{i}"), "createdAt": 5, "label": l})).collect();
+    v.push(json!({"uid": "\u{0}", "createdAt": 5, "label": label(1.0)}));
+    v.push(json!({"uid": "good", "createdAt": 5, "label": label(1.0)}));
+    let r = send(json!(v)).await;
+    assert!(r.as_array().unwrap()[..6].iter().all(|a| a["error"].is_string() && a["rev"].is_null()), "{r}");
+    assert_eq!(r[6]["rev"], 5);
+    let all = s.get(&format!("/projects/{p}/labels?after=3")).await;
+    assert_eq!(all.as_array().unwrap().iter().map(|r| r["rev"].as_i64().unwrap()).collect::<Vec<_>>(), [4, 5]);
+    assert_eq!(all[1]["label"]["extra"], json!({"n": 0.1, "o": {"a": 2, "b": 1}}));
+    assert_eq!(s.call(&s.worker, Method::GET, &format!("/projects/{p}/labels"), Value::Null).await.0, 403);
+    // many at once: nobody who follows the numbers misses one
+    let writers = (0..8).map(|w| { let (http, base, user, l) = (s.http.clone(), s.base.clone(), s.user.clone(), label(1.0)); tokio::spawn(async move {
+        for i in 0..20 { http.post(format!("{base}/projects/{p}/labels")).bearer_auth(&user).json(&json!({"changes": [{"uid": format!("w{w}-{i}"), "createdAt": 5, "label": l}]})).send().await.unwrap().error_for_status().unwrap(); }
+    }) }).collect::<Vec<_>>();
+    let (mut after, mut seen) = (5, 0);
+    while seen < 160 {
+        let r = s.get(&format!("/projects/{p}/labels?after={after}")).await;
+        for x in r.as_array().unwrap() { assert_eq!(x["rev"], after + 1); after += 1; seen += 1; }
+    }
+    for w in writers { w.await.unwrap(); }
+    s.done().await;
+}
+
+#[tokio::test]
+async fn pieces_of_a_recording_without_the_file() {
+    let Some(s) = server().await else { return };
+    let (p, _) = s.project(1).await;
+    let id = s.get(&format!("/projects/{p}/recordings")).await[0]["id"].clone();
+    let get = |path: String, token: String| { let r = s.http.get(format!("{}/recordings/{id}/{path}", s.base)).bearer_auth(token); async move { r.send().await.unwrap() } };
+    let wav = get("clip?t0=0.25&t1=0.75".into(), s.user.clone()).await;
+    assert_eq!((wav.status(), wav.headers()["content-type"].to_str().unwrap()), (StatusCode::OK, "audio/wav"));
+    assert_eq!(wav.bytes().await.unwrap().len(), 44 + 4000 * 2);
+    for part in ["", "&t0=0&t1=0.5"] {
+        let pic = get(format!("picture?w=40&h=20&maxHz=12000{part}"), s.user.clone()).await;
+        assert_eq!((pic.status(), pic.headers()["x-width"].to_str().unwrap(), pic.headers()["x-max-hz"].to_str().unwrap()), (StatusCode::OK, "40", "4000"));
+        assert_eq!(pic.bytes().await.unwrap().len(), 800);
+    }
+    for bad in ["clip?t0=1&t1=1", "clip?t0=NaN&t1=1", "picture?w=40&h=20&maxHz=12000&t0=0", "picture?w=40&h=20&maxHz=12000&t0=0&t1=9999"] {
+        assert_eq!(get(bad.into(), s.user.clone()).await.status(), StatusCode::BAD_REQUEST, "{bad}");
+    }
+    assert_eq!(get("clip?t0=0&t1=1".into(), s.worker.clone()).await.status(), StatusCode::FORBIDDEN);
+    std::fs::write(s.data.join("rec/S1/20240501_000000.wav"), b"no audio").unwrap();
+    assert_eq!(get("clip?t0=0&t1=1".into(), s.user.clone()).await.status(), StatusCode::UNPROCESSABLE_ENTITY);
     s.done().await;
 }

@@ -10,11 +10,11 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Kind { Folder, Webdav, Phones }
+pub enum Kind { Folder, Webdav, Phones, Server }
 
 impl Kind {
     pub fn as_str(self) -> &'static str {
-        match self { Kind::Folder => "folder", Kind::Webdav => "webdav", Kind::Phones => "phones" }
+        match self { Kind::Folder => "folder", Kind::Webdav => "webdav", Kind::Phones => "phones", Kind::Server => "server" }
     }
 }
 

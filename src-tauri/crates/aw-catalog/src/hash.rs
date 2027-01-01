@@ -75,7 +75,7 @@ pub struct HashReport { pub hashed: usize, pub failed: Vec<String>, pub cancelle
 /// Present assets of a root without a hash of `kind`: (asset id, relative path).
 pub fn hash_todo(cat: &Catalog, root_id: i64, kind: HashKind) -> Result<Vec<(i64, String)>> {
     let mut st = cat.conn.prepare(&format!(
-        "SELECT id, rel_path FROM asset WHERE root_id = ?1 AND {} IS NULL AND status != 'missing' ORDER BY rel_path", kind.column()))?;
+        "SELECT id, rel_path FROM asset WHERE root_id = ?1 AND {} IS NULL AND status != 'missing' AND {} ORDER BY rel_path", kind.column(), crate::server::LOCAL_ONLY))?;
     let v = st.query_map([root_id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<std::result::Result<_, _>>()?;
     Ok(v)
 }
@@ -642,7 +642,7 @@ mod tests {
 
     #[test]
     fn duplicate_paths_may_contain_newlines() {
-        let mut cat = Catalog::open_in_memory().unwrap();
+        let cat = Catalog::open_in_memory().unwrap();
         let root = cat.add_root("r", "referenced", "m", "/x").unwrap();
         for p in ["survey\nnight.wav", "b.wav"] {
             cat.conn.execute("INSERT INTO asset(uid, root_id, rel_path, size, mtime, quick_hash) VALUES (?1, ?2, ?3, 1, 0, 'q')",

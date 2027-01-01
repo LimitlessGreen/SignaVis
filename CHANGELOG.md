@@ -8,7 +8,13 @@ All notable changes to this project will be documented in this file.
 - **SignaVis server** (`server/`, first version): a coordinator that indexes
   recordings on a file server and queues BirdNET jobs, and workers on any number
   of machines that compute them with the same code and settings as SignaVis Lite.
-  Used over HTTP for now; Lite cannot connect to it yet.
+- **Lite: connect to a SignaVis server** (Browse › Add). A project of the server is
+  copied into the open one and kept up to date; its audio stays there and is
+  fetched piece by piece. Run BirdNET lets you choose the server or this
+  computer, and Tasks shows what the server is working on. Coordinates,
+  elevation and notes of a site changed in Lite are sent to the server.
+  Labels stay in your project unless you choose to share them with the others who
+  work on it: then everyone sees what the others accept, reject and draw.
 - **Lite: page Analyse.** Measurements of all calls in the view (own labels or the
   suggestions of a run) as a table: peak, centre, 5 and 95 % frequency, duration,
   entropy, signal-to-noise ratio, the course of the call and more. With plots per
@@ -93,6 +99,23 @@ All notable changes to this project will be documented in this file.
   Recordings; the status bar no longer shows version and commit (see ? › About).
 
 ### Fixed
+- **Labels stay with their recording when you switch quickly.** Opening another
+  recording while one was still loading could put the labels of the first one in
+  the place of those of the second, which were lost; its audio could also appear
+  under the wrong name.
+- **Fetching Xeno-canto labels keeps what you drew** in the recording meanwhile;
+  they used to replace every label in it.
+- **Lite: servers and online folders with a certificate of your own institute**
+  work over HTTPS: certificate authorities installed on the computer count.
+- **Lite: saving in Annotate writes only the labels that changed.** It used to
+  replace all labels of a recording, also ones added elsewhere in the meantime.
+- **Lite: BirdNET runs again on recordings that moved.** With the location filter,
+  results depend on coordinates and week. After either was corrected, a new run
+  skipped these recordings as already analysed. Sites & recorders says how many
+  there are.
+- **Lite: finds of a new run no longer count as accepted** because of labels that
+  came from a deleted run. Projects are converted when they are opened.
+- **Lite: the number on Review goes away** when there is nothing left to review.
 - **Lite: side columns** lost 2 to 3 px on every start.
 - **Lite: dialogs in Browse** are no longer covered by the map.
 - **Rejected in Review, accepted in Annotate**: a rejected window next to open

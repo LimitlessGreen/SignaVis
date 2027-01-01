@@ -288,3 +288,14 @@ test('AudioEngine: playPause resumes with a seek to the paused position', () => 
     engine.playPause();
     assert.deepEqual(calls, [['playPause']]);
 });
+
+test('AudioEngine: without its recording nothing holds on to it, and no segment starts late', () => {
+    const engine = new AudioEngine(MOCK_WS_CTOR);
+    engine.audioBuffer = engine._peakFor = fakeAudioBuffer();
+    engine.playbackMode = 'segment';
+    engine._activeSegmentStart = 1;
+    const token = engine._segmentPlayToken;
+    engine.unload();
+    assert.deepEqual([engine.audioBuffer, engine._peakFor, engine.playbackMode, engine._activeSegmentStart], [null, null, 'normal', null]);
+    assert.ok(engine._segmentPlayToken > token);
+});

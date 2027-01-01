@@ -49,3 +49,37 @@ test('a generation waiting for its first frame stops when the player is destroye
     await run;
     globalThis.requestAnimationFrame = before;
 });
+
+test('of overlapping loads only the last one asked for comes in, whichever is ready first', async () => {
+    const engine = Object.assign(Object.create(AudioEngine.prototype), { _destroyed: false, _loadSeq: 0, audioBuffer: null });
+    const done = {}, shown = [], errors = [];
+    engine._decodeBlob = async (file, name, seq) => {
+        await new Promise((r) => { done[name] = r; });
+        engine._assertCurrent(seq);
+        engine.audioBuffer = { name, duration: 1, sampleRate: 1 };
+        return engine.audioBuffer;
+    };
+    engine._setupWaveSurfer = async () => {};
+    const s = Object.assign(Object.create(PlayerState.prototype), {
+        loadGeneration: 0, _disposed: false, d: { fileInfo: { classList: { add() {} } } }, _setTransportState() {},
+        _onAudioLoadError: (e) => errors.push(e), _onAudioLoaded: async (_r, name) => { shown.push(name); }, _engine: engine,
+    });
+    const a = s.loadFile({ name: 'a.wav' }), b = s.loadFile({ name: 'b.wav' });
+    done['b.wav'](); await b;
+    done['a.wav'](); await a;
+    assert.deepEqual([shown, engine.audioBuffer.name, errors], [['b.wav'], 'b.wav', []]);
+    // overtaken only after decoding, while the player gets ready
+    let ready;
+    engine._setupWaveSurfer = (_f, name) => (name === 'd.wav' ? new Promise((r) => { ready = r; }) : Promise.resolve());
+    const d = s.loadFile({ name: 'd.wav' });
+    done['d.wav'](); await new Promise((r) => setTimeout(r));
+    const e = s.loadFile({ name: 'e.wav' });
+    done['e.wav'](); await e;
+    ready(); await d;
+    assert.deepEqual([shown, errors], [['b.wav', 'e.wav'], []]);
+    // the next one still has to be fetched: what is loading must not come in meanwhile
+    const c = s.loadFile({ name: 'c.wav' });
+    s.dropPendingLoad();
+    done['c.wav'](); await c;
+    assert.deepEqual([shown, engine.audioBuffer.name, errors], [['b.wav', 'e.wav'], 'e.wav', []]);
+});

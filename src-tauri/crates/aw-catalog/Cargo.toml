@@ -14,6 +14,7 @@ sha2 = "0.10"
 symphonia = { version = "0.5", default-features = false, features = ["wav", "pcm", "flac", "mp3", "ogg", "vorbis", "isomp4", "aac", "adpcm"] }
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# float_roundtrip: numbers of labels must not change on their way through a server
+serde_json = { version = "1", features = ["float_roundtrip"] }
 roxmltree = "0.21.2"
 zip = { version = "9", default-features = false, features = ["deflate"] }

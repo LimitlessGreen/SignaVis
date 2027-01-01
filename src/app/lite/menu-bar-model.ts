@@ -81,7 +81,7 @@ export function menuBar(c: MenuBarContext): BarMenu[] {
             sep, { id: 'recent-clear', label: 'Clear list' },
         ] },
         sep,
-        folder && { id: 'project:catalog-import', label: 'Add recordings…', hint: 'folder, online, phones' },
+        folder && { id: 'project:catalog-import', label: 'Add recordings…', hint: 'folder, online, phones, server' },
         c.project.canRecord && { id: 'project:record', label: 'Record from microphone…' },
         { id: 'project:add-xc', label: 'Xeno-canto recording…', hint: 'number or link' },
         sep,

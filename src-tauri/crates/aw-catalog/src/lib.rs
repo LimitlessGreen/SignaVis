@@ -22,6 +22,8 @@ pub mod query;
 pub mod review;
 pub mod runs;
 pub mod scan;
+pub mod server;
+pub mod share;
 pub mod sources;
 pub mod stats;
 pub mod suggest;
@@ -70,11 +72,50 @@ const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
     ("detection", "t_ms", "INTEGER"),
     // Same for all batches of one import call (a BirdNET Live import writes one per session).
     ("import_batch", "run_key", "TEXT"),
+    ("run_coverage", "server_done_at", "INTEGER"),
+    ("run_coverage", "place", "TEXT"),
+    ("server_site", "there_json", "TEXT"),
+    ("server_site", "here_json", "TEXT"),
+    ("server_link", "share_labels", "INTEGER NOT NULL DEFAULT 0"),
+    ("server_link", "labels_rev", "INTEGER NOT NULL DEFAULT 0"),
+    ("server_link", "labels_seen", "TEXT"),
 ];
 
 /// Recorder wall time of a recording (ms, as if UTC): stored since `wall_ms` exists; for older rows
 /// recomputed from UTC and offset (not exact for times in a spring-forward gap).
 pub(crate) const WALL: &str = "COALESCE(r.wall_ms, r.start_ms + COALESCE(r.local_offset_min, 0) * 60000)";
+
+fn table_lacks(conn: &Connection, table: &str, text: &str) -> Result<bool> {
+    Ok(conn.query_row("SELECT instr(sql, ?2) = 0 FROM sqlite_master WHERE type = 'table' AND name = ?1", [table, text], |r| r.get(0))?)
+}
+
+fn add_column(conn: &Connection, table: &str, col: &str, decl: &str) -> Result<()> {
+    let has: bool = conn.query_row("SELECT COUNT(*) > 0 FROM pragma_table_info(?1) WHERE name = ?2", params![table, col], |r| r.get(0))?;
+    if !has { conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {col} {decl}"))?; }
+    Ok(())
+}
+
+/// Give a table the definition it has in the schema now, keeping its rows; `then` runs in the same transaction.
+fn rebuild(conn: &Connection, table: &str, then: &str) -> Result<()> {
+    // Foreign keys off: dropping the table must not empty those that refer to it.
+    conn.execute_batch("PRAGMA foreign_keys = OFF; BEGIN IMMEDIATE;")?;
+    let done = rebuild_in(conn, table, then).and_then(|_| Ok(conn.execute_batch("COMMIT")?));
+    if done.is_err() { conn.execute_batch("ROLLBACK").ok(); }
+    conn.execute_batch("PRAGMA foreign_keys = ON")?;
+    done
+}
+
+fn rebuild_in(conn: &Connection, table: &str, then: &str) -> Result<()> {
+    let new = SCHEMA.split(&format!("CREATE TABLE IF NOT EXISTS {table} (")).nth(1).and_then(|s| s.split("\n);").next()).ok_or("table not in the schema")?;
+    let to = format!("{table}_new");
+    conn.execute_batch(&format!("CREATE TABLE {to} ({new}\n)"))?;
+    for (_, col, decl) in ADDED_COLUMNS.iter().filter(|c| c.0 == table) { add_column(conn, &to, col, decl)?; }
+    let cols: Vec<String> = conn.prepare("SELECT name FROM pragma_table_info(?1)")?.query_map([table], |r| r.get(0))?.collect::<std::result::Result<_, _>>()?;
+    let cols = cols.join(", ");
+    // SCHEMA again: the indexes went with the old table
+    conn.execute_batch(&format!("INSERT INTO {to}({cols}) SELECT {cols} FROM {table}; DROP TABLE {table}; ALTER TABLE {to} RENAME TO {table}; {then} {SCHEMA}"))
+        .map_err(|e| e.into())
+}
 
 fn migrate(conn: &Connection) -> Result<()> {
     // Thumbnail cache from the first draft was keyed by recording only: it is a cache, so recreate it.
@@ -84,10 +125,16 @@ fn migrate(conn: &Connection) -> Result<()> {
         conn.execute_batch("DROP TABLE thumb")?;
         conn.execute_batch(SCHEMA)?;
     }
-    for (table, col, decl) in ADDED_COLUMNS {
-        let has: bool = conn.query_row(
-            "SELECT COUNT(*) > 0 FROM pragma_table_info(?1) WHERE name = ?2", params![table, col], |r| r.get(0))?;
-        if !has { conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {col} {decl}"))?; }
+    let no_places: bool = conn.query_row("SELECT COUNT(*) = 0 FROM pragma_table_info('run_coverage') WHERE name = 'place'", [], |r| r.get(0))?;
+    for (table, col, decl) in ADDED_COLUMNS { add_column(conn, table, col, decl)?; }
+    if no_places { runs::backfill_places(conn)?; }
+    // The kinds of sources are a CHECK, which only a new table can change.
+    if table_lacks(conn, "source", "'server'")? { rebuild(conn, "source", "")?; }
+    // Ids of removed detections were given out again, although labels (`adoptedFrom`) still name them.
+    if table_lacks(conn, "detection", "AUTOINCREMENT")? {
+        rebuild(conn, "detection", "INSERT INTO sqlite_sequence(name, seq) SELECT 'detection', 0 WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = 'detection');
+            UPDATE sqlite_sequence SET seq = MAX(seq, (SELECT COALESCE(MAX(CAST(substr(json_extract(extra_json, '$.adoptedFrom.id'), 5) AS INTEGER)), 0)
+                FROM label WHERE json_valid(extra_json) AND json_extract(extra_json, '$.adoptedFrom.id') LIKE 'det:%')) WHERE name = 'detection';")?;
     }
     sources::backfill(conn)?;
     Ok(())

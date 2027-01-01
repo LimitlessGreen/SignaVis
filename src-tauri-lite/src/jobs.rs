@@ -14,7 +14,7 @@
 // or SIGNAVIS_BIRDNET_MODEL_DIR (development).
 // ═══════════════════════════════════════════════════════════════════════
 
-use aw_catalog::{Catalog, machine_name, query::Filter, runs::{self, BirdnetParams}};
+use aw_catalog::{Catalog, query::Filter, runs::{self, BirdnetParams}};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -335,6 +335,13 @@ fn run_analysis_job(app: &tauri::AppHandle, cat: &Arc<Mutex<Catalog>>, project_r
     p.end(&*cat.lock().map_err(err)?, finished)
 }
 
+/// What was found in audio that has been replaced meanwhile (`mark`: see `audio_mark`) does not count for the new one.
+fn keep_if_current(c: &mut Catalog, run: i64, id: i64, dets: Vec<runs::Det>, place: Option<&str>, mark: (Option<i64>, Option<i64>)) -> Result<usize, String> {
+    if crate::analysis::audio_mark(c, id)? != mark { return Err(crate::analysis::REPLACED.into()); }
+    runs::store_results_at(c, run, id, &dets, place).map_err(err)?;
+    Ok(dets.len())
+}
+
 fn run_birdnet_job(app: &tauri::AppHandle, cat: &Arc<Mutex<Catalog>>, project_root: &str, job: &runs::JobInfo,
     model: &mut Option<aw_birdnet::BirdNet>, cancel: &AtomicBool) -> Result<(), String> {
     let params: BirdnetParams = serde_json::from_str(job.params_json.as_deref().unwrap_or("{}")).map_err(err)?;
@@ -358,8 +365,8 @@ fn run_birdnet_job(app: &tauri::AppHandle, cat: &Arc<Mutex<Catalog>>, project_ro
     ev.done = ev.skipped;
     let opts = aw_birdnet::Options { overlap: params.overlap, min_confidence: params.min_confidence,
         geo_threshold: if params.use_geo { params.geo_threshold } else { 0.0 }, batch: 8 };
-    let machine = machine_name();
-    let mut geo_cache: HashMap<(i64, i64, u32), Vec<f32>> = HashMap::new();
+    // Recordings of one place and week share a geo call.
+    let mut geo_cache: HashMap<String, Vec<f32>> = HashMap::new();
     let mut last_emit = Instant::now() - Duration::from_secs(1);
     for id in todo {
         if cancel.load(Ordering::SeqCst) {
@@ -369,36 +376,32 @@ fn run_birdnet_job(app: &tauri::AppHandle, cat: &Arc<Mutex<Catalog>>, project_ro
             let _ = app.emit(JOBS_EVENT, ev);
             return Ok(());
         }
-        let (path, tgt) = {
-            let c = cat.lock().map_err(err)?;
-            (aw_catalog::recording_path(&c, id, &machine).map_err(err)?, runs::target(&c, id).map_err(err)?)
-        };
+        // before the file is fetched or read
+        let (tgt, mark) = { let c = cat.lock().map_err(err)?; (runs::target(&c, id).map_err(err)?, crate::analysis::audio_mark(&c, id)?) };
+        let place = tgt.as_ref().filter(|_| params.use_geo && bn.has_geo()).map(|t| t.place());
         let result = (|| -> Result<Vec<runs::Det>, String> {
-            let path = path.ok_or("file not located on this machine")?;
+            let path = crate::server_source::local_file(cat, id)?;
             ev.current = path.file_name().map(|n| n.to_string_lossy().into_owned());
             let (pcm, sr) = crate::embeddings::decode_mono(&path)?;
-            let geo = match (&tgt, params.use_geo && bn.has_geo()) {
-                (Some(t), true) if t.lat.is_some() && t.lon.is_some() => {
-                    let (lat, lon) = (t.lat.unwrap(), t.lon.unwrap());
-                    let week = t.start_ms.map(|s| aw_birdnet::geo_week_at(s, t.local_offset_min.unwrap_or(0)));
-                    // positions to ~100 m share one geo call
-                    let key = ((lat * 1000.0).round() as i64, (lon * 1000.0).round() as i64, week.unwrap_or(0));
-                    if !geo_cache.contains_key(&key) {
-                        geo_cache.insert(key, bn.geo_scores(lat as f32, lon as f32, week).map_err(err)?);
+            let geo = match (&place, tgt.as_ref().and_then(|t| Some((t, t.lat?, t.lon?)))) {
+                (Some(key), Some((t, lat, lon))) => {
+                    if !geo_cache.contains_key(key) {
+                        let week = t.start_ms.map(|s| aw_birdnet::geo_week_at(s, t.local_offset_min.unwrap_or(0)));
+                        geo_cache.insert(key.clone(), bn.geo_scores(lat as f32, lon as f32, week).map_err(err)?);
                     }
-                    geo_cache.get(&key).cloned()
+                    geo_cache.get(key)
                 }
                 _ => None,
             };
-            let det = bn.analyze(&pcm, sr, geo.as_deref(), &opts).map_err(err)?;
+            let det = bn.analyze(&pcm, sr, geo.map(|g| g.as_slice()), &opts).map_err(err)?;
             Ok(det.into_iter().map(|d| runs::Det {
                 t0: d.start, t1: d.end, f0: None, f1: None, class: bn.labels()[d.class].scientific.clone(), score: d.confidence as f64,
             }).collect())
         })();
         {
             let mut c = cat.lock().map_err(err)?;
-            match result {
-                Ok(dets) => { ev.detections += dets.len(); runs::store_results(&mut c, run_id, id, &dets).map_err(err)?; }
+            match result.and_then(|dets| keep_if_current(&mut c, run_id, id, dets, place.as_deref(), mark)) {
+                Ok(n) => ev.detections += n,
                 Err(e) => { ev.errors += 1; runs::job_error(&c, job.id, Some(id), &e).map_err(err)?; }
             }
             ev.done += 1;
@@ -422,6 +425,32 @@ fn run_birdnet_job(app: &tauri::AppHandle, cat: &Arc<Mutex<Catalog>>, project_ro
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_in_replaced_audio_are_not_kept() {
+        let dir = crate::analysis::tests::Tmp::new("replaced");
+        let (cat, ids) = crate::analysis::tests::project(&dir.0);
+        let c = &mut *cat.lock().unwrap();
+        let run = runs::ensure_run(c, &runs::RunSpec { kind: "inference".into(), model: "BirdNET".into(), model_version: None, params_json: "{}".into() }).unwrap();
+        let dets = || vec![runs::Det { t0: 0.0, t1: 3.0, f0: None, f1: None, class: "Strix aluco".into(), score: 0.9 }];
+        let mark = crate::analysis::audio_mark(c, ids[0]).unwrap();
+        assert_eq!(keep_if_current(c, run, ids[0], dets(), None, mark), Ok(1));
+        let mark = crate::analysis::audio_mark(c, ids[1]).unwrap();
+        c.conn.execute("UPDATE asset SET size = size + 1", ()).unwrap();
+        assert!(keep_if_current(c, run, ids[1], dets(), None, mark).unwrap_err().contains("replaced"));
+        assert_eq!(runs::uncovered(c, run, &ids[..2]).unwrap(), [ids[1]], "the next run computes it");
+    }
+
+    /// The catalog notes places without knowing the model: its weeks must be the model's.
+    #[test]
+    fn the_catalog_counts_weeks_as_birdnet_does() {
+        for day in 0..1500i64 {
+            for offset in [-600, 0, 120] {
+                let t = runs::RecTarget { id: 1, start_ms: Some(day * 86_400_000 + 80_000_000), local_offset_min: Some(offset), lat: Some(-1.0004), lon: Some(8.5) };
+                assert_eq!(t.place(), format!("-1000 8500 {}", aw_birdnet::geo_week_at(t.start_ms.unwrap(), offset)));
+            }
+        }
+    }
 
     #[test]
     fn jobs_of_every_project_are_claimed_and_cancelled_ones_are_not() {

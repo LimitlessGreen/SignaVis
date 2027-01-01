@@ -47,6 +47,15 @@ export class LabelStore<L extends StoredLabel = StoredLabel> {
     /** Recording the labels belong to (null: none yet, e.g. while a recording loads). */
     get entryId(): string | null { return this._entryId; }
 
+    /** The labels are those of this recording. Not while it is active but still loading: they are with its entry then. */
+    holds(entryId: string | null | undefined): boolean { return entryId != null && this._entryId === entryId; }
+
+    /**
+     * Ids saved with a recording while the labels were nobody's yet (see `labelsToStore`): a later
+     * deletion has to reach them there. Forgotten as soon as the labels have an owner or are gone.
+     */
+    savedEarly: ReadonlySet<string> = new Set();
+
     get size(): number { return this._labels.length; }
 
     get(id: string): L | undefined { return this._labels.find((l) => l.id === id); }
@@ -55,18 +64,18 @@ export class LabelStore<L extends StoredLabel = StoredLabel> {
 
     /** Labels of a recording, from now on owned by it. */
     load(labels: readonly L[], entryId: string | null, meta?: ChangeMeta): void {
-        this._entryId = entryId;
+        this.claim(entryId);
         this._set(labels, { kind: 'load', ...meta });
     }
 
     /** No labels; owned by `entryId` (default: by no recording). */
     clear(entryId: string | null = null, meta?: ChangeMeta): void {
-        this._entryId = entryId;
+        this.claim(entryId);
         this._set([], { kind: 'clear', ...meta });
     }
 
     /** The labels now belong to this recording (labels unchanged, nobody notified). */
-    claim(entryId: string | null): void { this._entryId = entryId; }
+    claim(entryId: string | null): void { this._entryId = entryId; this.savedEarly = new Set(); }
 
     /** New list for the same recording. */
     replaceAll(labels: readonly L[], meta?: ChangeMeta): void { this._set(labels, { kind: 'replace', ...meta }); }
@@ -136,4 +145,20 @@ export class LabelStore<L extends StoredLabel = StoredLabel> {
             try { fn(change, this); } catch (e) { console.error('[labels] listener failed', e); }
         }
     }
+}
+
+/**
+ * What to store with the active recording, given the labels on screen (`live`) and those stored with it.
+ * Null: nothing, in particular never the labels of another recording. Labels nobody owns yet are
+ * added to the stored ones; `claim`: from now on they are the recording's. `early`: the ids stored that
+ * way so far (`LabelStore.savedEarly`), so one deleted again on screen goes from the stored ones too.
+ */
+export function labelsToStore<L extends StoredLabel>(owner: string | null, live: readonly L[], activeId: string | null, stored: readonly L[] | null | undefined,
+    early: ReadonlySet<string> = new Set()): { labels: L[]; claim: boolean; early: ReadonlySet<string> } | null {
+    if (!activeId) return null;
+    if (owner === activeId) return { labels: [...live], claim: false, early: new Set() };
+    if (owner !== null || (!live.length && !early.size)) return null;
+    const ours = new Set([...early, ...live.map((l) => l.id)]);
+    const rest = (stored ?? []).filter((l) => !ours.has(l.id));
+    return { labels: [...rest, ...live], claim: !rest.length, early: ours };
 }

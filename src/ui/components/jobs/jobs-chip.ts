@@ -8,8 +8,8 @@ import './jobs.scss';
 
 export interface JobsChipOptions {
     list: () => Promise<JobRow[]>;
-    cancel: (id: number) => Promise<void>;
-    errors: (id: number) => Promise<[string | null, string][]>;
+    cancel: (job: JobRow) => Promise<void>;
+    errors: (job: JobRow) => Promise<[string | null, string][]>;
 }
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = '') => {
@@ -42,6 +42,9 @@ export class JobsChip {
         if (this.#pop) void this.fill();
     }
 
+    /** Tasks that this computer does not run changed (a server's). */
+    refresh() { this.#hasJobs = true; this.render(); if (this.#pop) void this.fill(); }
+
     render() {
         const t = chipText(this.#live);
         this.el.hidden = !t && !this.#hasJobs;
@@ -67,31 +70,36 @@ export class JobsChip {
     }
     #offAway: (() => void) | null = null;
 
-    close() { this.#pop?.remove(); this.#pop = null; this.#offAway?.(); this.#offAway = null; }
+    /** A server does not say when its tasks go on: while the list is open, it is asked. */
+    #poll: ReturnType<typeof setTimeout> | undefined;
+
+    close() { clearTimeout(this.#poll); this.#pop?.remove(); this.#pop = null; this.#offAway?.(); this.#offAway = null; }
 
     async fill() {
         const pop = this.#pop;
         if (!pop) return;
         const jobs = await this.o.list().catch(() => [] as JobRow[]);
         if (pop !== this.#pop) return;
+        clearTimeout(this.#poll);
+        if (jobs.some((j) => j.server && (j.status === 'running' || j.status === 'queued'))) this.#poll = setTimeout(() => void this.fill(), 5000);
         pop.replaceChildren(el('div', 'jobs-pop-head', 'Tasks'));
         if (!jobs.length) pop.append(el('div', 'jobs-empty', 'No tasks yet. BirdNET, detectors, measurements and exports run here.'));
         for (const j of jobs.slice(0, 20)) {
             const row = el('div', `jobs-row jobs-row--${j.status}`);
-            const live = this.#live?.jobId === j.id ? this.#live : null;
+            const live = !j.server && this.#live?.jobId === j.id ? this.#live : null;
             row.append(el('span', 'jobs-line', jobLine(j, live)));
             if (j.status === 'running' && live?.current) row.append(el('span', 'jobs-current', live.current));
             const acts = el('span', 'jobs-acts');
             if (j.status === 'running' || j.status === 'queued') {
                 const c = el('button', 'btn btn--sm', 'Cancel');
-                c.onclick = () => void this.o.cancel(j.id).then(() => this.fill());
+                c.onclick = () => void this.o.cancel(j).then(() => this.fill());
                 acts.append(c);
             }
             const nErr = live?.errors ?? j.errors;
             if (nErr) {
                 const b = el('button', 'btn btn--sm', `${nErr} error${nErr === 1 ? '' : 's'}`);
                 b.onclick = async () => {
-                    const list = await this.o.errors(j.id).catch(() => []);
+                    const list = await this.o.errors(j).catch(() => []);
                     const box = el('pre', 'jobs-errors', list.map(([p, m]) => `${p ?? '?'}: ${m}`).join('\n') || 'No details.');
                     row.append(box);
                     b.disabled = true;
@@ -109,12 +117,16 @@ export interface RunDialogOptions {
     count: number;
     label: string;
     modelPresent: boolean;
+    /** How many of them a SignaVis server can compute, and which. */
+    onServer?: { count: number; name: string } | null;
     /** Fetch the model; `progress` 0–1 (null: unknown). */
     download: (progress: (file: string, frac: number | null) => void) => Promise<void>;
 }
 
-/** "Run BirdNET on view": parameters, model download if needed. Resolves with the parameters or null. */
-export function openRunDialog(o: RunDialogOptions): Promise<BirdnetParams | null> {
+export interface RunChoice { params: BirdnetParams; where: 'here' | 'server' }
+
+/** "Run BirdNET on view": parameters, model download if needed. Resolves with the choice or null. */
+export function openRunDialog(o: RunDialogOptions): Promise<RunChoice | null> {
     return new Promise((resolve) => {
         const backdrop = el('div', 'app-modal-backdrop app-dialog-backdrop');
         const dialog = el('div', 'app-modal app-dialog jobs-run');
@@ -136,22 +148,37 @@ export function openRunDialog(o: RunDialogOptions): Promise<BirdnetParams | null
             if (hint) l.append(el('span', 'app-modal-hint', hint));
             form.append(l);
         };
+        const where = el('select', 'input');
+        const srv = o.onServer;
+        if (srv) {
+            where.append(new Option('The server', 'server'), new Option('This computer', 'here'));
+            row('Compute on', where, srv.count < o.count
+                ? `${srv.count.toLocaleString('en-US')} of them are on the server (${srv.name}); it computes only those.`
+                : `Workers of the server (${srv.name}) compute it and Lite copies the results; this computer would have to fetch the audio first.`);
+        }
         row('Min. confidence', mc);
         row('Overlap', ov);
         row('Location filter', geo, 'Uses each recording’s position (or its site’s) and week; without one nothing is filtered.');
         dialog.append(form);
         const status = el('p', 'app-modal-hint jobs-run-status');
-        if (!o.modelPresent) status.textContent = 'The BirdNET model (≈ 75 MB) is downloaded first.';
         dialog.append(status);
         const actions = el('div', 'app-modal-actions');
-        const ok = el('button', 'tb-btn app-dialog-ok', o.modelPresent ? 'Start' : 'Download and start');
+        const ok = el('button', 'tb-btn app-dialog-ok');
+        // the server has its own model
+        const needsModel = () => !o.modelPresent && !(srv && where.value === 'server');
+        const show = () => {
+            ok.textContent = needsModel() ? 'Download and start' : 'Start';
+            status.textContent = needsModel() ? 'The BirdNET model (≈ 75 MB) is downloaded first.' : '';
+        };
+        where.onchange = show;
+        show();
         const cancel = el('button', 'tb-btn', 'Cancel');
         ok.type = cancel.type = 'button';
         actions.append(ok, cancel);
         dialog.append(actions);
         let done = false;
         let busy = false;   // the model is being downloaded
-        const finish = (v: BirdnetParams | null) => {
+        const finish = (v: RunChoice | null) => {
             if (done) return;
             done = true;
             manager.close(); manager.dispose(); backdrop.remove();
@@ -161,7 +188,7 @@ export function openRunDialog(o: RunDialogOptions): Promise<BirdnetParams | null
         cancel.onclick = () => finish(null);
         ok.onclick = async () => {
             const params = parseParams(mc.value, ov.value, geo.checked);
-            if (!o.modelPresent) {
+            if (needsModel()) {
                 ok.disabled = busy = true;
                 try {
                     await o.download((file, frac) => {
@@ -173,7 +200,7 @@ export function openRunDialog(o: RunDialogOptions): Promise<BirdnetParams | null
                     return;
                 }
             }
-            finish(params);
+            finish({ params, where: srv && where.value === 'server' ? 'server' : 'here' });
         };
         backdrop.addEventListener('keydown', (e) => { if (e.key !== 'Escape' && e.key !== 'Tab') e.stopPropagation(); });
         document.body.append(backdrop);
