@@ -18,6 +18,15 @@ pub struct Template {
     pub data: Vec<f32>,
 }
 
+impl Template {
+    /// Could `make` have made this? A damaged one may ask for a grid that fits into no memory.
+    pub fn is_sound(&self) -> bool {
+        (0.001..=0.1).contains(&self.step) && (1..=256).contains(&self.bands)
+            && self.f0 >= 0.0 && self.f1 > self.f0 && self.f1.is_finite() && self.seconds > 0.0 && self.seconds.is_finite()
+            && !self.data.is_empty() && self.data.len() % self.bands == 0 && self.data.iter().all(|v| v.is_finite())
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct Match { pub t0: f64, pub t1: f64, pub score: f64 }
 
@@ -84,9 +93,10 @@ pub fn make(x: &[f32], rate: u32, t0: f64, t1: f64, f0: f64, f1: f64) -> Option<
 
 /// Places where the correlation has a peak of at least `min_score`; peaks closer than half a template to a better one are dropped.
 pub fn find(x: &[f32], rate: u32, t: &Template, min_score: f64) -> Vec<Match> {
+    if !t.is_sound() { return vec![]; }
     let n = t.data.len();
-    let frames = n / t.bands.max(1);
-    if frames < 1 || (rate as f64) / 2.0 < t.f0 + (t.f1 - t.f0) * 0.5 { return vec![]; }   // most of the band is missing
+    let frames = n / t.bands;
+    if (rate as f64) / 2.0 < t.f0 + (t.f1 - t.f0) * 0.5 { return vec![]; }   // most of the band is missing
     let mut g = grid(x, rate, t.f0, t.f1, t.step, t.bands);
     if g.len() < frames { return vec![]; }
     let m = medians(&g);
@@ -143,6 +153,19 @@ mod tests {
         let m = find(&y, 48_000, &t, 0.6);
         assert_eq!(m.len(), 1, "{m:?}");
         assert!((m[0].t0 - 0.95).abs() < 0.03 && m[0].score > 0.8, "{m:?}");
+    }
+
+    #[test]
+    fn damaged_templates_are_refused() {
+        let x = scene(32_000, 3, &[(1.0, 0.3)], &[]);
+        for (t0, t1, f0, f1) in [(0.95, 1.35, 2000.0, 6000.0), (1.0, 1.02, 3000.0, 3100.0), (0.0, 3.0, 0.0, 0.0)] {
+            assert!(make(&x, 32_000, t0, t1, f0, f1).is_some_and(|t| t.is_sound()), "{t0}–{t1} s");
+        }
+        let t = make(&x, 32_000, 0.95, 1.35, 2000.0, 6000.0).unwrap();
+        for bad in [Template { step: 1e-12, ..t.clone() }, Template { step: f64::NAN, ..t.clone() }, Template { bands: 0, ..t.clone() }, Template { bands: 7, ..t.clone() },
+            Template { f1: 0.0, ..t.clone() }, Template { data: vec![], ..t.clone() }, Template { data: vec![f32::NAN; t.data.len()], ..t.clone() }] {
+            assert!(!bad.is_sound() && find(&x, 32_000, &bad, 0.5).is_empty(), "{} {} {}", bad.step, bad.bands, bad.data.len());
+        }
     }
 
     #[test]

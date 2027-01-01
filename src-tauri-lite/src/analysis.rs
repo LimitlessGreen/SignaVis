@@ -407,7 +407,7 @@ fn run_detect(j: DetectJob, cat: &Arc<Mutex<Catalog>>, ids: &[i64], p: &mut Prog
 
 fn run_template(j: TemplateJob, cat: &Arc<Mutex<Catalog>>, ids: &[i64], p: &mut Progress) -> Result<bool, String> {
     let t = &j.template;
-    if t.bands == 0 || t.data.is_empty() || t.data.len() % t.bands != 0 { return Err("damaged template".into()); }
+    if !t.is_sound() { return Err("damaged template".into()); }
     let name = j.name.trim().to_string();
     // the template itself is part of the settings, as a short key
     let sum = t.data.iter().fold(0xcbf29ce484222325u64, |h, v| (h ^ v.to_bits() as u64).wrapping_mul(0x100000001b3));
