@@ -209,6 +209,8 @@ pub(crate) fn run(j: ExportJob, cat: &Arc<Mutex<Catalog>>, ids: &[i64], p: &mut 
     p.skip(ids.len() - todo.len());
     let names = Names::default();
     let mut rows: Vec<Row> = Vec::new();
+    // files that could not be written, by recording; the others of the recording are written all the same
+    let mut failed: Vec<(i64, String)> = Vec::new();
     let finished = crate::analysis::each(cat, &todo, p, |id, path, cancel| {
         let r = &recs[&id];
         let mut list = by_rec[&id].clone();
@@ -226,14 +228,20 @@ pub(crate) fn run(j: ExportJob, cat: &Arc<Mutex<Catalog>>, ids: &[i64], p: &mut 
         }
         // pieces of one recording under the same name: tell them apart
         let several = matches!(j.what, What::Recordings { .. }) && list.len() > 1 && !["{start}", "{time}", "{n}", "{end}"].iter().any(|k| j.name.contains(k));
-        let mut out = Vec::new();
+        let length = audio::duration(path).map_err(err)?.unwrap_or(f64::INFINITY);
+        let (mut out, mut bad) = (Vec::new(), Vec::<String>::new());
         for it in &list {
-            if cancel.load(Ordering::SeqCst) { return Err("cancelled".into()); }
+            if cancel.load(Ordering::SeqCst) { break; }
+            if it.t0 >= length { bad.push(format!("no audio at {:.2} s, the recording ends at {length:.2} s", it.t0)); continue; }
             let from = (it.t0 - pad).max(0.0);
             // the filter needs a little run-up; it is cut off again
             let lead = from.min(0.25);
-            let (mut ch, sr) = audio::read(path, from - lead, if it.t1.is_finite() { it.t1 + pad + 0.25 } else { it.t1 }).map_err(err)?;
-            if ch.first().is_none_or(|c| c.is_empty()) { return Err(format!("no audio at {:.2} s", it.t0)); }
+            let (mut ch, sr) = match audio::read(path, from - lead, if it.t1.is_finite() { it.t1 + pad + 0.25 } else { it.t1 }) {
+                Ok(x) => x,
+                // a damaged file says the same for every call: once is enough
+                Err(e) => { let e = e.to_string(); if !bad.contains(&e) { bad.push(e); } continue; }
+            };
+            if ch.first().is_none_or(|c| c.is_empty()) { bad.push(format!("no audio at {:.2} s", it.t0)); continue; }
             if j.mono { ch = vec![audio::mono(ch)]; }
             let (lo, hi) = match (&it.call, j.band_of_call) {
                 (Some(c), true) => (c.f0.or(j.low_hz), c.f1.or(j.high_hz)),
@@ -262,8 +270,9 @@ pub(crate) fn run(j: ExportJob, cat: &Arc<Mutex<Catalog>>, ids: &[i64], p: &mut 
                 t0: it.t0, t1: if it.t1.is_finite() { it.t1 } else { from + seconds }, f0: it.call.as_ref().and_then(|c| c.f0), f1: it.call.as_ref().and_then(|c| c.f1),
                 clip_start: from, seconds, rate, site: r.site.clone().unwrap_or_default(), date, time });
         }
-        Ok(out)
-    }, |_, _, r| { let n = r.len(); rows.extend(r); Ok(n) })?;
+        Ok((out, bad))
+    }, |_, id, (r, bad)| { let n = r.len(); rows.extend(r); failed.extend(bad.into_iter().map(|e| (id, e))); Ok(n) })?;
+    for (id, e) in &failed { p.error(&*cat.lock().map_err(err)?, *id, e)?; }
     if j.table && !rows.is_empty() {
         rows.sort_by(|a, b| a.file.cmp(&b.file));
         write_table(&dir, &rows)?;
@@ -375,6 +384,30 @@ mod tests {
         let bytes = std::fs::read(out.join(&first)).unwrap();
         let text = String::from_utf8_lossy(&bytes);
         assert!(text.contains("Species Auto ID: Tone") && text.contains("Timestamp: 2024-05-01T04:00:0"), "GUANO");
+    }
+
+    /// A box behind the end of the file (a table of another recording was imported) is reported; the other clips come out.
+    #[test]
+    fn a_call_outside_the_file_does_not_stop_the_others() {
+        let dir = Tmp::new("outside");
+        let (cat, ids) = project(&dir.0);
+        let jid = aw_catalog::runs::create_job(&cat.lock().unwrap(), "export", "{}", "{}").unwrap();
+        let run_id = {
+            let c = &mut *cat.lock().unwrap();
+            let run = aw_catalog::runs::ensure_run(c, &aw_catalog::runs::RunSpec { kind: "imported".into(), model: "t".into(), model_version: None, params_json: "{}".into() }).unwrap();
+            let det = |t0: f64| aw_catalog::runs::Det { t0, t1: t0 + 1.0, f0: None, f1: None, class: "x".into(), score: 1.0 };
+            aw_catalog::runs::store_results(c, run, ids[0], &[det(1.0), det(5000.0), det(3.0)]).unwrap();
+            run
+        };
+        let out = dir.0.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let what = What::Clips { source: Source::Run { run_id, min_score: 0.0 }, classes: vec![], pad_s: 0.0 };
+        let mut p = Progress::silent(jid, 3);
+        assert!(run(job(&out, what), &cat, &ids, &mut p).unwrap());
+        assert_eq!((p.event().detections, p.event().errors), (2, 1));
+        assert_eq!(std::fs::read_to_string(out.join("clips.csv")).unwrap().lines().count(), 3);
+        let errors = aw_catalog::runs::job_errors(&cat.lock().unwrap(), jid).unwrap();
+        assert!(errors.len() == 1 && errors[0].1.contains("5000"), "{errors:?}");
     }
 
     #[test]
