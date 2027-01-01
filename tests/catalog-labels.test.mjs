@@ -210,6 +210,9 @@ test('runs: the same run with other or fewer finds is news to the editor', async
     assert.deepEqual(await at(), [false, ['det:4', 'det:5', 'det:6']]);
     computed(4);
     assert.deepEqual(await at(), [false, ['det:4']]);
+    shell.runs.get('/p/a.wav').dets[0].class = 'Asio otus';   // a group was renamed: nothing else changes
+    assert.deepEqual(await at(), [false, ['det:4']]);
+    assert.deepEqual(await at(), [true, ['det:4']]);
     computed();
     assert.deepEqual(await at(), [false, []]);
     assert.deepEqual(await at(), [true, []]);

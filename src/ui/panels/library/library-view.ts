@@ -80,8 +80,8 @@ const readStopped = new Set<string>();
 
 export interface LibraryViewOptions {
     projectRoot: string;
-    /** Open a recording (absolute path) in the editor. */
-    openRecording: (path: string, row: CatalogRow) => Promise<void> | void;
+    /** Open a recording in the editor; its absolute path, or one still looked up (null: none, already said). Of several asked for, the last one wins. */
+    openRecording: (path: string | Promise<string | null>, row: CatalogRow) => Promise<void> | void;
     /** Readable name of a detection class (eBird code or scientific name → common name), '' if unknown. */
     className?: (cls: string) => string;
     /** Overlay only: the user closed the library. */
@@ -377,6 +377,8 @@ export class LibraryView {
 
     dispose() {
         this.#disposed = true;
+        this.#hostDispose?.();
+        this.#hostDispose = null;
         if (this.#searchTimer) { clearTimeout(this.#searchTimer); this.#searchTimer = null; }
         this.#resizeObs?.disconnect();
         this.#resizeObs = null;
@@ -1140,8 +1142,12 @@ export class LibraryView {
         }
     }
 
+    /** Pictures asked for before this was counted up may show old content. */
+    #thumbsForgotten = 0;
+
     /** The files of these recordings have other content now (without `ids`: of any). */
     forgetPictures(ids: number[] | null = null) {
+        this.#thumbsForgotten++;
         if (ids) for (const id of ids) this.#thumbs.delete(id); else this.#thumbs.clear();
         this.#renderRows();
     }
@@ -1155,8 +1161,8 @@ export class LibraryView {
                 const batch = this.#thumbWanted.filter((id) => !this.#thumbs.has(id)).slice(0, THUMB_BATCH);
                 if (!batch.length) break;
                 let res;
-                const spec = this.#spec;
-                const stale = () => spec.w !== this.#spec.w || spec.maxHz !== this.#spec.maxHz;   // size/range changed meanwhile
+                const spec = this.#spec, forgotten = this.#thumbsForgotten;
+                const stale = () => forgotten !== this.#thumbsForgotten || spec.w !== this.#spec.w || spec.maxHz !== this.#spec.maxHz;   // size, range or content changed meanwhile
                 try {
                     res = await catalogApi.thumbs(this.#o.projectRoot, batch, spec);
                     if (stale()) continue;
@@ -1183,12 +1189,13 @@ export class LibraryView {
         const row = this.#v.rows[i];
         if (!row) return;
         this.#v.select(i);
-        let path: string | null = null;
         // the large preview covers the line above the list
         const say = (text: string) => { this.#setStats(text); this.#expand.note(row, text); };
-        try { path = await catalogApi.recordingPath(this.#o.projectRoot, row.id); }
-        catch (e) { say(`Cannot open: ${(e as Error)?.message || e}`); return; }   // on a server that cannot be reached
-        if (!path) { say('This recording\'s source folder is not located on this computer.'); return; }
+        // Not awaited here: a file on a server takes a while, and another recording may be opened meanwhile.
+        const path = catalogApi.recordingPath(this.#o.projectRoot, row.id).then((p) => {
+            if (!p) say('This recording\'s source folder is not located on this computer.');
+            return p || null;
+        }, (e) => { say(`Cannot open: ${(e as Error)?.message || e}`); return null; });   // on a server that cannot be reached
         await this.#o.openRecording(path, row);
     }
 

@@ -120,15 +120,24 @@ export class ServerDialog {
         } else if (act === 'srv-sync') {
             void this.#sync(id);
         } else if (act === 'srv-stop') {
-            await serverApi.cancelSync(root, id);
+            await this.#try(() => serverApi.cancelSync(root, id));
         } else if (act === 'srv-off') {
-            await serverApi.disconnect(root, id).catch((e) => { this.#status = `${e}`; });
+            if (!await this.#try(() => serverApi.disconnect(root, id))) return;
             this.#brought.set(id, 'Recordings, results and your labels stay. Audio that was not fetched is not available until you connect again.');
             await this.#load();
         } else if (act === 'srv-clear') {
-            await serverApi.clearAudio(root, id).catch((e) => { this.#status = `${e}`; });
-            await this.#load();
+            if (await this.#try(() => serverApi.clearAudio(root, id))) await this.#load();
         }
+    }
+
+    /** False: it failed, and the form says why. */
+    async #try(f: () => Promise<unknown>): Promise<boolean> {
+        let ok = true;
+        const before = this.#status;
+        this.#status = '';
+        try { await f(); } catch (e) { this.#status = `${(e as Error)?.message || e}`; ok = false; }
+        if (this.#status !== before && !this.#disposed) this.#render();
+        return ok;
     }
 
     async #share(id: number, on: boolean) {
@@ -136,7 +145,7 @@ export class ServerDialog {
         if (!l) return;
         const mine = l.labels ? `${l.labels === 1 ? 'The label' : `The ${l.labels.toLocaleString()} labels`} you have on its recordings` : 'What you label on its recordings';
         if (on && !confirm(`${mine} will be visible and editable for everyone who shares labels in “${l.name}”, with your annotator name. Theirs will appear among yours.\n\nWhat was shared once stays on the server, also if you stop. Share?`)) { this.#renderLinks(); return; }
-        try { await serverApi.shareLabels(this.#o.projectRoot, id, on); } catch (e) { this.#status = `${e}`; this.#render(); }
+        if (!await this.#try(() => serverApi.shareLabels(this.#o.projectRoot, id, on))) { this.#renderLinks(); return; }
         await this.#load();
         if (on) void this.#sync(id);
     }
@@ -180,9 +189,9 @@ export class ServerDialog {
         this.el.innerHTML = `
           <div class="lib-import-form">
             <label class="lib-field lib-field--wide"><span>Address of the server</span>
-              <input class="input" data-k="address" value="${esc(this.#address)}" spellcheck="false" autocomplete="off" placeholder="https://signavis.example.org  or  192.168.1.20:8790"></label>
+              <input class="input" data-k="address" value="${esc(this.#address)}"${off} spellcheck="false" autocomplete="off" placeholder="https://signavis.example.org  or  192.168.1.20:8790"></label>
             <label class="lib-field lib-field--wide"><span>Access token</span>
-              <input class="input" type="password" data-k="token" value="${esc(this.#token)}" autocomplete="off" placeholder="sv_…  (empty: the one used before)"></label>
+              <input class="input" type="password" data-k="token" value="${esc(this.#token)}"${off} autocomplete="off" placeholder="sv_…  (empty: the one used before)"></label>
             <p class="lib-hint">You get both from whoever runs the server. The token is kept in the system keychain, not in the project.</p>
             ${p?.length ? `<div class="lib-server-step">
               <label class="lib-field lib-field--wide"><span>Project</span><select class="input" data-k="project">${p.map((x) =>

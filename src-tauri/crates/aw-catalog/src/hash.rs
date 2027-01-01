@@ -642,7 +642,7 @@ mod tests {
 
     #[test]
     fn duplicate_paths_may_contain_newlines() {
-        let mut cat = Catalog::open_in_memory().unwrap();
+        let cat = Catalog::open_in_memory().unwrap();
         let root = cat.add_root("r", "referenced", "m", "/x").unwrap();
         for p in ["survey\nnight.wav", "b.wav"] {
             cat.conn.execute("INSERT INTO asset(uid, root_id, rel_path, size, mtime, quick_hash) VALUES (?1, ?2, ?3, 1, 0, 'q')",

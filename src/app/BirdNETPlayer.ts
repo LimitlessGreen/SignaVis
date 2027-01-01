@@ -386,6 +386,9 @@ export class BirdNETPlayer {
         return this._state?.loadFile(file);
     }
 
+    /** Show no recording; as before the first one. */
+    unload(): void { this._state?.unload(); }
+
     /** Current playback time in seconds */
     get currentTime() {
         return this._state?._getCurrentTime() || 0;

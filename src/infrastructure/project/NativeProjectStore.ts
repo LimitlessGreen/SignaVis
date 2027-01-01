@@ -39,8 +39,8 @@ export function folderName(path: string): string {
     return path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path;
 }
 
-/** One run can find less in a recording than before (computed again on a server); finds not seen before show by their id. */
-const shownKey = (run: RecRun) => `${run.runUid}:${run.dets.length}`;
+/** One run can find less in a recording than before (computed again on a server), or its finds are renamed. */
+const shownKey = (run: RecRun) => [run.runUid, ...run.dets.map((d) => `${d.id} ${d.class}`).sort()].join('\n');
 
 export class NativeProjectStore implements IProjectStore {
     readonly label: string;

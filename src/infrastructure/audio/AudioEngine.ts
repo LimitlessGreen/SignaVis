@@ -1025,6 +1025,12 @@ export class AudioEngine extends AudioEngineBase {
    */
   destroy() {
     this._destroyed = true;
+    this.unload();
+  }
+
+  /** Let go of the recording; as before the first one. */
+  unload() {
+    this.dropPendingLoad();
     this._closeMediaGraph();
     if (this._customSegmentPlayback) {
       this._stopCustomSegmentPlayback('stopped', 0);
@@ -1035,6 +1041,9 @@ export class AudioEngine extends AudioEngineBase {
     }
     this.audioBuffer = null;
     this.sourceBlob = null;
+    this.guano = null;
+    this.fileMetadata = [];
+    this.recordingStart = null;
   }
 
   // ── WaveSurfer Setup ─────────────────────────────────────────────────

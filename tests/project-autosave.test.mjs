@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { ProjectAutosaver, acquireTabLock } from '../src/app/project-autosave.ts';
+import { FileReplacements } from '../src/app/file-replacements.ts';
+import { ProjectAutosaver, acquireTabLock, readBetweenEdits } from '../src/app/project-autosave.ts';
 import { MemoryProjectStore } from '../src/infrastructure/project/MemoryProjectStore.ts';
 import { serializeProject } from '../src/domain/project/workspaceProject.ts';
 
@@ -112,4 +113,31 @@ test('a build that reports changes itself does not leave the project unsaved', a
     await saver.flush();
     assert.equal(saver.hasUnsavedChanges, true);
     assert.equal(saves, 2);
+});
+
+test('what is read from the project counts only if nothing was edited meanwhile, also if that is saved by now', async () => {
+    const { saver } = setup();
+    let edits = 2, reads = 0, saves = 0;
+    const read = async (ready) => {
+        reads++;
+        if (edits-- > 0) { saver.schedule(); await saver.flush(); }   // edited and saved before the answer came
+        return ready() ? `read ${reads}` : null;
+    };
+    assert.equal(await readBetweenEdits(saver, () => { saves++; }, read), 'read 3');
+    assert.equal(saves, 3);
+    edits = 99; reads = 0;
+    assert.equal(await readBetweenEdits(saver, () => {}, read), null);
+    assert.equal(reads, 5);
+    assert.equal(await readBetweenEdits(null, () => {}, async (ready) => ready()), true);   // project without autosave
+});
+
+test('a file replaced while it is read is read again', async () => {
+    const files = new FileReplacements();
+    let content = 'old', go;
+    const waiting = files.read(() => { const now = content; return new Promise((r) => { go = () => r(now); }); });
+    content = 'new'; files.note(); go();
+    await new Promise((r) => setImmediate(r));
+    go();
+    assert.equal(await waiting, 'new');
+    assert.equal(await files.read(async () => 'x'), 'x');
 });

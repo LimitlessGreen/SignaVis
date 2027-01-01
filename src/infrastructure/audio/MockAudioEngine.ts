@@ -76,6 +76,8 @@ export class MockAudioEngine extends AudioEngineBase {
         return this.loadFromArrayBuffer(buf, file.name);
     }
 
+    override unload(): void { this._playing = false; this.audioBuffer = null; this._currentTime = 0; }
+
     // ── Transport ────────────────────────────────────────────────────
 
     override playPause(): void {

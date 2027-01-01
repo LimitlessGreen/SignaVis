@@ -91,6 +91,8 @@ export class ServerJobs {
     #text = '[]';
     #asked = -Infinity;
     #asking = false;
+    /** The newest request; only its answer counts. */
+    #newest = 0;
 
     constructor(load: (root: string) => Promise<ServerJob[]>, changed: () => void, maxAge = 4000, now: () => number = () => performance.now()) {
         this.#load = load; this.#changed = changed; this.#maxAge = maxAge; this.#now = now;
@@ -103,15 +105,16 @@ export class ServerJobs {
     }
 
     #to(root: string) {
-        if (root !== this.#root) { this.#root = root; this.#rows = []; this.#text = '[]'; this.#asked = -Infinity; }
+        if (root !== this.#root) { this.#root = root; this.#rows = []; this.#text = '[]'; this.#asked = -Infinity; this.#asking = false; this.#newest++; }
     }
 
     async refresh(root: string): Promise<void> {
         this.#to(root);
         this.#asking = true;
+        const mine = ++this.#newest;
         const jobs = await this.#load(root).catch(() => null);
+        if (mine !== this.#newest) return;   // asked again, or another project was opened meanwhile
         this.#asking = false;
-        if (root !== this.#root) { this.get(this.#root); return; }   // another project was opened meanwhile
         this.#asked = this.#now();
         const text = JSON.stringify(jobs);
         if (!jobs || text === this.#text) return;

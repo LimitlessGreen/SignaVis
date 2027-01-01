@@ -77,3 +77,21 @@ test('opening another project while a server is asked', async () => {
     await settle();
     assert.deepEqual(jobs.get('/b').map((j) => j.id), [2]);
 });
+
+test('server jobs: only the newest answer counts', async () => {
+    const job = (status) => [{ id: 1, link: 1, server: 'S', label: 'a', status, total: 2, done: 0 }], asked = [];
+    const settle = () => new Promise((r) => setImmediate(r));
+    const jobs = new ServerJobs((root) => new Promise((r) => asked.push([root, r])), () => {}, 100, () => 0);
+    jobs.get('/p');
+    const cancelled = jobs.refresh('/p');   // the user cancelled the job
+    asked[1][1](job('cancelled')); await cancelled;
+    asked[0][1](job('running')); await settle();
+    assert.equal(jobs.get('/p')[0].status, 'cancelled');
+    // another project does not wait for an answer about this one
+    void jobs.refresh('/p');
+    assert.deepEqual(jobs.get('/q'), []);
+    assert.equal(asked.at(-1)[0], '/q');
+    asked.at(-1)[1](job('queued')); await settle();
+    asked.at(-2)[1](job('running')); await settle();
+    assert.equal(jobs.get('/q')[0].status, 'queued');
+});

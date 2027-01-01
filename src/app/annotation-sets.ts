@@ -5,6 +5,7 @@
 //   status draft → ready from the local check; uploads are snapshots (upload-selection.ts);
 // - imported sets (xeno-canto, BirdNET, file): locked, labels can be copied into the own source.
 import { prefsStorage } from '../infrastructure/storage/prefs.ts';
+import type { LabelStore } from './labeling/label-store.ts';
 
 export type SetStatus = 'draft' | 'ready';
 
@@ -176,6 +177,20 @@ export function removeSetLabels(
         } else if (anns.some(inSet)) usedElsewhere = true;
     }
     return { live: liveKept, entries: changed, removed, usedElsewhere };
+}
+
+/** `removeSetLabels`, done: also while the active recording loads, when what is on screen is nobody's yet but stored with it. */
+export function takeOutSetLabels(setId: string, where: 'recording' | 'all', ownSetId: string | null, store: LabelStore<any>,
+    manager: { activeId: string | null; getAll(): { id: string; annotations?: any[] }[]; update(id: string, patch: { annotations: any[] }): void }) {
+    const entries = manager.getAll(), active = entries.find((e) => e.id === manager.activeId);
+    const loading = !!active && !store.holds(active.id);
+    const r = removeSetLabels(setId, where, loading ? active.annotations || [] : [...store.labels], entries, active?.id ?? null, ownSetId);
+    for (const [id, annotations] of r.entries) manager.update(id, { annotations });
+    if (loading) {
+        manager.update(active.id, { annotations: r.live });
+        store.remove((l) => (l.setId || ownSetId) === setId);   // or they would be stored with it again
+    } else store.replaceAll(r.live);
+    return r;
 }
 
 /** "Show only this set": hide all others, or — when it is already the only one shown — show all again. */

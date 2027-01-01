@@ -941,6 +941,25 @@ export class PlayerState {
         (this._engine as { dropPendingLoad?: () => void }).dropPendingLoad?.();
     }
 
+    /** The recording opened now has no audio: the one before must not be taken for it. */
+    unload() {
+        this.dropPendingLoad();
+        this._usDialog?.close(null);
+        this._engine.unload();
+        this._spectro.clearAudio();
+        this._waveformRenderer.resetOverview();
+        this._spectroGenerationFor = null;
+        for (const c of [this.d.spectrogramCanvas, this.d.amplitudeCanvas, this.d.overviewCanvas, this.d.overviewDetailCanvas]) {
+            c?.getContext('2d')?.clearRect(0, 0, c.width, c.height);
+        }
+        if (this.d.recomputingOverlay) this.d.recomputingOverlay.hidden = true;
+        if (this.d.totalTimeDisplay) this.d.totalTimeDisplay.textContent = formatTime(0);
+        if (this.d.currentTimeDisplay) this.d.currentTimeDisplay.textContent = formatTime(0);
+        if (this.d.sampleRateInfo) this.d.sampleRateInfo.textContent = '';
+        this._setTransportEnabled(false);
+        this._setTransportState('idle', 'unload');
+    }
+
     async _handleFileSelect(e: Event) {
         const input = e.target as HTMLInputElement | null;
         const file = input?.files?.[0] ?? null;

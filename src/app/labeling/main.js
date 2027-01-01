@@ -35,7 +35,8 @@ import { isFolderAccessSupported, folderStore, pickProjectFolder, ensurePermissi
 import { isLite, installExternalLinkHandler } from '../../infrastructure/tauri/runtime.ts';
 import { pickAudioFile, readAudioPath } from '../../infrastructure/tauri/nativeFiles.ts';
 import { saveFile } from '../../infrastructure/saveFile.ts';
-import { ProjectAutosaver, acquireTabLock } from '../../app/project-autosave.ts';
+import { ProjectAutosaver, acquireTabLock, readBetweenEdits } from '../../app/project-autosave.ts';
+import { FileReplacements } from '../../app/file-replacements.ts';
 import { serializeProject, toProjectRecording, deserializeProject, filesNotInProject, folderFileEntry, projectRelativePath, xcRecordingPath, xcMetaPath } from '../../domain/project/workspaceProject.ts';
 import { ProjectLocationPanel } from '../../ui/panels/project-location.ts';
 import { validateAnnotaPayload } from '../../infrastructure/xeno-canto/annotaPayload.ts';
@@ -50,7 +51,7 @@ import { openLabelNameEditor } from '../../domain/annotations.ts';
 import { SimilarReview } from '../../ui/components/similar-review/similar-review.ts';
 import { keyScope, setKeyTarget } from '../../shared/keymap.ts';
 import { installOverlayPeekKey } from '../../ui/components/similar-review/overlay-peek.ts';
-import { newLabelId, isOwnSet, normalizeSet, setStatusFromValidation, adoptLabels, labelsToAdopt, adoptedSourceIds, withoutAdopted, labelsInBox, applyPlayerRestore, migrateSessionState, setDisplayName, removeSetLabels, soloHidden, isSoloSet } from '../../app/annotation-sets.ts';
+import { newLabelId, isOwnSet, normalizeSet, setStatusFromValidation, adoptLabels, labelsToAdopt, adoptedSourceIds, withoutAdopted, labelsInBox, applyPlayerRestore, migrateSessionState, setDisplayName, takeOutSetLabels, soloHidden, isSoloSet } from '../../app/annotation-sets.ts';
 import { OWN_SOURCE_ID, DEFAULT_LAYER_ID, migrateToOwnSource, activeLayerId, asOwnLabel, isOwnLabel, ownLayers, addLayer, renameLayer, setActiveLayer, removeLayer, setLayerAnnotator } from '../../app/label-sources.ts';
 import { XenoCantoPanel, defaultSetInfo, SET_LICENSES } from '../../ui/panels/xc-panel.ts';
 import { AnnotatorProfile, onboardingPending } from '../../app/annotator-profile.ts';
@@ -1991,11 +1992,12 @@ async function addFolderFiles(paths) {
 }
 
 /** Folder recordings: read the audio file from the project folder into a blob URL. */
+const fileReplacements = new FileReplacements();
 async function resolveProjectAudio(entry) {
   // Lite: a local file outside the project, remembered by its absolute path.
   if (isLite() && entry?.filePath && !entry.path && !entry.audioUrl) {
     try {
-      const file = await readAudioPath(entry.filePath);
+      const file = await fileReplacements.read(() => readAudioPath(entry.filePath));
       if (file) recordingManager.update(entry.id, { audioUrl: URL.createObjectURL(file), isBlobUrl: true });
       else selectionMeta.textContent = `File not found: ${entry.filePath}`;
     } catch (e) {
@@ -2005,7 +2007,7 @@ async function resolveProjectAudio(entry) {
   }
   if (!projectStore || !entry?.path) return;
   if (entry.audioUrl?.startsWith('blob:')) return;
-  const file = await projectStore.readAudio(entry.path);
+  const file = await fileReplacements.read(() => projectStore.readAudio(entry.path));
   if (!file) {
     if (entry.source !== 'xc') selectionMeta.textContent = `File missing in project folder: ${entry.path}`;
     return;
@@ -2142,11 +2144,7 @@ function removeLabelSet(id, where = 'all') {
   const name = setDisplayName(s, own ? 'My labels' : 'set');
   const undo = snapshotLabels();   // saves the recording on screen first
   const activeId = recordingManager.activeId || null;
-  // While a recording loads its stored labels are not live yet: treat it like any other entry
-  const live = !activeId || labelStore.entryId === activeId;
-  const r = removeSetLabels(id, where, live ? state.labels : [], recordingManager.getAll(), live ? activeId : null, OWN_SOURCE_ID);
-  for (const [entryId, anns] of r.entries) recordingManager.update(entryId, { annotations: anns });
-  if (live) labelStore.replaceAll(r.live);
+  const r = takeOutSetLabels(id, where, OWN_SOURCE_ID, labelStore, recordingManager);
   if (!own && !r.usedElsewhere) {
     // BirdBox keeps its raw rows to re-fuse on slider changes: drop them with the set
     if (s?.origin === BIRDBOX_ORIGIN) forgetBirdboxResults();
@@ -2513,7 +2511,7 @@ async function activateRecordingEntry(entry) {
   workbench?.recordingChanged();   // what was found in the one before must not be kept in this one
 
   // 4. Load audio
-  let _audioFailed = false;
+  let _audioFailed = false, _audioThere = false;
   try { await resolveProjectAudio(entry); }
   catch (e) {
     if (outdated()) return false;
@@ -2531,7 +2529,7 @@ async function activateRecordingEntry(entry) {
         // Re-fetch through xcPanel so CORS proxy fallback is active
         const _go = await checkXcDuration(entry.xcId);
         if (outdated()) return false;
-        if (!_go) return;
+        if (!_go) { player.unload(); return; }
         const _xcp1 = makeXcProgress(entry.xcId);
         const audio = await xcPanel.fetchAudio(entry.xcId, _xcp1.onStatus, _xcp1.onProgress);
         if (outdated()) return false;
@@ -2552,6 +2550,7 @@ async function activateRecordingEntry(entry) {
           await player.loadUrl(entry.audioUrl);
         }
       }
+      _audioThere = true;
     } catch (e) {
       if (outdated()) return false;
       _audioFailed = true;
@@ -2565,6 +2564,8 @@ async function activateRecordingEntry(entry) {
     }
   }
   if (outdated()) return false;
+  // Its labels must not meet the audio of the recording before: they would be measured on it.
+  if (!_audioThere) player.unload();
   // Keep the status bar's load error visible instead of the plain filename.
   if (!_audioFailed) fileLabel.textContent = entry.filename;
 
@@ -4496,7 +4497,7 @@ if (isLite()) {
     let audio = null;
     if (!entry || (!rel && !entry.audioUrl)) {
       let file = null;
-      try { file = rel ? await projectStore.readAudio(rel) : await readAudioPath(path); }
+      try { file = await fileReplacements.read(() => (rel ? projectStore.readAudio(rel) : readAudioPath(path))); }
       catch (e) { if (seq === _catalogOpenSeq) showLoadError(`Could not read ${path}: ${e?.message || e}`, 'Cannot open'); return; }
       if (seq !== _catalogOpenSeq) return;
       if (!file) { showLoadError(`File not found: ${path}`, 'Cannot open'); return; }
@@ -4846,7 +4847,7 @@ async function importXenoCantoLabels(xcId) {
   const ids = new Set(result.labels.map((l) => l.id));
   const active = recordingManager?.getActive();
   const all = [...(active ? labelsOf(active) : state.labels).filter((l) => !ids.has(l.id)), ...result.labels];
-  if (active) labelStore.load(all, active.id);
+  if (active) setLabelsOf(active, all);   // while it loads they wait with it: on screen there is still other audio
   else labelStore.replaceAll(all);
   relocalizeAllLabels();
   syncToPlayer();
@@ -6622,7 +6623,7 @@ async function writeCatalogLabels(add, what) {
 
 /** A run came or went: facets, suggestions in the editor, Review and the pages that offer runs. `replaced`: recordings whose files have other content now. */
 function runsChangedInCatalog(deleted = null, replaced = []) {
-  if (replaced.length) libraryForgetPictures?.(replaced.map((r) => r.id));
+  if (replaced.length) { fileReplacements.note(); libraryForgetPictures?.(replaced.map((r) => r.id)); }
   catalogView?.catalogChanged();
   void catalogView?.reload();
   if (deleted != null) reviewUndo.forgetRun(deleted);
@@ -6631,17 +6632,28 @@ function runsChangedInCatalog(deleted = null, replaced = []) {
 }
 
 /** Project recordings whose labels may have changed in the catalog: take its state into the editor. */
+let _reloadLater = null;
 async function reloadProjectRecordings() {
   if (!projectStore?.reloadFromCatalog) return;
-  let entries, fresh = null;
-  // What is edited while the catalog answers must not be lost: save it and ask again.
-  for (let i = 0; i < 5 && !fresh; i++) {
-    saveCurrentAnnotationsIfNeeded();
-    await projectAutosaver?.flush();
+  clearTimeout(_reloadLater);
+  const store = projectStore;
+  let entries;
+  // What is edited while the catalog answers must not be lost: it is saved, and the catalog asked again.
+  const fresh = await readBetweenEdits(projectAutosaver, saveCurrentAnnotationsIfNeeded, (ready) => {
     entries = recordingManager.getAll();
-    fresh = await projectStore.reloadFromCatalog(entries.map(toProjectRecording), () => !projectAutosaver?.hasUnsavedChanges).catch(() => []);
+    return store.reloadFromCatalog(entries.map(toProjectRecording), ready).catch(() => []);
+  });
+  if (!fresh) {
+    // edited all the time: once there is a pause
+    const later = () => { _reloadLater = setTimeout(() => {
+      if (projectStore !== store) return;
+      if (projectAutosaver?.hasUnsavedChanges) later(); else void reloadProjectRecordings();
+    }, 2000); };
+    clearTimeout(_reloadLater);
+    later();
+    return;
   }
-  if (!fresh?.some((got) => got && !got.same)) return;
+  if (!fresh.some((got) => got && !got.same)) return;
   const isRun = (l) => String(l?.setId || '').startsWith('run:');
   entries.forEach((entry, i) => {
     const got = fresh[i];
@@ -6933,7 +6945,7 @@ async function installJobs(beforeEl) {
     const key = `${e.projectRoot}\n${e.link}`;
     if (e.error && serverTrouble.get(key) !== e.error) selectionMeta.textContent = `${e.name}: ${e.error}`;
     serverTrouble.set(key, e.error);
-    if (e.report) {
+    if (e.report && !e.error) {   // after an error, what came before it still changed the catalog
       const text = worthSaying(e.report) ? `${e.name}: ${reportText(e.report)}` : '';
       if (text && (serverSaid.get(key) !== text || changedCatalog(e.report))) selectionMeta.textContent = text;
       serverSaid.set(key, text);

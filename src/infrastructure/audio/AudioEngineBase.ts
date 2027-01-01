@@ -24,6 +24,9 @@ export abstract class AudioEngineBase extends EventTarget {
         return this._niAsync('loadFromFile');
     }
 
+    /** Let go of the recording; as before the first one. */
+    unload(): void { this._ni('unload'); }
+
     // ── Transport ────────────────────────────────────────────────────
 
     playPause(): void  { this._ni('playPause'); }

@@ -626,6 +626,14 @@ impl Person {
     fn remove(&self, uid: &str) { aw_catalog::labels::remove_labels(&mut self.cat.lock().unwrap(), &[uid.to_string()]).unwrap(); }
 }
 
+/// Something happens here while the server is sent labels.
+struct Meanwhile<F> { to: std::sync::Arc<LiteClient>, then: F }
+impl<F: Fn()> aw_catalog::server::Remote for Meanwhile<F> {
+    fn get(&self, path: &str) -> aw_catalog::Result<Vec<u8>> { self.to.get(path) }
+    fn post(&self, path: &str, body: &Value) -> aw_catalog::Result<Vec<u8>> { let r = self.to.post(path, body); (self.then)(); r }
+    fn patch(&self, path: &str, body: &Value) -> aw_catalog::Result<Vec<u8>> { self.to.patch(path, body) }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn people_share_their_labels() {
     let Some(s) = server().await else { return };
@@ -751,6 +759,52 @@ async fn people_share_their_labels() {
     ann.label("a9", 9.0, "Parus major", None);
     assert_eq!((ben.sync().await.labels_sent, ann.sync().await.labels_received), (0, 0));
     assert!(!ben.labels().contains("a9"));
+    s.done().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn shared_labels_follow_what_happens_in_between() {
+    let Some(s) = server().await else { return };
+    let (p, _) = s.project(1).await;
+    let (ann, ben) = (Person::new(&s, p, "ann").await, Person::new(&s, p, "ben").await);
+    s.birdnet(p, json!({})).await;
+    let task = s.claim("w1", "BirdNET").await;
+    for r in recs(&task) { s.deliver(&task, r, 3).await; }
+    ann.sync().await;
+    ben.sync().await;
+
+    // a rejection is moved to another find: the first one is open again, unless someone else rejects it, too
+    let rejected = "SELECT COALESCE(group_concat(t0, ' '), '') FROM (SELECT t0 FROM detection WHERE review = 'rejected' ORDER BY t0)";
+    ann.label("a1", 0.0, "Strix aluco", Some((0.0, "absent")));
+    ann.sync().await;
+    ben.sync().await;
+    assert_eq!(ben.get::<String>(rejected), "0.0");
+    ann.label("a1", 1.0, "Strix aluco", Some((1.0, "absent")));
+    ann.sync().await;
+    ben.sync().await;
+    assert_eq!(ben.get::<String>(rejected), "1.0");
+    ben.sql("INSERT INTO label(uid, label_set_id, recording_id, t0, t1, class, polarity, source, detection_id, created_at, updated_at)
+             SELECT 'other', label_set_id, recording_id, t0, t1, class, polarity, source, detection_id, 1, 1 FROM label WHERE uid = 'a1'");
+    ann.remove("a1");
+    ann.sync().await;
+    ben.sync().await;
+    assert_eq!(ben.get::<String>(rejected), "1.0", "the other label still says so");
+    ben.remove("other");
+    ben.sync().await;
+
+    // deleted here while it is sent: nobody keeps it
+    assert!(ann.sync().await.is_empty());
+    ann.label("a2", 2.0, "Parus major", None);
+    let (cat, link, dir) = (ann.cat.clone(), ann.link, ann.dir.clone());
+    let once = std::sync::Once::new();
+    let gone = ann.cat.clone();
+    let remote = Meanwhile { to: ann.remote.clone(), then: move || once.call_once(|| { aw_catalog::labels::remove_labels(&mut gone.lock().unwrap(), &["a2".to_string()]).unwrap(); }) };
+    tokio::task::spawn_blocking(move || {
+        aw_catalog::server::Sync { cat: &cat, link, remote: &remote, project_dir: &dir, machine: "m", cancel: &std::sync::atomic::AtomicBool::new(false) }.labels(&mut |_| {}).unwrap()
+    }).await.unwrap();
+    ben.sync().await;
+    ann.sync().await;
+    assert_eq!((ann.labels().as_str(), ben.labels().as_str()), ("", ""));
     s.done().await;
 }
 
