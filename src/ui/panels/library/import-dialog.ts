@@ -80,6 +80,8 @@ export class ImportDialog {
     #davInterval = 15;
     /** Connected online folders of this project. */
     #online: OnlineSource[] = [];
+    #onlineSeq = 0;
+    #onlineTimer: ReturnType<typeof setTimeout> | null = null;
 
     constructor(o: ImportDialogOptions) {
         this.#o = o;
@@ -98,9 +100,18 @@ export class ImportDialog {
         this.#render();
     }
 
-    async #loadOnline() {
-        try { this.#online = await catalogApi.onlineSources(this.#o.projectRoot); } catch { this.#online = []; }
-        if (this.#dav) this.#renderOnline();
+    async #loadOnline(polling = false) {
+        const seq = ++this.#onlineSeq;
+        let online: OnlineSource[];
+        try { online = await catalogApi.onlineSources(this.#o.projectRoot); } catch { online = polling ? this.#online : []; }
+        if (seq !== this.#onlineSeq) return;
+        const changed = JSON.stringify(online) !== JSON.stringify(this.#online);
+        this.#online = online;
+        if (this.#dav && (changed || !polling)) this.#renderOnline();
+        // Fetching in the background: look again until it is done ("Fetch now" is off meanwhile).
+        if (this.#onlineTimer) clearTimeout(this.#onlineTimer);
+        this.#onlineTimer = online.some((c) => c.fetching)
+            ? setTimeout(() => { if (this.el.isConnected) void this.#loadOnline(true); }, 2000) : null;
     }
 
     /** List of connected folders (right side of the online-folder form). */
@@ -239,9 +250,11 @@ export class ImportDialog {
             await this.#davSync(this.#davSynced);
         } else if (act === 'dav-forget') {
             if (!this.#dav) return;
-            await catalogApi.birdnetLiveDavForget(this.#dav.address, this.#dav.user).catch(() => {});
-            if (this.#davProbe) this.#davProbe.hasStoredPassword = false;
-            this.#status = 'Stored password removed.';
+            try {
+                await catalogApi.birdnetLiveDavForget(this.#dav.address, this.#dav.user);
+                if (this.#davProbe) this.#davProbe.hasStoredPassword = false;
+                this.#status = 'Stored password removed.';
+            } catch (err) { this.#status = `The password is still stored: ${err}`; }
             this.#render();
         } else if (act === 'bnl-import') {
             await this.#importBirdnetLive();
@@ -249,7 +262,10 @@ export class ImportDialog {
             this.#bnl = null;
             this.#status = 'Scanning folder…';
             this.#render();
-            try { this.#suggestions = await catalogApi.suggest(this.#source, true); } catch { this.#suggestions = []; }
+            const scan = ++this.#scanSeq;
+            const sug = await catalogApi.suggest(this.#source, true).catch(() => []);
+            if (scan !== this.#scanSeq) return;   // another folder was chosen meanwhile
+            this.#suggestions = sug;
             if (!this.#profile.patterns.length && this.#suggestions.length) this.#profile = profileFromSuggestions(this.#profile, this.#suggestions);
             this.#status = '';
             this.#render();

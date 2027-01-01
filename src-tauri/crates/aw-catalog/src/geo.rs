@@ -322,6 +322,22 @@ const DET_LAT: &str = "CASE WHEN dt.lat IS NOT NULL AND dt.lon IS NOT NULL THEN 
 const DET_LON: &str = "CASE WHEN dt.lat IS NOT NULL AND dt.lon IS NOT NULL THEN dt.lon WHEN r.lat IS NOT NULL AND r.lon IS NOT NULL THEN r.lon
     ELSE (SELECT lon FROM site WHERE id = r.site_id AND lat IS NOT NULL) END";
 
+/// UTC time of a detection, if known.
+const DET_T: &str = "COALESCE(dt.t_ms, r.start_ms + CAST(dt.t0 * 1000 AS INTEGER))";
+
+fn det_columns() -> String {
+    format!("dt.id, dt.recording_id, dt.run_id, dt.class, dt.score, {DET_LAT}, {DET_LON}, COALESCE(dt.alt, r.alt), {DET_T}, dt.t0,
+             CASE WHEN EXISTS (SELECT 1 FROM label l WHERE l.detection_id = dt.id AND l.polarity = 'present') THEN 'accepted' ELSE COALESCE(dt.review, 'open') END,
+             dt.lat IS NOT NULL AND dt.lon IS NOT NULL")
+}
+
+fn det_row(r: &rusqlite::Row) -> rusqlite::Result<MapDetection> {
+    Ok(MapDetection {
+        id: r.get(0)?, recording_id: r.get(1)?, run_id: r.get(2)?, class: r.get(3)?, score: r.get(4)?, lat: r.get(5)?, lon: r.get(6)?,
+        alt: r.get(7)?, t_ms: r.get(8)?, t0: r.get(9)?, review: r.get(10)?, own_position: r.get(11)?,
+    })
+}
+
 /// FROM … WHERE for detections with a position: of the filtered recordings, at least `min_score`, not rejected;
 /// the library's species filter and `class` narrow them.
 fn detection_base(cat: &Catalog, f: &query::Filter, min_score: f64, class: Option<&str>) -> Result<(String, Vec<Box<dyn rusqlite::ToSql>>)> {
@@ -372,21 +388,58 @@ pub fn detection_grid(cat: &Catalog, f: &query::Filter, min_score: f64, class: O
 /// them to that class and run; rejected ones are left out.
 pub fn map_detections(cat: &Catalog, f: &query::Filter, min_score: f64, limit: i64) -> Result<MapDetections> {
     let (base, p) = detection_base(cat, f, min_score, None)?;
-    let (lat, lon) = (DET_LAT, DET_LON);
     let total: i64 = cat.conn.query_row(&format!("SELECT COUNT(*) {base}"), params_from_iter(p.iter()), |r| r.get(0))?;
     let classes: Vec<(String, i64)> = cat.conn.prepare(&format!("SELECT dt.class, COUNT(*) AS n {base} GROUP BY dt.class ORDER BY n DESC, dt.class"))?
         .query_map(params_from_iter(p.iter()), |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<std::result::Result<_, _>>()?;
     let mut st = cat.conn.prepare(&format!(
-        "SELECT dt.id, dt.recording_id, dt.run_id, dt.class, dt.score, {lat}, {lon}, COALESCE(dt.alt, r.alt),
-                COALESCE(dt.t_ms, r.start_ms + CAST(dt.t0 * 1000 AS INTEGER)), dt.t0,
-                CASE WHEN EXISTS (SELECT 1 FROM label l WHERE l.detection_id = dt.id) THEN 'accepted' ELSE COALESCE(dt.review, 'open') END,
-                dt.lat IS NOT NULL AND dt.lon IS NOT NULL
-         {base} ORDER BY dt.score DESC, dt.id LIMIT {}", limit.max(0)))?;
-    let detections = st.query_map(params_from_iter(p.iter()), |r| Ok(MapDetection {
-        id: r.get(0)?, recording_id: r.get(1)?, run_id: r.get(2)?, class: r.get(3)?, score: r.get(4)?, lat: r.get(5)?, lon: r.get(6)?,
-        alt: r.get(7)?, t_ms: r.get(8)?, t0: r.get(9)?, review: r.get(10)?, own_position: r.get(11)?,
-    }))?.collect::<std::result::Result<_, _>>()?;
+        "SELECT {} {base} ORDER BY dt.score DESC, dt.id LIMIT {}", det_columns(), limit.max(0)))?;
+    let detections = st.query_map(params_from_iter(p.iter()), det_row)?.collect::<std::result::Result<_, _>>()?;
     Ok(MapDetections { detections, total, classes })
+}
+
+/// Detections before the track's start or after its end that still count as on it.
+const TRACK_SLACK_MS: i64 = 60_000;
+/// Heard this close to where the track was at that time: heard on the track.
+const ON_TRACK_M: f64 = 200.0;
+/// Track points at most this far apart say where the track was between them.
+const TRACK_GAP_MS: i64 = 600_000;
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackDetections {
+    /// Best detections first, at most the limit.
+    pub detections: Vec<MapDetection>,
+    /// All detections on the track, and their distinct classes.
+    pub total: usize,
+    pub species: usize,
+}
+
+/// Detections (as `map_detections`) made on a track: in its time span, and from the track's recorder, from a
+/// recording the track gave its position, or heard near where the track was at that time. Others recorded
+/// elsewhere meanwhile.
+pub fn track_detections(cat: &Catalog, track_id: i64, f: &query::Filter, min_score: f64, limit: usize) -> Result<TrackDetections> {
+    let mut out = TrackDetections { detections: vec![], total: 0, species: 0 };
+    let pts = track_points(cat, track_id)?;
+    let (Some(first), Some(last)) = (pts.first(), pts.last()) else { return Ok(out) };
+    let (base, mut p) = detection_base(cat, f, min_score, None)?;
+    let sql = format!(
+        "SELECT {}, COALESCE(r.track_id = {track_id}, 0) OR COALESCE(r.device_id = (SELECT device_id FROM track WHERE id = {track_id}), 0)
+         {base} AND {DET_T} BETWEEN ? AND ? ORDER BY dt.score DESC, dt.id", det_columns());
+    p.push(Box::new(first.t_ms.saturating_sub(TRACK_SLACK_MS)));
+    p.push(Box::new(last.t_ms.saturating_add(TRACK_SLACK_MS)));
+    let mut classes = std::collections::HashSet::new();
+    let mut st = cat.conn.prepare(&sql)?;
+    let mut rows = st.query(params_from_iter(p.iter()))?;
+    while let Some(r) = rows.next()? {
+        let d = det_row(r)?;
+        let near = || d.t_ms.and_then(|t| position_at(&pts, t, TRACK_GAP_MS)).is_some_and(|q| haversine_m(q.lat, q.lon, d.lat, d.lon) <= ON_TRACK_M);
+        if !(r.get::<_, bool>(12)? || near()) { continue; }
+        out.total += 1;
+        if !classes.contains(&d.class) { classes.insert(d.class.clone()); }
+        if out.detections.len() < limit { out.detections.push(d); }
+    }
+    out.species = classes.len();
+    Ok(out)
 }
 
 /// A point of the elevation profile: distance along the track from its start.
@@ -571,6 +624,57 @@ mod tests {
         delete_track(&mut cat, tr).unwrap();
         assert_eq!(crate::count(&cat, "SELECT COUNT(*) FROM recording WHERE pos_origin = 'track'").unwrap(), 0);
         assert_eq!(crate::count(&cat, "SELECT COUNT(*) FROM recording WHERE lat IS NOT NULL").unwrap(), 2, "manual and header stay");
+    }
+
+    #[test]
+    fn only_a_present_label_confirms_a_detection() {
+        let cat = fixture();
+        cat.conn.execute_batch("INSERT INTO run(id, uid, kind, model, status, created_at) VALUES (1, 'r', 'imported', 'm', 'done', 0);
+            INSERT INTO detection(id, run_id, recording_id, t0, t1, class, score, lat, lon) SELECT 1, 1, MIN(id), 0, 3, 'A', 0.9, 50, 8 FROM recording;
+            INSERT INTO label_set(id, uid, name, created_at, updated_at) VALUES (77, 'ls', 'x', 0, 0);
+            INSERT INTO label(uid, label_set_id, recording_id, t0, t1, class, polarity, source, detection_id, created_at, updated_at)
+              SELECT 'l', 77, MIN(id), 0, 3, 'A', 'present', 'accepted', 1, 0, 0 FROM recording;").unwrap();
+        let review = || map_detections(&cat, &Filter::default(), 0.0, 10).unwrap().detections[0].review.clone();
+        assert_eq!(review(), "accepted");
+        cat.conn.execute("UPDATE label SET polarity = 'absent'", []).unwrap();
+        assert_eq!(review(), "open");
+    }
+
+    /// The profile counts what was heard on the track, whatever else the library holds.
+    #[test]
+    fn track_detections_are_those_of_the_track() {
+        let mut cat = fixture();
+        let t0 = 1_700_000_000_000i64;
+        // 1 km north in 10 minutes
+        let pts: Vec<TrackPoint> = (0..11).map(|i| TrackPoint { t_ms: t0 + i * 60_000, lat: 50.0 + i as f64 * 0.0009, lon: 8.0, alt: None }).collect();
+        let dev: Vec<i64> = cat.conn.prepare("SELECT id FROM device ORDER BY id LIMIT 2").unwrap()
+            .query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect();
+        let tr = save_track(&mut cat, "walk", None, Some(dev[0]), &pts).unwrap();
+        let recs = crate::query::ids(&cat, &Filter::default()).unwrap();
+        cat.conn.execute("UPDATE recording SET device_id = ?1, lat = NULL, lon = NULL, track_id = NULL, start_ms = ?2", params![dev[1], t0]).unwrap();
+        cat.conn.execute("UPDATE recording SET device_id = ?1, lat = 50.0, lon = 8.0 WHERE id = ?2", params![dev[0], recs[0]]).unwrap();
+        cat.conn.execute("UPDATE recording SET lat = 50.0045, lon = 8.0, track_id = ?1 WHERE id = ?2", params![tr, recs[1]]).unwrap();
+        cat.conn.execute_batch("INSERT INTO run(id, uid, kind, model, status, created_at) VALUES (1, 'r', 'imported', 'm', 'done', 0);").unwrap();
+        let add = |rec: i64, class: &str, score: f64, pos: Option<(f64, f64)>, at_s: i64| {
+            cat.conn.execute("INSERT INTO detection(run_id, recording_id, t0, t1, class, score, lat, lon, t_ms) VALUES (1, ?1, ?2, ?2 + 3, ?3, ?4, ?5, ?6, ?7)",
+                params![rec, at_s as f64, class, score, pos.map(|p| p.0), pos.map(|p| p.1), t0 + at_s * 1000]).unwrap();
+        };
+        add(recs[0], "phone", 0.6, None, 540);                       // the track's recorder, position only of its recording
+        add(recs[1], "matched", 0.6, None, 30);                      // positioned by the track (at its middle)
+        add(recs[2], "near", 0.6, Some((50.0045, 8.001)), 300);      // another recorder 70 m from the walker
+        add(recs[2], "later", 0.6, Some((50.0, 8.0)), 540);          // there the walker was nine minutes before
+        add(recs[2], "after", 0.6, Some((50.009, 8.0)), 3600);
+        for i in 0..50 { add(recs[2], "far", 0.99, Some((0.0, 8.0)), i * 10); }
+        let d = track_detections(&cat, tr, &Filter::default(), 0.5, 10).unwrap();
+        let mut got: Vec<&str> = d.detections.iter().map(|x| x.class.as_str()).collect();
+        got.sort_unstable();
+        assert_eq!(got, ["matched", "near", "phone"]);
+        assert_eq!((d.total, d.species), (3, 3));
+        let d = track_detections(&cat, tr, &Filter::default(), 0.5, 1).unwrap();
+        assert_eq!((d.detections.len(), d.total), (1, 3), "the limit only cuts what is drawn");
+        let one = Filter { detection: Some(crate::query::DetectionFilter { class: "near".into(), min_score: 0.5, run_id: None }), ..Default::default() };
+        assert_eq!(track_detections(&cat, tr, &one, 0.5, 10).unwrap().total, 1, "the library filter narrows them");
+        assert_eq!(track_detections(&cat, tr, &Filter::default(), 0.7, 10).unwrap().total, 0);
     }
 
     #[test]

@@ -125,7 +125,7 @@ fn new_secret() -> Result<String, String> {
     }).collect())
 }
 
-fn now_iso() -> String { chrono_like_now() }
+pub(crate) fn now_iso() -> String { chrono_like_now() }
 fn chrono_like_now() -> String {
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) as i64;
     let (d, s) = (secs.div_euclid(86400), secs.rem_euclid(86400));
@@ -201,7 +201,6 @@ struct Shared {
     /// Uploads being written right now.
     uploading: AtomicUsize,
     on_session: Mutex<Option<mpsc::Sender<PathBuf>>>,
-    last_upload_at: Mutex<Option<Instant>>,
 }
 
 impl Shared {
@@ -221,6 +220,18 @@ pub struct Stats {
     pub last_upload: Option<String>,
     pub last_import: Option<String>,
     pub last_error: Option<String>,
+}
+
+impl Stats {
+    fn imported(&mut self, res: &Result<aw_catalog::birdnet_live::ImportReport, String>) {
+        match res {
+            Ok(r) => {
+                self.last_import = Some(format!("{} at {}", r.sessions, now_iso()));
+                if let Some(p) = crate::online_sources::problem(&r.failed, "could not be imported") { self.last_error = Some(p); }
+            }
+            Err(e) => self.last_error = Some(e.clone()),
+        }
+    }
 }
 
 fn uploads_root(project_root: &Path) -> PathBuf { project_root.join(UPLOADS_DIR) }
@@ -344,7 +355,11 @@ async fn put(shared: &Shared, req: &mut Req, project_root: &Path, token_id: &str
     let Some(len) = req.headers().get(hyper::header::CONTENT_LENGTH).and(req.body().size_hint().exact()) else { return resp(411) };
     if is_dir { return resp(403); }
     let max = shared.projects.lock().unwrap().get(project_root).map_or(600, |c| c.max_file_mb) * 1024 * 1024;
-    if len > max { return resp(413); }
+    // A registration the importer would not read does not have to be stored.
+    let registration = local.strip_prefix(base).is_ok_and(|rel| {
+        aw_catalog::birdnet_live::registration_code(&rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/")).is_some()
+    });
+    if len > if registration { max.min(aw_catalog::birdnet_live::MAX_REGISTRATION) } else { max } { return resp(413); }
     if local.is_dir() { return resp(409); }
     let Some(parent) = local.parent() else { return resp(403) };
     // The app creates folders with MKCOL first; the token folder itself appears on demand.
@@ -364,7 +379,6 @@ async fn put(shared: &Shared, req: &mut Req, project_root: &Path, token_id: &str
         let mut stats = shared.stats.lock().unwrap();
         let s = stats.entry(project_root.to_path_buf()).or_default();
         s.files += 1; s.bytes += len; s.last_upload = Some(now.clone());
-        *shared.last_upload_at.lock().unwrap() = Some(Instant::now());
         if session { s.sessions += 1; }
     }
     {
@@ -390,7 +404,6 @@ pub(crate) struct Running {
     url: String,
     host: String,
     port: u16,
-    started: Instant,
 }
 
 /// The app's receiver: at most one server, for all registered projects.
@@ -472,7 +485,6 @@ fn start_server(projects: &[PathBuf], host: &str, port: u16, on_session: Option<
         stats: Mutex::new(HashMap::new()),
         uploading: AtomicUsize::new(0),
         on_session: Mutex::new(on_session),
-        last_upload_at: Mutex::new(None),
     });
     let (stop, stopped) = tokio::sync::oneshot::channel();
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
@@ -485,7 +497,7 @@ fn start_server(projects: &[PathBuf], host: &str, port: u16, on_session: Option<
         rt.shutdown_timeout(Duration::from_secs(5));
     }).map_err(|e| e.to_string())?;
     let url_host = if host.contains(':') { format!("[{host}]") } else { host.to_string() };
-    Ok(Running { url: format!("http://{url_host}:{port}/{SLUG}/"), host: host.to_string(), port, stop: Some(stop), thread: Some(thread), shared, started: Instant::now() })
+    Ok(Running { url: format!("http://{url_host}:{port}/{SLUG}/"), host: host.to_string(), port, stop: Some(stop), thread: Some(thread), shared })
 }
 
 impl Running {
@@ -508,9 +520,11 @@ impl Running {
         if let Some(tx) = self.shared.on_session.lock().unwrap().as_ref() { let _ = tx.send(root.to_path_buf()); }
     }
     fn has_project(&self, root: &Path) -> bool { self.shared.projects.lock().unwrap().contains_key(root) }
-    /// Newest upload over all projects (for "pause after N days without uploads").
-    pub fn last_upload_age(&self) -> Duration {
-        self.shared.last_upload_at.lock().unwrap().unwrap_or(self.started).elapsed()
+    /// Time of the newest upload or invite over all projects (for "pause after N days without uploads"); kept
+    /// in the projects, so it outlives a restart.
+    fn last_activity(&self) -> Option<String> {
+        self.shared.projects.lock().unwrap().values().flat_map(|c| &c.tokens)
+            .flat_map(|t| [Some(t.created_at.clone()), t.last_upload.clone()]).flatten().max()
     }
 }
 
@@ -575,12 +589,7 @@ fn spawn_importer(app: tauri::AppHandle, rx: mpsc::Receiver<PathBuf>, shared: st
             for root in roots {
                 let res = import_uploads(&app, &root);
                 if let Some(sh) = shared.upgrade() {
-                    let mut stats = sh.stats.lock().unwrap();
-                    let s = stats.entry(root.clone()).or_default();
-                    match &res {
-                        Ok(r) => { s.last_import = Some(format!("{} at {}", r.sessions, now_iso())); }
-                        Err(e) => s.last_error = Some(e.clone()),
-                    }
+                    sh.stats.lock().unwrap().entry(root.clone()).or_default().imported(&res);
                 }
                 let (report, error) = match res { Ok(r) => (Some(r), None), Err(e) => (None, Some(e)) };
                 let ev = ImportedEvent { project_root: root.to_string_lossy().into(), report, error, origin: None };
@@ -625,7 +634,23 @@ fn replace_server(old: &mut Option<Running>, projects: &[PathBuf], host: &str, p
 pub(crate) fn start(app: &tauri::AppHandle, projects: &[PathBuf], host: &str, port: u16) -> Result<(), String> {
     let state = app.state::<DropState>();
     let mut run = state.0.lock().map_err(|e| e.to_string())?;
-    let (rx, res) = match replace_server(&mut run, projects, host, port) {
+    start_in(app, &mut run, projects, host, port)
+}
+
+/// Receive for `root` on `host:port`: join the receiver there, or start it for all `projects`. Returns where it
+/// listens. In one go under the lock: the watchdog may stop a quiet receiver at any time.
+fn join_or_start(app: &tauri::AppHandle, root: &Path, projects: &[PathBuf], host: &str, port: u16) -> Result<(String, u16), String> {
+    let state = app.state::<DropState>();
+    let mut run = state.0.lock().map_err(|e| e.to_string())?;
+    match run.as_ref().filter(|r| r.host == host && r.port == port) {
+        Some(r) => r.add_project(root)?,
+        None => start_in(app, &mut run, projects, host, port)?,
+    }
+    run.as_ref().map(|r| (r.host.clone(), r.port)).ok_or_else(|| "the receiver did not start".into())
+}
+
+fn start_in(app: &tauri::AppHandle, run: &mut Option<Running>, projects: &[PathBuf], host: &str, port: u16) -> Result<(), String> {
+    let (rx, res) = match replace_server(run, projects, host, port) {
         Ok(rx) => (Some(rx), Ok(())),
         Err((e, rx)) => (rx, Err(e)),
     };
@@ -636,11 +661,16 @@ pub(crate) fn start(app: &tauri::AppHandle, projects: &[PathBuf], host: &str, po
     res
 }
 
-/// Stop if nothing was uploaded for `quiet` (and nothing is being uploaded); true = stopped.
-pub(crate) fn stop_if_quiet(app: &tauri::AppHandle, quiet: Duration) -> bool {
+/// Newest upload or invite of the running receiver (outer None: not running).
+pub(crate) fn last_activity(app: &tauri::AppHandle) -> Option<Option<String>> {
+    app.state::<DropState>().0.lock().ok()?.as_ref().map(Running::last_activity)
+}
+
+/// Stop if nothing is being uploaded and nothing arrived since `seen`; true = stopped.
+pub(crate) fn stop_if_quiet(app: &tauri::AppHandle, seen: &Option<String>) -> bool {
     let state = app.state::<DropState>();
     let Ok(mut run) = state.0.lock() else { return false };
-    let idle = run.as_ref().is_some_and(|r| r.shared.uploading.load(Ordering::SeqCst) == 0 && r.last_upload_age() >= quiet);
+    let idle = run.as_ref().is_some_and(|r| r.shared.uploading.load(Ordering::SeqCst) == 0 && r.last_activity() == *seen);
     if idle { *run = None; }
     idle
 }
@@ -650,10 +680,10 @@ pub(crate) fn stop(app: &tauri::AppHandle) {
 }
 
 /// Address, port and number of projects of the running receiver.
-pub(crate) fn running_info(app: &tauri::AppHandle) -> Option<(String, u16, usize, Duration)> {
+pub(crate) fn running_info(app: &tauri::AppHandle) -> Option<(String, u16, usize)> {
     let s = app.state::<DropState>();
     let r = s.0.lock().ok()?;
-    r.as_ref().map(|r| (r.host.clone(), r.port, r.shared.projects.lock().unwrap().len(), r.last_upload_age()))
+    r.as_ref().map(|r| (r.host.clone(), r.port, r.shared.projects.lock().unwrap().len()))
 }
 
 // ── Commands ─────────────────────────────────────────────────────────────
@@ -719,17 +749,10 @@ pub fn drop_server_start(app: tauri::AppHandle, project_root: String, host: Stri
     let _ = host.parse::<std::net::IpAddr>().map_err(|_| format!("not an address: {host}"))?;
     let mut s = crate::receiver::load(&app);
     if !s.projects.iter().any(|p| Path::new(p) == root) { s.projects.push(project_root.clone()); }
-    let same = running_info(&app).is_some_and(|(h, p, _, _)| h == host && p == port);
-    if same {
-        let state = app.state::<DropState>();
-        let run = state.0.lock().map_err(|e| e.to_string())?;
-        run.as_ref().unwrap().add_project(&root)?;
-    } else {
-        let projects: Vec<PathBuf> = s.projects.iter().map(PathBuf::from).collect();
-        start(&app, &projects, &host, port)?;
-    }
-    let (h, p, _, _) = running_info(&app).unwrap();
+    let projects: Vec<PathBuf> = s.projects.iter().map(PathBuf::from).collect();
+    let (h, p) = join_or_start(&app, &root, &projects, &host, port)?;
     s.enabled = true;
+    s.quiet = Default::default();
     s.host = Some(h);
     s.port = p;
     crate::receiver::save(&app, &s)?;
@@ -927,7 +950,8 @@ mod tests {
         assert!(!a.join(UPLOADS_DIR).join("tb").exists());
         let got: Vec<PathBuf> = (0..2).map(|_| rx.recv_timeout(Duration::from_secs(2)).unwrap()).collect();
         assert_eq!(got, vec![b.clone(), a.clone()]);
-        assert!(r.last_upload_age() < Duration::from_secs(5));
+        assert_eq!(r.last_activity(), DropConfig::load(&a).unwrap().tokens[0].last_upload, "the newest upload counts");
+        assert!(r.last_activity() > Some("2026".into()));
         drop(r);
         std::fs::remove_dir_all(&a).unwrap();
         std::fs::remove_dir_all(&b).unwrap();
@@ -990,6 +1014,39 @@ mod tests {
         assert!(!root.join(UPLOADS_DIR).join("t1/big.zip").exists());
         drop(r);
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_registration_is_small() {
+        let root = tmp_project("reg");
+        add_token(&root, "t1", "s");
+        let r = start_server(&[root.clone()], "127.0.0.1", 0, None).unwrap();
+        let send = |method: &str, name: &str, len: usize| tauri::async_runtime::block_on(async {
+            reqwest::Client::new().request(reqwest::Method::from_bytes(method.as_bytes()).unwrap(), format!("{}{name}", r.url)).basic_auth("t1", Some("s"))
+                .body(vec![b' '; len]).send().await.unwrap().status().as_u16()
+        });
+        let max = aw_catalog::birdnet_live::MAX_REGISTRATION as usize;
+        assert_eq!(send("MKCOL", ".birdnet-live/", 0), 201);
+        assert_eq!(send("PUT", ".birdnet-live/abcd1234.json", max + 1), 413);
+        assert_eq!(send("PUT", ".birdnet-live__abcd1234.json", max + 1), 413);
+        assert_eq!(send("PUT", ".birdnet-live/abcd1234.json", max), 201);
+        assert_eq!(send("PUT", "BirdNET_Live_x.zip", max + 1), 201, "sessions are larger");
+        drop(r);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn sessions_that_failed_are_shown() {
+        let report = |sessions, failed: &[&str]| Ok(aw_catalog::birdnet_live::ImportReport { sessions,
+            failed: failed.iter().map(|f| (f.to_string(), "invalid Zip archive".to_string())).collect(), ..Default::default() });
+        let mut s = Stats::default();
+        s.imported(&report(2, &[]));
+        assert_eq!(s.last_error, None);
+        s.imported(&report(1, &["a.zip"]));
+        assert!(s.last_import.as_ref().unwrap().starts_with("1 at "));
+        assert_eq!(s.last_error.as_deref(), Some("1 file could not be imported: a.zip: invalid Zip archive"));
+        s.imported(&Err("disk full".into()));
+        assert_eq!(s.last_error.as_deref(), Some("disk full"));
     }
 
     /// What anyone in the network can send without an invite.
