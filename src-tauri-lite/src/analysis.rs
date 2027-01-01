@@ -112,8 +112,10 @@ pub(crate) fn each<T: Send>(
     keep: impl FnMut(&mut Catalog, i64, T) -> Result<usize, String>,
 ) -> Result<bool, String> { each_of(cat, ids, p, false, work, keep) }
 
+pub(crate) const REPLACED: &str = "the file was replaced while it was analysed; start the task again";
+
 /// Which audio a recording stands for: another one after an import found the file changed.
-fn audio_mark(c: &Catalog, id: i64) -> Result<(Option<i64>, Option<i64>), String> {
+pub(crate) fn audio_mark(c: &Catalog, id: i64) -> Result<(Option<i64>, Option<i64>), String> {
     c.conn.query_row("SELECT a.size, a.mtime FROM recording r LEFT JOIN asset a ON a.id = r.asset_id WHERE r.id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)
 }
 
@@ -155,7 +157,7 @@ pub(crate) fn each_of<T: Send>(
                 let mut c = cat.lock().map_err(err)?;
                 match r {
                     // an import took in a new file and cleared the old values: these would come back for good
-                    Ok(_) if !outdated && audio_mark(&c, id)? != mark => p.error(&c, id, "the file was replaced while it was analysed; start the task again")?,
+                    Ok(_) if !outdated && audio_mark(&c, id)? != mark => p.error(&c, id, REPLACED)?,
                     Ok(v) => { let n = keep(&mut c, id, v)?; p.found(n); }
                     Err(e) => p.error(&c, id, &e)?,
                 }

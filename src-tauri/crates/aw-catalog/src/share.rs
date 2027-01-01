@@ -143,9 +143,11 @@ fn find_detection(conn: &Connection, recording: i64, d: &DetRef) -> Result<Optio
         .query_row(params![recording, d.run, d.t0, d.t1, d.class], |r| Ok((r.get(0)?, r.get(1)?))).optional()?)
 }
 
-/// Review state of a detection that a label decides about: an absent label is a rejection.
+/// Review state of a detection that a label (stored already) decides about: an absent label is a rejection, also if
+/// another label says otherwise.
 fn review(conn: &Connection, detection: i64, polarity: &str) -> Result<()> {
-    conn.prepare_cached("UPDATE detection SET review = ?2 WHERE id = ?1")?.execute(params![detection, (polarity == "absent").then_some("rejected")])?;
+    conn.prepare_cached("UPDATE detection SET review = CASE WHEN ?2 OR EXISTS (SELECT 1 FROM label WHERE detection_id = ?1 AND polarity = 'absent') THEN 'rejected' END WHERE id = ?1")?
+        .execute(params![detection, polarity == "absent"])?;
     Ok(())
 }
 

@@ -335,6 +335,13 @@ fn run_analysis_job(app: &tauri::AppHandle, cat: &Arc<Mutex<Catalog>>, project_r
     p.end(&*cat.lock().map_err(err)?, finished)
 }
 
+/// What was found in audio that has been replaced meanwhile (`mark`: see `audio_mark`) does not count for the new one.
+fn keep_if_current(c: &mut Catalog, run: i64, id: i64, dets: Vec<runs::Det>, place: Option<&str>, mark: (Option<i64>, Option<i64>)) -> Result<usize, String> {
+    if crate::analysis::audio_mark(c, id)? != mark { return Err(crate::analysis::REPLACED.into()); }
+    runs::store_results_at(c, run, id, &dets, place).map_err(err)?;
+    Ok(dets.len())
+}
+
 fn run_birdnet_job(app: &tauri::AppHandle, cat: &Arc<Mutex<Catalog>>, project_root: &str, job: &runs::JobInfo,
     model: &mut Option<aw_birdnet::BirdNet>, cancel: &AtomicBool) -> Result<(), String> {
     let params: BirdnetParams = serde_json::from_str(job.params_json.as_deref().unwrap_or("{}")).map_err(err)?;
@@ -369,7 +376,8 @@ fn run_birdnet_job(app: &tauri::AppHandle, cat: &Arc<Mutex<Catalog>>, project_ro
             let _ = app.emit(JOBS_EVENT, ev);
             return Ok(());
         }
-        let tgt = runs::target(&*cat.lock().map_err(err)?, id).map_err(err)?;
+        // before the file is fetched or read
+        let (tgt, mark) = { let c = cat.lock().map_err(err)?; (runs::target(&c, id).map_err(err)?, crate::analysis::audio_mark(&c, id)?) };
         let place = tgt.as_ref().filter(|_| params.use_geo && bn.has_geo()).map(|t| t.place());
         let result = (|| -> Result<Vec<runs::Det>, String> {
             let path = crate::server_source::local_file(cat, id)?;
@@ -392,8 +400,8 @@ fn run_birdnet_job(app: &tauri::AppHandle, cat: &Arc<Mutex<Catalog>>, project_ro
         })();
         {
             let mut c = cat.lock().map_err(err)?;
-            match result {
-                Ok(dets) => { ev.detections += dets.len(); runs::store_results_at(&mut c, run_id, id, &dets, place.as_deref()).map_err(err)?; }
+            match result.and_then(|dets| keep_if_current(&mut c, run_id, id, dets, place.as_deref(), mark)) {
+                Ok(n) => ev.detections += n,
                 Err(e) => { ev.errors += 1; runs::job_error(&c, job.id, Some(id), &e).map_err(err)?; }
             }
             ev.done += 1;
@@ -417,6 +425,21 @@ fn run_birdnet_job(app: &tauri::AppHandle, cat: &Arc<Mutex<Catalog>>, project_ro
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_in_replaced_audio_are_not_kept() {
+        let dir = crate::analysis::tests::Tmp::new("replaced");
+        let (cat, ids) = crate::analysis::tests::project(&dir.0);
+        let c = &mut *cat.lock().unwrap();
+        let run = runs::ensure_run(c, &runs::RunSpec { kind: "inference".into(), model: "BirdNET".into(), model_version: None, params_json: "{}".into() }).unwrap();
+        let dets = || vec![runs::Det { t0: 0.0, t1: 3.0, f0: None, f1: None, class: "Strix aluco".into(), score: 0.9 }];
+        let mark = crate::analysis::audio_mark(c, ids[0]).unwrap();
+        assert_eq!(keep_if_current(c, run, ids[0], dets(), None, mark), Ok(1));
+        let mark = crate::analysis::audio_mark(c, ids[1]).unwrap();
+        c.conn.execute("UPDATE asset SET size = size + 1", ()).unwrap();
+        assert!(keep_if_current(c, run, ids[1], dets(), None, mark).unwrap_err().contains("replaced"));
+        assert_eq!(runs::uncovered(c, run, &ids[..2]).unwrap(), [ids[1]], "the next run computes it");
+    }
 
     /// The catalog notes places without knowing the model: its weeks must be the model's.
     #[test]

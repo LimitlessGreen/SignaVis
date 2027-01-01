@@ -783,14 +783,25 @@ async fn shared_labels_follow_what_happens_in_between() {
     ann.sync().await;
     ben.sync().await;
     assert_eq!(ben.get::<String>(rejected), "1.0");
-    ben.sql("INSERT INTO label(uid, label_set_id, recording_id, t0, t1, class, polarity, source, detection_id, created_at, updated_at)
-             SELECT 'other', label_set_id, recording_id, t0, t1, class, polarity, source, detection_id, 1, 1 FROM label WHERE uid = 'a1'");
+    ben.sql("INSERT INTO label(uid, label_set_id, recording_id, t0, t1, class, polarity, source, layer, detection_id, created_at, updated_at)
+             SELECT 'other', label_set_id, recording_id, t0, t1, class, polarity, source, 'second', detection_id, 1, 1 FROM label WHERE uid = 'a1'");
     ann.remove("a1");
     ann.sync().await;
     ben.sync().await;
     assert_eq!(ben.get::<String>(rejected), "1.0", "the other label still says so");
+    // someone accepts it on another layer: it stays rejected, also when that is taken back
+    ann.label("a3", 1.0, "Strix aluco", Some((1.0, "present")));
+    ann.sync().await;
+    ben.sync().await;
+    assert!(ben.labels().contains("a3 1.0 Strix aluco present"), "{}", ben.labels());
+    assert_eq!(ben.get::<String>(rejected), "1.0");
+    ann.remove("a3");
+    ann.sync().await;
+    ben.sync().await;
+    assert_eq!(ben.get::<String>(rejected), "1.0");
     ben.remove("other");
     ben.sync().await;
+    ann.sync().await;
 
     // deleted here while it is sent: nobody keeps it
     assert!(ann.sync().await.is_empty());

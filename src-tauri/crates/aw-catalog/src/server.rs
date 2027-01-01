@@ -353,10 +353,10 @@ impl Sync<'_> {
         if self.send_sites(&now, rep)? { now = state()?; }
         let state = now;
         rep.open_jobs = state.open_jobs;
-        let frame = self.with(|c| self.frame(c, &state, rep))?;
-        if stamp.as_deref() != Some(&state.recordings) && !self.recordings(&state, frame, rep, progress)? { rep.cancelled = true; return Ok(()); }
+        let mut frame = self.with(|c| self.frame(c, &state, rep))?;
+        if stamp.as_deref() != Some(&state.recordings) && !self.recordings(&state, &mut frame, rep, progress)? { rep.cancelled = true; return Ok(()); }
         for run in &state.runs {
-            if !self.results(run, rep, progress)? { rep.cancelled = true; return Ok(()); }
+            if !self.results(run, &frame.waiting, rep, progress)? { rep.cancelled = true; return Ok(()); }
         }
         // Last: labels are tied to detections.
         crate::share::exchange(self, rep, progress)
@@ -420,7 +420,7 @@ impl Sync<'_> {
         let mount = mounts(&tx.query_row("SELECT mounts_json FROM server_link WHERE id = ?1", [self.link], |r| r.get::<_, String>(0))?).remove(self.machine);
         tx.execute("UPDATE server_link SET name = ?2 WHERE id = ?1", params![self.link, state.name])?;
         let mut frame = Frame { link: self.link, run_key: new_uid(), roots: HashMap::new(), sites: state.sites.iter().map(|s| (s.id, s.clone())).collect(),
-            devices: state.devices.iter().map(|d| (d.id, d.clone())).collect(), used_devices: HashSet::new() };
+            devices: state.devices.iter().map(|d| (d.id, d.clone())).collect(), used_devices: HashSet::new(), waiting: HashSet::new() };
         for r in &state.roots {
             if !r.path.is_empty() && !is_safe(&r.path) { return Err(format!("folder of the server refused: {}", r.path).into()); }
             if !is_name(&r.uid) { return Err(format!("folder of the server refused: {}", r.name).into()); }
@@ -450,8 +450,8 @@ impl Sync<'_> {
     }
 
     /// Recordings, one block of ids at a time and only blocks that changed. False: cancelled.
-    fn recordings(&self, state: &State, mut frame: Frame, rep: &mut Report, progress: &mut dyn FnMut(Step)) -> Result<bool> {
-        let done = self.blocks(state, &mut frame, rep, progress);
+    fn recordings(&self, state: &State, frame: &mut Frame, rep: &mut Report, progress: &mut dyn FnMut(Step)) -> Result<bool> {
+        let done = self.blocks(state, frame, rep, progress);
         // Clock periods set here for a recorder also hold for its new recordings, however far the copy came.
         let mut used: Vec<i64> = frame.used_devices.iter().copied().collect();
         used.sort_unstable();
@@ -479,9 +479,10 @@ impl Sync<'_> {
             done += stamp.as_deref().map_or(0, count);
             self.with(|c| {
                 let tx = c.conn.transaction()?;
-                let (mut whole, mut replaced) = (true, vec![]);
+                // Files came or went since the stamp was read: it is not that of these rows, and could be the stamp again later.
+                let (mut whole, mut replaced) = (stamp.as_deref().is_none_or(|s| count(s) == rows.len()), vec![]);
                 for r in &rows {
-                    match frame.put(&tx, r)? { Put::New => rep.new += 1, Put::Changed => rep.changed += 1, Put::Replaced(id) => { rep.changed += 1; replaced.push(id); } Put::Refused => rep.refused += 1, Put::Same => {} Put::Later => whole = false }
+                    match frame.put(&tx, r)? { Put::New => rep.new += 1, Put::Changed => rep.changed += 1, Put::Replaced(id) => { rep.changed += 1; replaced.push(id); } Put::Refused => rep.refused += 1, Put::Same => {} Put::Later => { whole = false; frame.waiting.insert(r.id); } }
                 }
                 let seen: HashSet<i64> = rows.iter().map(|r| r.id).collect();
                 let here: Vec<(i64, i64)> = tx.prepare_cached("SELECT x.remote_id, r.asset_id FROM server_recording x JOIN recording r ON r.id = x.recording_id JOIN asset a ON a.id = r.asset_id
@@ -508,7 +509,8 @@ impl Sync<'_> {
     }
 
     /// Results of one run that changed. False: cancelled.
-    fn results(&self, run: &RemoteRun, rep: &mut Report, progress: &mut dyn FnMut(Step)) -> Result<bool> {
+    /// `waiting`: recordings (ids there) that are not taken over yet; the results can be of audio that is not here.
+    fn results(&self, run: &RemoteRun, waiting: &HashSet<i64>, rep: &mut Report, progress: &mut dyn FnMut(Step)) -> Result<bool> {
         let known: Option<(Option<i64>, Option<String>)> = self.with(|c| Ok(c.conn.query_row(
             "SELECT run_id, stamp FROM server_run WHERE link_id = ?1 AND remote_id = ?2", [self.link, run.id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?))?;
         match &known {
@@ -546,6 +548,7 @@ impl Sync<'_> {
             let mut todo = Vec::new();
             let mut ids = HashMap::new();
             for (remote, here, has, since) in rows {
+                if waiting.contains(&remote) { continue; }   // `put` asks for them once it is taken over
                 match there.remove(&remote) {
                     Some(t) if !has || since.is_some_and(|s| s != t) => { todo.push(remote); ids.insert(remote, here); }
                     None if since.is_some() => {
@@ -610,6 +613,8 @@ struct Frame {
     sites: HashMap<i64, RemoteSite>,
     devices: HashMap<i64, RemoteDevice>,
     used_devices: HashSet<i64>,
+    /// Ids there of recordings for the next time.
+    waiting: HashSet<i64>,
 }
 
 impl Frame {
@@ -1080,11 +1085,38 @@ mod tests {
         mode(0o555);
         if std::fs::write(dir.join("x"), b"").is_ok() { mode(0o755); return; }   // root may do everything
         c.fake.recs.borrow_mut()[0]["quickHash"] = json!("other");
+        c.fake.result(1, 200, 0.9);
         let (first, hash) = (c.sync(), c.get::<String>("SELECT quick_hash FROM asset WHERE rel_path = 'a.wav'"));
         mode(0o755);
         assert_eq!((first.changed, hash.as_str()), (0, "h1"), "the old file is still what the catalog says");
+        let score = || c.get::<f64>(&format!("SELECT score FROM detection WHERE recording_id = {id}"));
+        assert_eq!((first.results, score()), (0, 0.5), "no finds of the new file with the old one");
         let r = c.sync();
-        assert_eq!((r.changed, r.results, f.exists()), (1, 1, false));
+        assert_eq!((r.changed, r.results, f.exists(), score()), (1, 1, false, 0.9));
+    }
+
+    /// A file that was away only while its block was read: the stamp is soon the one from before again.
+    #[test]
+    fn a_stamp_does_not_stand_for_other_rows() {
+        struct Away<'a>(&'a Fake);
+        impl Remote for Away<'_> {
+            fn get(&self, path: &str) -> Result<Vec<u8>> {
+                let body = self.0.get(path)?;
+                if !path.contains("/recordings?") { return Ok(body); }
+                let rows: Vec<Value> = serde_json::from_slice(&body)?;
+                Ok(serde_json::to_vec(&rows.into_iter().filter(|r| r["id"] != 2).collect::<Vec<_>>())?)
+            }
+            fn post(&self, path: &str, body: &Value) -> Result<Vec<u8>> { self.0.post(path, body) }
+            fn patch(&self, path: &str, body: &Value) -> Result<Vec<u8>> { self.0.patch(path, body) }
+        }
+        let c = Copy::new(Catalog::open_in_memory().unwrap());
+        c.sync();
+        c.fake.recs.borrow_mut()[0]["mtime"] = json!(2);
+        let r = Sync { cat: &c.cat, link: c.link, remote: &Away(&c.fake), project_dir: &c.dir, machine: "m", cancel: &AtomicBool::new(false) }.run(&mut |_| {}).unwrap();
+        assert_eq!(r.missing, 1);
+        assert_eq!(c.sync().changed, 1, "it is back");
+        assert!(c.sync().is_empty());
+        assert_eq!(c.fake.asked.borrow().len(), 1, "and that holds");
     }
 
     #[test]

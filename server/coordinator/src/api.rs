@@ -77,7 +77,8 @@ async fn health(State(app): State<App>) -> ApiResult<&'static str> {
 // ── Copies ────────────────────────────────────────────────────────────
 
 /// Of recording `r` with file `a`: other whenever anything about them is.
-const RECORDINGS_STAMP: &str = "COUNT(*) || ':' || COALESCE(SUM(hashtextextended(r::text || a::text, 0)), 0)";
+/// Before the colon, how many of them `/recordings` lists: a copy that got another number read a different state than the stamp.
+const RECORDINGS_STAMP: &str = "COUNT(*) FILTER (WHERE a.status = 'ok') || ':' || COALESCE(SUM(hashtextextended(r::text || a::text, 0)), 0)";
 
 /// What a client that keeps a copy of a project (SignaVis Lite) compares with its own: folders, sites and
 /// recorders as they are; for the many recordings and results a stamp that changes when any of them does.

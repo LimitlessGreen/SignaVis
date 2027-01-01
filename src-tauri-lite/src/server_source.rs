@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
@@ -50,7 +50,9 @@ struct Shared {
     /// One fetch per file at a time.
     files: Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>,
     /// What a server last said about its jobs, for when it does not answer.
-    jobs: Mutex<HashMap<Key, Vec<Value>>>,
+    jobs: Mutex<HashMap<Key, (u64, Vec<Value>)>>,
+    /// Counts the questions about jobs: a late answer to an older one does not replace a newer one.
+    asked: AtomicU64,
 }
 static SHARED: LazyLock<Shared> = LazyLock::new(Shared::default);
 static APP: OnceLock<AppHandle> = OnceLock::new();
@@ -497,9 +499,11 @@ pub async fn server_run_birdnet(state: tauri::State<'_, CatalogState>, project_r
 }
 
 /// What a server said about its jobs, or if it did not answer, the last time.
-fn last_jobs(key: Key, now: Option<Vec<Value>>) -> Vec<Value> {
+fn last_jobs(key: Key, asked: u64, now: Option<Vec<Value>>) -> Vec<Value> {
     let Ok(mut known) = SHARED.jobs.lock() else { return now.unwrap_or_default() };
-    match now { Some(v) => { known.insert(key, v.clone()); v } None => known.get(&key).cloned().unwrap_or_default() }
+    let last = known.entry(key).or_default();
+    if let Some(v) = now { if asked > last.0 { *last = (asked, v); } }
+    last.1.clone()
 }
 
 /// Jobs of the connected projects, newest first, as the task list shows them. Of a server that does not answer,
@@ -511,8 +515,9 @@ pub async fn server_jobs(state: tauri::State<'_, CatalogState>, project_root: St
         let links = server::links(&*cat.lock().map_err(err)?, &machine_name()).map_err(err)?;
         let mut out: Vec<Value> = Vec::new();
         for l in links.into_iter().filter(|l| l.active) {
-            let asked = Http::stored(&l.address).and_then(|h| wait(async { json_of::<Vec<Value>>(h.get(&format!("/projects/{}/jobs", l.project)).await?).await })).ok();
-            let jobs = last_jobs((project_root.clone(), l.id), asked);
+            let question = SHARED.asked.fetch_add(1, Ordering::SeqCst) + 1;
+            let answer = Http::stored(&l.address).and_then(|h| wait(async { json_of::<Vec<Value>>(h.get(&format!("/projects/{}/jobs", l.project)).await?).await })).ok();
+            let jobs = last_jobs((project_root.clone(), l.id), question, answer);
             for mut j in jobs.into_iter().filter(|j| j["kind"] != "scan" || matches!(j["status"].as_str(), Some("queued" | "running"))) {
                 j["link"] = json!(l.id);
                 j["server"] = json!(l.name);
@@ -632,10 +637,11 @@ mod tests {
     #[test]
     fn jobs_of_a_server_that_is_away_are_still_known() {
         let key = || ("/jobs-test".to_string(), 1);
-        assert!(last_jobs(key(), None).is_empty());
-        last_jobs(key(), Some(vec![json!({"id": 1})]));
-        assert_eq!(last_jobs(key(), None), [json!({"id": 1})]);
-        assert!(last_jobs(key(), Some(vec![])).is_empty() && last_jobs(key(), None).is_empty());
+        assert!(last_jobs(key(), 1, None).is_empty());
+        last_jobs(key(), 3, Some(vec![json!({"id": 1})]));
+        assert_eq!(last_jobs(key(), 4, None), [json!({"id": 1})]);
+        assert_eq!(last_jobs(key(), 2, Some(vec![json!({"id": 9})])), [json!({"id": 1})], "the answer to an older question");
+        assert!(last_jobs(key(), 5, Some(vec![])).is_empty() && last_jobs(key(), 6, None).is_empty());
     }
 
     #[test]
