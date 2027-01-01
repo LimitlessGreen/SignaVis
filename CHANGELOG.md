@@ -9,6 +9,34 @@ All notable changes to this project will be documented in this file.
   recordings on a file server and queues BirdNET jobs, and workers on any number
   of machines that compute them with the same code and settings as SignaVis Lite.
   Used over HTTP for now; Lite cannot connect to it yet.
+- **Lite: page Analyse.** Measurements of all calls in the view (own labels or the
+  suggestions of a run) as a table: peak, centre, 5 and 95 % frequency, duration,
+  entropy, signal-to-noise ratio, the course of the call and more. With plots per
+  species, and activity by hour, day, month or site, also per recorded hour.
+  Tables can be saved as CSV, charts as PNG or SVG.
+- **Lite: page Soundscape.** Acoustic indices, sound levels, third octaves and a
+  long-term spectrum of whole recordings. Levels are relative to full scale
+  unless you enter the calibration of your recorder.
+- **Lite: page Deliver.** Writes what is in the view into a folder: clips of calls,
+  whole recordings or recordings split into pieces (WAV, with filter, level, sample
+  rate, file names from a template and GUANO metadata), or tables for Raven,
+  Audacity and spreadsheets. Originals are only read, existing files are never
+  overwritten.
+- **Lite: detectors** for calls BirdNET does not know: by energy in a band, by
+  level, or by one call as a template. Finds show over the spectrogram while you
+  set them up; run on the view, they can be decided on in Review.
+- **Lite: group similar calls, name calls by your labels** (menu Analyse). Groups
+  can be named, joined and moved between in Review.
+- **Lite: import tables of calls** from Raven, Kaleidoscope, Audacity, BirdNET and
+  other CSV files, as your labels or as suggestions for Review (File › Import).
+- **Lite: delete a run** with its suggestions (⋯ in Review or Analyse); labels you
+  accepted stay. Browse can filter for recordings a run found something in, or
+  searched and found nothing.
+- **Label table: own fields** as columns. They are imported and exported, too.
+- **Call measurements**: lowest, highest, start, end and characteristic frequency,
+  slope and turning points.
+- **Lite: menu bar inside the window** on Linux and Windows; panels can be closed,
+  maximised and kept as named layouts (menu View). The pages are at the bottom.
 - **Lite: hear what you decide.** Selecting a tile in Review plays it, Space plays
   or stops, and A / X / U go straight on to the next open one, which plays too.
   Decisions can be typed faster than they are stored; Ctrl Z takes them back one
@@ -45,8 +73,8 @@ All notable changes to this project will be documented in this file.
   details stand below it.
 - **Lite: one toolbar in Browse** instead of two; sites & recorders and checksums
   are under ⋯.
-- **Lite: no second menu bar** on Linux and Windows. Its entries moved to
-  Project ▾, ⚙ and ?, the shortcuts stay the same. A folder project no longer
+- **Lite: one menu bar** on Linux and Windows: the window's own replaces the
+  system's bright strip, the shortcuts stay the same. A folder project no longer
   offers "New session…", which deleted its labels: use Close project.
 - **Lite: map.** Dark in the dark theme; without positions it says so instead of
   showing Central Europe.
