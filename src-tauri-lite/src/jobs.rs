@@ -12,7 +12,7 @@
 // or SIGNAVIS_BIRDNET_MODEL_DIR (development).
 // ═══════════════════════════════════════════════════════════════════════
 
-use aw_catalog::{Catalog, machine_name, query::Filter, runs};
+use aw_catalog::{Catalog, machine_name, query::Filter, runs::{self, BirdnetParams}};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -113,19 +113,6 @@ pub async fn birdnet_model_download(app: tauri::AppHandle) -> Result<BirdnetMode
 }
 
 // ── Jobs ──────────────────────────────────────────────────────────────
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct BirdnetParams {
-    pub min_confidence: f32,
-    pub overlap: f64,
-    /// Use the geo model with each recording's position and week (no position: not filtered).
-    pub use_geo: bool,
-    pub geo_threshold: f32,
-}
-impl Default for BirdnetParams {
-    fn default() -> Self { Self { min_confidence: 0.25, overlap: 0.0, use_geo: true, geo_threshold: 0.03 } }
-}
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -276,21 +263,6 @@ fn claim(runner: &Mutex<Runner>, cancel: &AtomicBool) -> Option<(String, Arc<Mut
     None
 }
 
-/// Local calendar day of a UTC start → BirdNET geo week (1–48).
-fn geo_week_of(start_ms: i64, offset_min: i64) -> u32 {
-    let days = (start_ms + offset_min * 60_000).div_euclid(86_400_000);
-    // civil from days (H. Hinnant)
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    aw_birdnet::geo_week(m, d)
-}
-
 fn run_birdnet_job(app: &tauri::AppHandle, cat: &Arc<Mutex<Catalog>>, project_root: &str, job: &runs::JobInfo,
     model: &mut Option<aw_birdnet::BirdNet>, cancel: &AtomicBool) -> Result<(), String> {
     let params: BirdnetParams = serde_json::from_str(job.params_json.as_deref().unwrap_or("{}")).map_err(err)?;
@@ -304,13 +276,7 @@ fn run_birdnet_job(app: &tauri::AppHandle, cat: &Arc<Mutex<Catalog>>, project_ro
         *model = Some(aw_birdnet::BirdNet::load(&dir, threads).map_err(|e| format!("BirdNET model ({}): {e}", dir.display()))?);
     }
     let bn = model.as_mut().unwrap();
-    // rounded: f32 → JSON would write 0.029999999 and the key must not depend on float noise
-    let r4 = |x: f64| (x * 1e4).round() / 1e4;
-    let canonical = serde_json::json!({
-        "minConfidence": r4(params.min_confidence as f64), "overlap": r4(params.overlap),
-        "geo": if params.use_geo && bn.has_geo() { serde_json::json!(r4(params.geo_threshold as f64)) } else { serde_json::Value::Null },
-    }).to_string();
-    let spec = runs::RunSpec { kind: "inference".into(), model: bn.model_id.clone(), model_version: None, params_json: canonical };
+    let spec = params.spec(&bn.model_id, bn.has_geo());
     let (run_id, todo) = {
         let c = cat.lock().map_err(err)?;
         let run_id = runs::ensure_run(&c, &spec).map_err(err)?;
@@ -342,7 +308,7 @@ fn run_birdnet_job(app: &tauri::AppHandle, cat: &Arc<Mutex<Catalog>>, project_ro
             let geo = match (&tgt, params.use_geo && bn.has_geo()) {
                 (Some(t), true) if t.lat.is_some() && t.lon.is_some() => {
                     let (lat, lon) = (t.lat.unwrap(), t.lon.unwrap());
-                    let week = t.start_ms.map(|s| geo_week_of(s, t.local_offset_min.unwrap_or(0)));
+                    let week = t.start_ms.map(|s| aw_birdnet::geo_week_at(s, t.local_offset_min.unwrap_or(0)));
                     // positions to ~100 m share one geo call
                     let key = ((lat * 1000.0).round() as i64, (lon * 1000.0).round() as i64, week.unwrap_or(0));
                     if !geo_cache.contains_key(&key) {
@@ -403,17 +369,5 @@ mod tests {
         assert_eq!(claim(&runner, &cancel).unwrap().0, "b");
         assert!(claim(&runner, &cancel).is_none());
         assert!(!runner.lock().unwrap().running, "the next kick starts a new runner");
-    }
-
-    #[test]
-    fn geo_week_uses_the_local_day() {
-        // 2023-03-15 23:30 UTC = 16 Mar local at +60 min → week 11 (15th) vs 11 (16th, still days 15–21)
-        let ms = 1_678_923_000_000; // 2023-03-15T23:30:00Z
-        assert_eq!(geo_week_of(ms, 0), 11);
-        // 2023-01-31 23:30 UTC, +60 min → 1 Feb → week 5
-        assert_eq!(geo_week_of(1_675_207_800_000, 60), 5);
-        assert_eq!(geo_week_of(1_675_207_800_000, 0), 4);
-        // 31 Dec → 48
-        assert_eq!(geo_week_of(1_704_067_199_000, 0), 48); // 2023-12-31T23:59:59Z
     }
 }
