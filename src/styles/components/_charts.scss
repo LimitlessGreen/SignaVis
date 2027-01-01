@@ -1,0 +1,46 @@
+// Charts of SignaVis Lite (ui/charts). Series colours are checked for colour vision deficiency
+// against these surfaces; at most three series, further ones are grey.
+.chart { --viz-1: #338ced; --viz-2: #e76624; --viz-3: #00a888; --viz-rest: #6b7488; --viz-surface: var(--color-bg-primary);
+  --viz-grid: color-mix(in srgb, var(--color-text-primary) 10%, transparent); --viz-axis: color-mix(in srgb, var(--color-text-primary) 28%, transparent);
+  --viz-seq-lo: #1b3a66; --viz-seq-hi: #9dc8f7; --viz-none: color-mix(in srgb, var(--color-text-primary) 6%, transparent);
+  position: relative; width: 100%; height: 100%; min-height: 0; overflow: hidden; user-select: none; }
+:root[data-theme="light"] .chart { --viz-1: #257de0; --viz-2: #f47230; --viz-3: #00b894; --viz-rest: #a3a9b8; --viz-seq-lo: #b6d5f8; --viz-seq-hi: #0e3d7e; }
+// a figure for a paper: always on white
+.chart.chart.is-figure { --viz-1: #257de0; --viz-2: #f47230; --viz-3: #00b894; --viz-rest: #a3a9b8; --viz-seq-lo: #b6d5f8; --viz-seq-hi: #0e3d7e; --viz-surface: #fff;
+  --color-text-primary: #16181d; --color-text-secondary: #454a55; }
+.viz-key { display: inline-block; width: 10px; height: 10px; border-radius: 3px; }
+.chart > svg, .chart > canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.chart > canvas { pointer-events: none; }
+.chart {
+  text { font: 11px/1 var(--font-ui, system-ui, sans-serif); fill: var(--color-text-secondary); font-variant-numeric: tabular-nums; }
+  text.name { fill: var(--color-text-primary); }
+  text.ref-label { fill: var(--color-text-primary); }
+  .grid { stroke: var(--viz-grid); }
+  .axis { stroke: var(--viz-axis); }
+  .cross { stroke: var(--viz-axis); pointer-events: none; }
+  .ref { stroke: var(--color-text-secondary); stroke-width: 1.5; stroke-dasharray: 6 4; pointer-events: none; }
+  .ref-label { pointer-events: none; }
+  .hit { fill: transparent; }
+  .shade { fill: color-mix(in srgb, var(--color-text-primary) 5%, transparent); }
+  .mark:hover path, .mark-i.is-hover, .cell:hover { filter: brightness(1.2); }
+  .cell:hover { stroke: var(--color-text-primary); }
+  .hover-ring { fill: none; stroke: var(--color-text-primary); stroke-width: 1.5; pointer-events: none; } }
+.chart-top { cursor: crosshair; touch-action: none; }
+.chart-frame { position: absolute; border: 1px solid var(--color-accent); background: var(--color-accent-faint); pointer-events: none; }
+.chart-scroll { height: 100%; overflow: auto; }
+.chart-empty { height: 100%; display: grid; place-items: center; padding: 12px; text-align: center; color: var(--color-text-secondary); font-size: 12px; }
+.chart-legend { position: absolute; top: 0; left: 46px; right: 8px; display: flex; flex-wrap: wrap; gap: 2px 14px; font-size: 11.5px; color: var(--color-text-secondary);
+  height: 18px; overflow: hidden;
+  span { display: inline-flex; align-items: center; gap: 5px; }
+  i { width: 10px; height: 10px; border-radius: 3px; } }
+.chart-scale { position: absolute; left: 30px; bottom: 2px; display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--color-text-secondary);
+  i { width: 70px; height: 8px; border-radius: 2px; background: linear-gradient(90deg in oklab, var(--viz-seq-lo), var(--viz-seq-hi)); }
+  i.none { width: 10px; margin-left: 10px; background: var(--viz-none); outline: 1px solid var(--viz-grid); } }
+.chart-tip { position: absolute; z-index: 3; pointer-events: none; max-width: 260px; padding: 6px 9px; border-radius: 6px; font-size: 11.5px; line-height: 1.45;
+  background: var(--color-bg-secondary); color: var(--color-text-primary); border: 1px solid var(--color-border); box-shadow: 0 4px 14px rgba(0,0,0,.35); }
+.chart-tip-head { font-weight: 650; }
+.chart-tip-row { display: flex; align-items: center; gap: 6px; white-space: nowrap;
+  i { width: 12px; height: 3px; border-radius: 2px; flex: none; }
+  span { color: var(--color-text-secondary); overflow: hidden; text-overflow: ellipsis; } }
+.chart > canvas.chart-image { image-rendering: pixelated; }
+.chart .col-mark { fill: none; stroke: var(--color-text-primary); stroke-opacity: .7; pointer-events: none; }

@@ -7,6 +7,9 @@ import type {
 } from '../../domain/catalog/catalog-types.ts';
 import type { ThumbResult, ThumbSpec } from '../../domain/catalog/thumb-grid.ts';
 
+import type { ActivityData, Call, CallSource } from '../../app/lite/calls-analysis.ts';
+import type { ExportPreview, ExportWhat, Signal, SoundscapeRow, DetectParams, Template, TemplateMatch } from '../../app/lite/analysis-types.ts';
+
 type Invoke = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 let invokeP: Promise<Invoke> | null = null;
 const call = async <T>(cmd: string, args?: Record<string, unknown>) => {
@@ -127,6 +130,32 @@ export const catalogApi = {
         call<number>('catalog_duplicate_dataset', { projectRoot, id, name, freeze }),
     datasetRemoveRange: (projectRoot: string, id: number, recordingId: number, range: [number, number]) =>
         call<number>('catalog_dataset_remove_range', { projectRoot, id, recordingId, range }),
+    // Analysis over the view (src-tauri-lite/src/analysis.rs, export.rs)
+    analysisStart: (projectRoot: string, filter: CatalogFilter, label: string, kind: 'measure' | 'soundscape' | 'detect' | 'template' | 'group' | 'name' | 'export', params: unknown) =>
+        call<number>('analysis_start', { projectRoot, filter, label, kind, params }),
+    analysisCalls: (projectRoot: string, filter: CatalogFilter, source: CallSource, floorHz: number, limit: number) =>
+        call<{ calls: Call[]; total: number }>('analysis_calls', { projectRoot, filter, source, floorHz, limit }),
+    analysisActivity: (projectRoot: string, filter: CatalogFilter, source: CallSource, top: number) =>
+        call<ActivityData>('analysis_activity', { projectRoot, filter, source, top }),
+    soundscapeRows: (projectRoot: string, filter: CatalogFilter, segmentS: number) =>
+        call<{ rows: SoundscapeRow[]; total: number }>('soundscape_rows', { projectRoot, filter, segmentS }),
+    detectPreview: (projectRoot: string, recordingId: number, params: DetectParams) =>
+        call<Signal[]>('detect_preview', { projectRoot, file: { recordingId }, params }),
+    templatePreview: (projectRoot: string, recordingId: number, t0: number, t1: number, f0: number | null, f1: number | null, minScore: number) =>
+        call<{ template: Template; matches: TemplateMatch[] }>('template_preview', { projectRoot, file: { recordingId }, t0, t1, f0, f1, minScore }),
+    exportPreview: (projectRoot: string, filter: CatalogFilter, what: ExportWhat, name: string) =>
+        call<ExportPreview>('export_preview', { projectRoot, filter, what, name }),
+    /** Recordings meant by names or paths in other programs' tables. */
+    matchFiles: (projectRoot: string, files: string[]) => call<(number | null)[]>('catalog_match_files', { projectRoot, files }),
+    /** Every label of these recordings, points in time and "not here" included. */
+    labelKeys: (projectRoot: string, ids: number[]) => call<{ recordingId: number; t0: number; t1: number; f0: number | null; f1: number | null; class: string; polarity: string }[]>('catalog_label_keys', { projectRoot, ids }),
+    deleteRun: (projectRoot: string, runId: number) => call<number>('catalog_delete_run', { projectRoot, runId }),
+    /** Name a class of a run, or move single detections; gives [id, class before]. */
+    moveClass: (projectRoot: string, runId: number, which: { class: string } | { ids: number[] }, to: string) =>
+        call<[number, string][]>('catalog_move_class', { projectRoot, runId, which, to }),
+    /** Suggestions of another program as a run. */
+    importRun: (projectRoot: string, name: string, items: [number, { t0: number; t1: number; f0: number | null; f1: number | null; class: string; score: number }[]][]) =>
+        call<number>('catalog_import_run', { projectRoot, name, items }),
     recordingDatasets: (projectRoot: string, recordingId: number) => call<Membership[]>('catalog_recording_datasets', { projectRoot, recordingId }),
 };
 

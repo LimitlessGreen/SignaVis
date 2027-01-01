@@ -58,11 +58,12 @@ pub fn store_run(cat: &mut Catalog, spec: &RunSpec, rec: &RecRef, dets: &[DetIn]
 }
 
 /// Per recording reference: the newest run that covered it, with its detections (None: no run / unknown recording).
+/// Detectors and templates (kind 'detector') only when no species model covered it: they must not hide its suggestions.
 pub fn recording_runs(cat: &Catalog, recs: &[RecRef], machine: &str) -> Result<Vec<Option<RecRun>>> {
     let mut run_st = cat.conn.prepare(
         "SELECT r.id, r.uid, r.kind, r.model, r.params_json, r.created_at FROM run r
          JOIN run_coverage c ON c.run_id = r.id WHERE c.recording_id = ?1
-         ORDER BY COALESCE(c.done_at, r.finished_at, r.created_at) DESC, r.id DESC LIMIT 1")?;
+         ORDER BY r.kind = 'detector', COALESCE(c.done_at, r.finished_at, r.created_at) DESC, r.id DESC LIMIT 1")?;
     let mut det_st = cat.conn.prepare(
         "SELECT id, t0, t1, f0, f1, class, score, review FROM detection WHERE run_id = ?1 AND recording_id = ?2 ORDER BY t0, score DESC")?;
     let mut out = Vec::with_capacity(recs.len());
@@ -124,6 +125,14 @@ mod tests {
         let (uid2, _) = store_run(&mut cat, &spec("{\"c\":0.5}"), &xc("XC1"), &[det(0.0, "Strix aluco", 0.9)], "m").unwrap().unwrap();
         assert_ne!(uid, uid2);
         assert_eq!(recording_runs(&cat, &[xc("XC1")], "m").unwrap()[0].as_ref().unwrap().run_uid, uid2);
+
+        // a detector run later does not take the place of a species model
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        let boat = RunSpec { kind: "detector".into(), model: "Energy detector: Boat".into(), ..spec("{}") };
+        store_run(&mut cat, &boat, &xc("XC1"), &[], "m").unwrap();
+        assert_eq!(recording_runs(&cat, &[xc("XC1")], "m").unwrap()[0].as_ref().unwrap().run_uid, uid2);
+        store_run(&mut cat, &boat, &xc("XC9"), &[det(1.0, "Boat", 0.9)], "m").unwrap();
+        assert_eq!(recording_runs(&cat, &[xc("XC9")], "m").unwrap()[0].as_ref().unwrap().kind, "detector", "alone it shows");
 
         // the first run going on with another recording does not bring its old results back here
         std::thread::sleep(std::time::Duration::from_millis(3));

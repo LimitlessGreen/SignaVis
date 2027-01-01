@@ -8,9 +8,12 @@
 // - check:    1 · check a random sample per band → estimated hit rate; 2 · decide by band
 // Data and decisions come through `ReviewApi` (main.js: catalog commands, labels, undo).
 
-import { bands, hitRate, inBand, pct, tileTime, verdict, type Band, type ReviewDet } from '../../../app/review-logic.ts';
+import { bands, hitRate, inBand, pct, runLabel, tilePad, tileSpan, tileTime, tileTop, verdict, type Band, type ReviewDet } from '../../../app/review-logic.ts';
 import type { ClipPlayer } from '../../../app/clip-player.ts';
+import { canName, isGroupName, runCheck, UNGROUPED } from '../../../app/lite/looks.ts';
+import type { NameAsk, Named } from '../looks-dialogs.ts';
 import { heatLut, moveIndex, thumbPixels } from '../../../domain/catalog/thumb-grid.ts';
+import { showContextMenu } from '../../components/context-menu/context-menu.ts';
 
 export interface ViewRun { id: number; uid: string; kind: string; model: string; paramsJson: string | null; recordings: number; detections: number; open: number }
 export interface SpeciesRow { class: string; detections: number; recordings: number; open: number; accepted: number; rejected: number; unsure: number; maxScore: number }
@@ -23,6 +26,8 @@ export interface ReviewApi {
     /** Project folder. */
     root(): string;
     runs(): Promise<ViewRun[]>;
+    /** Ask and remove a run. */
+    deleteRun?(id: number, label: string): void;
     /** Start BirdNET on the recordings shown (offered while there is no run). */
     run?(): void;
     /** Progress of a run that is going on ("BirdNET 34 / 160"), or null. */
@@ -34,9 +39,16 @@ export interface ReviewApi {
     openIds(runId: number, cls: string, band: Band): Promise<number[]>;
     /** The same questions, always about the recordings shown now: for work that waits its turn while the filter may change. */
     frozen(): Pick<ReviewApi, 'tiles' | 'openIds'>;
-    images(ids: number[]): Promise<TileImage[]>;
+    /** Spectrograms of tiles from 0 Hz to `maxHz`, `pads` seconds around each. */
+    images(ids: number[], pads: number[], maxHz: number): Promise<TileImage[]>;
     /** Store a decision for detections; returns how many changed. Undo is offered by the caller. */
     decide(dets: ReviewDet[], d: Decision, note?: string): Promise<number>;
+    /** Ask for a name (species search). */
+    askName?(o: Omit<NameAsk, 'search' | 'display'>): Promise<Named | null>;
+    /** Give detections of a run another name, and the labels made from them; returns how many changed, null when it was refused. */
+    move?(runId: number, which: { ids: number[] }, to: string): Promise<number | null>;
+    /** Several changes that are one step to undo, with what the toast says. */
+    together?(change: () => Promise<void>, what: string): Promise<void>;
     /** Take back the last decision: the ids of its detections; null = none left. */
     undo(): Promise<number[] | null>;
     /** Display name of a species (label language). */
@@ -55,7 +67,6 @@ export interface ReviewApi {
 
 const PAGE = 120;
 const BINS = 30;
-const TILE_SPEC = { w: 240, h: 80, maxHz: 12_000 };
 const SAMPLE_N = { accept: 50, byHand: 30 };
 const COLORS = ['#5cc98a', '#ee8c3b', '#d9c23f', '#e8618c', '#9b7bf0', '#4cb5e8', '#8892a4', '#e5534b', '#3fb2a5', '#c27bd6'];
 const MARK: Record<string, string> = { accepted: '✓', rejected: '✕', unsure: '?' };
@@ -67,11 +78,9 @@ const h = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = '') =
     return e;
 };
 const fmt = (n: number) => n.toLocaleString('en').replace(/,/g, ' ');
-const runLabel = (r: ViewRun) => {
-    let p: any = {};
-    try { p = JSON.parse(r.paramsJson || '{}') || {}; } catch { /* plain */ }
-    return `${r.model.replace(/ Global.*$/, '')}${typeof p.minConfidence === 'number' ? ` ≥ ${p.minConfidence}` : ''}${p.set ? ' · from project' : ''}`;
-};
+
+/** Calls without a group come after all groups. */
+const lastUngrouped = (s: SpeciesRow[]) => [...s.filter((x) => x.class !== UNGROUPED), ...s.filter((x) => x.class === UNGROUPED)];
 
 interface SampleState { seed: number; ids: number[] }
 
@@ -94,8 +103,12 @@ export class ReviewView {
     #sel = new Set<number>();
     #anchor: number | null = null;
     #focus: number | null = null;
-    #images = new Map<number, ImageData | null>();
+    /** Pictures of tiles up to `#imagesTop`, each with the frequency it really ends at (half the sample rate may be lower). */
+    #images = new Map<number, { img: ImageData; top: number } | null>();
+    #imagesTop = 0;
     #lut = heatLut();
+    /** Top frequency of the pictures of this species and run (0 = not known yet). */
+    #top = 0;
     #samples: Record<'accept' | 'byHand', SampleState | null> = { accept: null, byHand: null };
     #gen = 0;               // refresh in progress
     #ctx = 0;               // species / run shown: answers for an earlier one are dropped
@@ -113,7 +126,7 @@ export class ReviewView {
         const gen = ++this.#gen;
         this.#runs = await this.#api.runs().catch(() => []);
         if (gen !== this.#gen) return;
-        if (!this.#runs.length) { this.#dropTiles(); this.#renderStart(); return; }
+        if (!this.#runs.length) { this.#run = null; this.#api.badge?.(0); this.#dropTiles(); this.#renderStart(); return; }
         const run = this.#runs.find((r) => r.id === this.#run?.id) || this.#runs[0];
         if (run.id !== this.#run?.id) this.#dropTiles();
         this.#run = run;
@@ -155,7 +168,7 @@ export class ReviewView {
         const gen = this.#gen;
         const species = await this.#api.species(run.id, 0).catch(() => []);
         if (gen !== this.#gen || run.id !== this.#run?.id) return;
-        this.#species = species;
+        this.#species = lastUngrouped(species);
         if (!keep || !this.#species.some((s) => s.class === this.#cls)) this.#cls = this.#species[0]?.class ?? null;
         this.#renderSpecies();
         await this.#loadSpeciesData();
@@ -171,6 +184,7 @@ export class ReviewView {
 
     /** Another species or run: its tiles must not be decided as the new one's. */
     #dropTiles() {
+        this.#top = 0;
         this.stopSound();
         this.#ctx++;
         this.#tileGen++;
@@ -229,14 +243,17 @@ export class ReviewView {
     }
 
     async #loadImages() {
-        const missing = this.#tiles.filter((t) => !this.#images.has(t.id)).map((t) => t.id).slice(0, 60);
+        const top = this.#top ||= tileTop(this.#tiles);
+        if (top !== this.#imagesTop) { this.#images.clear(); this.#imagesTop = top; }
+        const without = this.#tiles.filter((t) => !this.#images.has(t.id)).slice(0, 60), missing = without.map((t) => t.id);
         if (!missing.length) return;
         for (const id of missing) this.#images.set(id, null);
         try {
-            const res = await this.#api.images(missing);
+            const res = await this.#api.images(missing, without.map(tilePad), top);
+            if (top !== this.#imagesTop) return;   // another species by now, drawn to another height
             missing.forEach((id, i) => {
                 const t = res[i];
-                this.#images.set(id, t && !t.error && t.w ? new ImageData(thumbPixels(t as any, this.#lut), t.w, t.h) : null);
+                this.#images.set(id, t && !t.error && t.w ? { img: new ImageData(thumbPixels(t as any, this.#lut), t.w, t.h), top: t.maxHz || top } : null);
             });
         } catch { /* tiles stay plain */ }
         this.#paintImages();
@@ -245,11 +262,13 @@ export class ReviewView {
 
     #paintImages() {
         for (const c of this.gridEl.querySelectorAll<HTMLCanvasElement>('canvas[data-id]')) {
-            const img = this.#images.get(Number(c.dataset.id));
-            if (!img || c.dataset.painted) continue;
-            c.width = img.width; c.height = img.height;
-            c.getContext('2d')?.putImageData(img, 0, 0);
+            const pic = this.#images.get(Number(c.dataset.id));
+            if (!pic || c.dataset.painted) continue;
+            c.width = pic.img.width; c.height = pic.img.height;
+            c.getContext('2d')?.putImageData(pic.img, 0, 0);
             c.dataset.painted = '1';
+            const tile = c.parentElement!, t = this.#tiles[Number(tile.dataset.i)];
+            if (t?.id === Number(c.dataset.id)) this.#box(tile, t, pic.top);
         }
     }
 
@@ -310,6 +329,14 @@ export class ReviewView {
             void this.#loadSpecies(true);
         });
         tool.appendChild(sel);
+        const run = this.#run;
+        if (run && this.#api.deleteRun) {
+            const more = h('button', 'rv5-more', '⋯') as HTMLButtonElement;
+            more.type = 'button';
+            more.title = 'This run';
+            more.addEventListener('click', () => { const r = more.getBoundingClientRect(); showContextMenu({ x: r.left, y: r.bottom + 4, items: [{ label: 'Delete this run…', danger: true, action: () => this.#api.deleteRun!(run.id, runLabel(run)) }] }); });
+            tool.appendChild(more);
+        }
         el.appendChild(tool);
         const list = h('div', 'rv5-splist');
         this.#species.forEach((s, i) => {
@@ -328,11 +355,16 @@ export class ReviewView {
             const cnt = h('span', `rv5-cnt${open === 100 ? ' full' : open === 0 ? ' none' : ''}`, `${open}% open`);
             row.append(sw, mid, cnt);
             row.title = s.class;
-            row.addEventListener('click', () => {
+            const go = () => {
                 if (this.#cls === s.class) return;
                 this.#cls = s.class;
                 this.#renderSpecies();
                 void this.#loadSpeciesData();
+            };
+            row.addEventListener('click', go);
+            if (this.#canMove()) row.addEventListener('contextmenu', (e) => {
+                e.preventDefault(); go();
+                showContextMenu({ x: e.clientX, y: e.clientY, items: [{ label: 'Name…', hint: 'N', action: () => void this.#nameGroup() }] });
             });
             list.appendChild(row);
         });
@@ -356,7 +388,7 @@ export class ReviewView {
         const sp = this.#species.find((s) => s.class === this.#cls);
         if (!sp) { el.appendChild(h('p', 'rv5-empty', this.#runs.length ? 'Choose a species.' : '')); return; }
         const head = h('div', 'rv5-head');
-        head.appendChild(h('b', '', `${this.#api.name(sp.class)} · ${fmt(sp.detections)} suggestions`));
+        head.appendChild(h('b', '', `${this.#api.name(sp.class)} · ${fmt(sp.detections)} ${this.#isGroups() ? 'calls' : 'suggestions'}`));
         const m = this.#mode;
         if (m.kind !== 'all') {
             const chip = h('button', 'rv5-chip', m.kind === 'band' ? `${m.label} ✕` : `Sample ${m.which === 'accept' ? `≥ ${this.#hi.toFixed(2)}` : `${this.#lo.toFixed(2)}–${this.#hi.toFixed(2)}`} ✕`);
@@ -364,12 +396,20 @@ export class ReviewView {
             chip.addEventListener('click', () => { this.#mode = { kind: 'all' }; this.#clearSel(); void this.#loadTiles(true); });
             head.appendChild(chip);
         }
-        head.appendChild(h('span', 'rv5-sort', 'Sort confidence ↓'));
+        if (this.#canMove()) {
+            const b = h('button', `rv5-btn rv5-name${isGroupName(sp.class) ? ' primary' : ''}`) as HTMLButtonElement;
+            b.type = 'button';
+            b.innerHTML = 'Name… <kbd>N</kbd>';
+            b.title = 'Give this group a name: a species, or anything else. The name of another group joins the two.';
+            b.addEventListener('click', () => void this.#nameGroup());
+            head.appendChild(b);
+        }
+        head.appendChild(h('span', 'rv5-sort', this.#isGroups() ? 'Sort most typical ↓' : 'Sort confidence ↓'));
         el.appendChild(head);
 
         // histogram + threshold
         const hist = h('div', 'rv5-histrow');
-        hist.appendChild(h('span', 'rv5-hl', 'Confidence'));
+        hist.appendChild(h('span', 'rv5-hl', this.#isGroups() ? 'Likeness' : 'Confidence'));
         const bars = h('div', 'rv5-hist');
         const max = Math.max(1, ...this.#hist.map((b) => b.reduce((x, y) => x + y, 0)));
         this.#hist.forEach((b, i) => {
@@ -412,6 +452,7 @@ export class ReviewView {
             const c = h('canvas') as HTMLCanvasElement;
             c.dataset.id = String(t.id);
             tile.appendChild(c);
+            this.#box(tile, t);
             this.#mark(tile, t);
             tile.appendChild(h('span', 'cf', t.score.toFixed(2)));
             const where = [t.site, tileTime(t.startMs, t.localOffsetMin, t.t0)].filter(Boolean).join(' · ') || `${t.t0.toFixed(1)} s`;
@@ -440,6 +481,14 @@ export class ReviewView {
         };
         bar.append(btn('✓ Accept', 'ok', 'accepted', 'A'), btn('✕ Reject', 'no', 'rejected', 'X'), btn('? Unsure', 'maybe', 'unsure', 'U'),
             btn('↺ Open', '', 'open', 'O'));
+        if (this.#canMove()) {
+            const b = h('button', 'rv5-btn') as HTMLButtonElement;
+            b.type = 'button'; b.disabled = !this.#sel.size;
+            b.innerHTML = '→ Move… <kbd>M</kbd>';
+            b.title = 'These calls do not belong here: put them to another group or name';
+            b.addEventListener('click', () => void this.#moveSelected());
+            bar.append(b);
+        }
         if (this.#api.clips) {
             const auto = h('button', 'rv5-btn rv5-auto', '') as HTMLButtonElement;
             auto.type = 'button';
@@ -465,6 +514,20 @@ export class ReviewView {
         el.replaceChildren();
         if (!this.#cls || !this.#run) return;
         const name = this.#api.name(this.#cls);
+        const check = runCheck(this.#run.paramsJson);
+        if (check?.n) {
+            const sec = h('div', 'rv5-sec');
+            const share = (r: { n: number; right: number }) => `${Math.round((r.right / r.n) * 100)}%`;
+            const mine = check.rows.find((r) => r.cls === this.#cls);
+            sec.append(h('h4', '', 'How your labels did'));
+            const q = h('div', 'rv5-row');
+            const shown = mine ?? check;
+            q.append(h('span', `rv5-bigq ${shown.right / shown.n >= 0.9 ? 'accept' : shown.right / shown.n < 0.7 ? 'by-hand' : ''}`, share(shown)),
+                h('span', 'rv5-muted', mine ? `of ${fmt(mine.n)} ${name} labels were named right by the labels of other recordings` : `of ${fmt(check.n)} labels were named right by those of other recordings. ${name} has labels in one recording only and could not be checked.`));
+            sec.append(q);
+            if (mine) sec.append(h('div', 'rv5-muted', `All names: ${share(check)} of ${fmt(check.n)}.`));
+            el.append(sec);
+        }
         const sec1 = h('div', 'rv5-sec');
         sec1.appendChild(h('h4', '', '1 · Check a sample'));
         const rate = (which: 'accept' | 'byHand') => {
@@ -559,6 +622,68 @@ export class ReviewView {
 
     #lastRates: Record<'accept' | 'byHand', { ok: number; no: number; n: number } | null> = { accept: null, byHand: null };
 
+    // ── names of groups ───────────────────────────────────────────
+
+    #canMove() { return !!this.#api.move && !!this.#api.together && !!this.#api.askName && !!this.#run && canName(this.#run.kind); }
+    /** Made by "Group similar calls": scores say how near a call is to the middle of its group. */
+    #isGroups() { return !!this.#run?.model.startsWith('Groups: '); }
+    /** Names people gave in this run, for one-click joining. */
+    #names() { return this.#species.map((s) => s.class).filter((c) => c !== this.#cls && !isGroupName(c)).slice(0, 12); }
+
+    async #nameGroup() {
+        const run = this.#run, cls = this.#cls, sp = this.#species.find((s) => s.class === cls), view = this.#api.frozen();
+        if (!run || !cls || !sp || !this.#canMove()) return;
+        const got = await this.#api.askName!({ title: 'Name this group', text: `${this.#api.name(cls)}: ${fmt(sp.detections)} calls. The best matches come first; look at the last ones too before you accept all.`,
+            names: this.#names(), ...(isGroupName(cls) ? { value: '' } : { value: this.#api.name(cls), cls }), accept: sp.open });
+        if (got && (got.accept || got.name !== cls)) await this.#change(async () => {
+            // the calls of the view, like every decision here: what is hidden by the filter keeps its name and its labels
+            if (await this.#rename(run, cls, got.name, await this.#allTiles(run.id, cls, { min: null, max: null }, view), got.accept) && this.#cls === cls) this.#cls = got.name;   // unless another group was opened meanwhile
+            await this.refresh();
+        });
+        this.gridEl.focus();
+    }
+
+    async #moveSelected() {
+        const run = this.#run, cls = this.#cls, tiles = this.#tiles.filter((t) => this.#sel.has(t.id));
+        if (!run || !cls || !tiles.length || !this.#canMove()) return;
+        const got = await this.#api.askName!({ title: `Move ${fmt(tiles.length)} call${tiles.length === 1 ? '' : 's'}`, text: 'To which group or name?',
+            names: this.#species.map((s) => s.class).filter((c) => c !== cls).slice(0, 12), value: '', accept: 0 });
+        if (got && got.name !== cls) await this.#change(async () => {
+            if (await this.#rename(run, cls, got.name, tiles, false)) this.#clearSel();
+            await this.#afterDecision();
+        });
+        this.gridEl.focus();
+    }
+
+    /** After the decisions before it are stored; what goes wrong is said in the bar. */
+    #change(f: () => Promise<void>) {
+        return this.serial(f).catch((e) => { console.warn('[review] name', e); this.#note(`Not stored: ${String(e?.message ?? e)}`); });
+    }
+
+    /** Give calls another name. Labels made from them (accepted) go along; `acceptOpen` accepts the open ones too. One step to undo. */
+    async #rename(run: ViewRun, cls: string, to: string, tiles: Tile[], acceptOpen: boolean): Promise<boolean> {
+        const open = acceptOpen ? tiles.filter((t) => t.state === 'open') : [];
+        let moved = true;
+        try {
+            await this.#api.together!(async () => {
+                // nothing is accepted under a name the calls did not get
+                if (to !== cls && await this.#api.move!(run.id, { ids: tiles.map((t) => t.id) }, to) === null) { moved = false; return; }
+                if (open.length) await this.#api.decide(this.#dets(open, run, to), 'accepted', 'accepted as a group');
+            }, `${fmt(tiles.length)} call${tiles.length === 1 ? '' : 's'} → ${this.#api.name(to)}`);
+            return moved;
+        } catch (e) { this.#note(`Not stored: ${String((e as any)?.message ?? e)}`); return false; }
+    }
+
+    /** Every detection of a class in the view (in pages: a class may hold thousands). */
+    async #allTiles(runId: number, cls: string, band: Band, view: Pick<ReviewApi, 'tiles'>): Promise<Tile[]> {
+        const out: Tile[] = [];
+        for (;;) {
+            const page = await view.tiles(runId, cls, band, out.length, 1000);
+            out.push(...page);
+            if (page.length < 1000) return out;
+        }
+    }
+
     // ── interaction ───────────────────────────────────────────────
 
     #showSample(which: 'accept' | 'byHand') {
@@ -601,6 +726,17 @@ export class ReviewView {
         for (const b of this.gridEl.querySelectorAll<HTMLButtonElement>('.rv5-act .rv5-btn:not(.rv5-auto)')) b.disabled = !this.#sel.size;
     }
 
+    /** Where the call is in its picture, when the tile shows more than the call. */
+    #box(tile: HTMLElement, t: Tile, top = this.#top ||= tileTop(this.#tiles)) {
+        tile.querySelector('.rv5-box')?.remove();
+        if (!tilePad(t) || !t.f1) return;
+        const s = tileSpan(t), b = h('i', 'rv5-box');
+        const x = (v: number) => `${((v - s.t0) / (s.t1 - s.t0)) * 100}%`, y = (f: number) => (1 - Math.min(top, f) / top) * 62;
+        b.style.left = x(t.t0); b.style.width = `calc(${x(t.t1)} - ${x(t.t0)})`;
+        b.style.top = `${y(t.f1)}px`; b.style.height = `${Math.max(3, y(t.f0 ?? 0) - y(t.f1))}px`;
+        tile.appendChild(b);
+    }
+
     /** Decision state of a tile (class and mark). */
     #mark(tile: HTMLElement, t: Tile) {
         for (const s of ['open', 'accepted', 'rejected', 'unsure']) tile.classList.toggle(s, t.state === s);
@@ -618,6 +754,9 @@ export class ReviewView {
         if (map[k] && !e.ctrlKey && !e.metaKey && !e.altKey) {
             e.preventDefault();
             this.#decideSel(map[k]);
+        } else if ((k === 'n' || k === 'm') && !e.ctrlKey && !e.metaKey && !e.altKey && this.#canMove()) {
+            e.preventDefault();
+            void (k === 'n' ? this.#nameGroup() : this.#moveSelected());
         } else if (k === 'z' && (e.ctrlKey || e.metaKey) && !e.shiftKey) {
             e.preventDefault();
             void this.serial(async () => {
@@ -682,8 +821,8 @@ export class ReviewView {
         const clips = this.#api.clips;
         if (!clips || !t) return;
         const root = this.#api.root();
-        const ref = (x: Tile) => ({ root, recordingId: x.recordingId, t0: x.t0, t1: x.t1 });
-        const mine = { id: t.id, t: t.t0 };
+        const ref = (x: Tile) => ({ root, recordingId: x.recordingId, ...tileSpan(x) });
+        const mine = { id: t.id, t: tileSpan(t).t0 };
         void clips.play(ref(t), {
             onTime: (at) => { mine.t = at; this.#showPlaying(); },
             onEnd: ({ error }) => {
@@ -719,8 +858,8 @@ export class ReviewView {
         if (!tile || !p) { head?.remove(); return; }
         if (!head) head = h('i', 'rv5-playhead');
         if (head.parentElement !== tile) tile.appendChild(head);
-        const t = this.#tiles[i];
-        head.style.left = `${Math.min(100, Math.max(0, ((p.t - t.t0) / (t.t1 - t.t0)) * 100))}%`;
+        const s = tileSpan(this.#tiles[i]);
+        head.style.left = `${Math.min(100, Math.max(0, ((p.t - s.t0) / (s.t1 - s.t0)) * 100))}%`;
     }
 
     #dets(tiles: Tile[], run = this.#run!, cls = this.#cls!): ReviewDet[] {
@@ -813,13 +952,7 @@ export class ReviewView {
     async #storeBand(view: Pick<ReviewApi, 'tiles' | 'openIds'>, run: ViewRun, cls: string, band: Band, note: string) {
         const ids = await view.openIds(run.id, cls, band);
         if (!ids.length) return;
-        // detections in pages (the band may hold thousands)
-        const tiles: Tile[] = [];
-        for (let off = 0; ; off += 1000) {
-            const page = await view.tiles(run.id, cls, band, off, 1000);
-            tiles.push(...page.filter((t) => t.state === 'open'));
-            if (page.length < 1000) break;
-        }
+        const tiles = (await this.#allTiles(run.id, cls, band, view)).filter((t) => t.state === 'open');
         const dets = this.#dets(tiles, run, cls);
         await this.#api.decide(dets, 'accepted', note);
         await this.#afterDecision();
@@ -835,7 +968,9 @@ export class ReviewView {
             this.#api.runs().catch(() => this.#runs),
         ]);
         if (ctx !== this.#ctx || this.#pending) return;   // another species or run loads its own
-        this.#species = species; this.#hist = hist; this.#runs = runs;
+        // its last call went to another name, or came back from it: nothing left to show here
+        if (!species.some((s) => s.class === this.#cls)) { await this.refresh(); return; }
+        this.#species = lastUngrouped(species); this.#hist = hist; this.#runs = runs;
         this.#run = runs.find((r) => r.id === this.#run!.id) || this.#run;
         this.#api.badge?.(this.#run!.open);
         this.#renderSpecies();

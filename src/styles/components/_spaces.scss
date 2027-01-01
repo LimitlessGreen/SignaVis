@@ -25,12 +25,13 @@ body.lite-top-menus {
     display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); font-size: 11.5px;
     > .statusbar-section { border-right: 0; grid-row: 1; }
     > .statusbar-section:has(#selectionMeta) { grid-column: 1; min-width: 0; .statusbar-label { overflow: hidden; text-overflow: ellipsis; } }
-    > .statusbar-section:has(#taxonomyMeta) { grid-column: 3; justify-self: end; }
+    > .statusbar-section:has(#taxonomyMeta) { grid-column: 3; justify-self: end; min-width: 0; max-width: 100%; .statusbar-label { overflow: hidden; text-overflow: ellipsis; } }
     > .page-bar { grid-row: 1; }
     > .statusbar-spacer { display: none; }
   }
 }
-@media (max-width: 1000px) { .page-bar .spaces-tab { padding: 0 9px; } }
+@media (max-width: 1450px) { .page-bar .spaces-tab { padding: 0 10px; } }
+@media (max-width: 1000px) { .page-bar .spaces-tab { padding: 0 8px; svg { display: none; } } }
 
 // ── Menu bar (ui/components/menu-bar) ────────────────────────────────
 .menu-bar { display: flex; align-items: stretch; align-self: stretch; margin-left: 2px; }
@@ -465,6 +466,7 @@ body.lite-editor-chrome .main-area { container-type: inline-size; }
 .rcmp-foot-r { margin-left: auto; display: flex; gap: 8px; }
 .spaces-tab-badge { font-style: normal; white-space: nowrap; font-size: 10.5px; font-weight: 700; margin-left: 6px; padding: 1px 6px; border-radius: 8px;
   background: rgba(245,158,11,.18); color: #e7a33a; }
+html[data-theme="light"] .spaces-tab-badge { background: rgba(180,95,0,.16); color: #8a4b00; }
 
 // Checkboxes: WebKitGTK draws an unchecked box as a white square, which reads as checked on dark panels.
 body.lite-top-menus input[type="checkbox"]:not(.switch):not([role="switch"]) {

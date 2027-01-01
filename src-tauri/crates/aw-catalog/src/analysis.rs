@@ -34,6 +34,11 @@ pub struct Call {
     /// Measured and still for this box; `values` is None then when there was nothing to measure.
     pub measured: bool,
     pub values: Option<serde_json::Value>,
+    /// Channel of an own label, from 0.
+    pub channel: Option<i64>,
+    /// Fields of an own label (sound type, sex, remarks, the user's own).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tags: Option<serde_json::Map<String, serde_json::Value>>,
 }
 
 /// What a measurement belongs to; changes with the box.
@@ -54,24 +59,36 @@ fn source_sql(s: &Source) -> (&'static str, Vec<Box<dyn ToSql>>) {
     }
 }
 
+/// Lower edge used for measuring: a call without a frequency range (BirdNET window) starts at `floor`,
+/// or rumble below it would decide its peak frequency.
+pub fn low_edge(f0: Option<f64>, f1: Option<f64>, floor: f64) -> Option<f64> {
+    if f0.is_none() && f1.is_none() && floor > 0.0 { Some(floor) } else { f0 }
+}
+
 /// Calls of the view in time order, at most `limit`, and how many there are in all.
-pub fn calls(cat: &Catalog, f: &Filter, source: &Source, v: i64, limit: usize) -> Result<(Vec<Call>, i64)> {
+/// Measurements count as there when they are of version `v` and made with this `floor`.
+pub fn calls(cat: &Catalog, f: &Filter, source: &Source, v: i64, floor: f64, limit: usize) -> Result<(Vec<Call>, i64)> {
     let (sql, mut p) = source_sql(source);
     let (view, vp) = view(cat, f, 2)?;
     p.extend(vp);
     let total = cat.conn.query_row(&format!("SELECT COUNT(*) FROM ({sql}) c WHERE c.recording_id IN ({view})"), params_from_iter(p.iter()), |r| r.get(0))?;
     let mut st = cat.conn.prepare(&format!(
         "SELECT c.item, c.recording_id, c.t0, c.t1, c.f0, c.f1, c.class, c.score, (SELECT name FROM site s WHERE s.id = r.site_id),
-                (SELECT rel_path FROM asset a WHERE a.id = r.asset_id), r.start_ms, r.local_offset_min, m.box, m.v, m.values_json
+                (SELECT rel_path FROM asset a WHERE a.id = r.asset_id), r.start_ms, r.local_offset_min, m.box, m.v, m.values_json,
+                CASE WHEN json_valid(l.extra_json) THEN CASE WHEN json_type(l.extra_json, '$.tags') = 'object' THEN json_extract(l.extra_json, '$.tags') END END,
+                CASE WHEN json_valid(l.extra_json) THEN CASE WHEN json_type(l.extra_json, '$.channel') = 'integer' THEN json_extract(l.extra_json, '$.channel') END END
          FROM ({sql}) c JOIN recording r ON r.id = c.recording_id LEFT JOIN call_measure m ON m.item = c.item
+              LEFT JOIN label l ON c.item LIKE 'l:%' AND l.uid = substr(c.item, 3)
          WHERE c.recording_id IN ({view}) ORDER BY r.start_ms, c.recording_id, c.t0 LIMIT {limit}"))?;
     let rows = st.query_map(params_from_iter(p.iter()), |r| {
         let (t0, t1, f0, f1) = (r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?);
         let key: Option<String> = r.get(12)?;
-        let measured = key.as_deref() == Some(&box_key(t0, t1, f0, f1)) && r.get::<_, Option<i64>>(13)? == Some(v);
+        let measured = key.as_deref() == Some(&box_key(t0, t1, low_edge(f0, f1, floor), f1)) && r.get::<_, Option<i64>>(13)? == Some(v);
         let json: Option<String> = if measured { r.get(14)? } else { None };
+        let tags: Option<serde_json::Map<String, serde_json::Value>> = r.get::<_, Option<String>>(15)?.and_then(|j| serde_json::from_str(&j).ok());
         Ok(Call { item: r.get(0)?, recording_id: r.get(1)?, t0, t1, f0, f1, class: r.get(6)?, score: r.get(7)?, site: r.get(8)?, path: r.get(9)?,
-            start_ms: r.get(10)?, local_offset_min: r.get(11)?, measured, values: json.and_then(|j| serde_json::from_str(&j).ok()) })
+            start_ms: r.get(10)?, local_offset_min: r.get(11)?, measured, values: json.and_then(|j| serde_json::from_str(&j).ok()),
+            channel: r.get(16)?, tags: tags.filter(|t| !t.is_empty()) })
     })?.collect::<std::result::Result<Vec<_>, _>>()?;
     Ok((rows, total))
 }
@@ -186,6 +203,9 @@ pub struct SoundscapeRow {
     pub segments: serde_json::Value,
 }
 
+/// Most JSON handed to the page at once (about 250 000 pieces).
+const SOUNDSCAPE_MAX: i64 = 256 << 20;
+
 /// Indices of the view in time order, and how many recordings the view has.
 pub fn soundscape(cat: &Catalog, f: &Filter, segment_s: f64, v: i64) -> Result<(Vec<SoundscapeRow>, i64)> {
     let (view, vp) = view(cat, f, 2)?;
@@ -193,6 +213,10 @@ pub fn soundscape(cat: &Catalog, f: &Filter, segment_s: f64, v: i64) -> Result<(
     p.extend(vp);
     let (w, wp) = where_clause(cat, f, Skip::None)?;
     let total = cat.conn.query_row(&format!("SELECT COUNT(*) {FROM} WHERE {w}"), params_from_iter(wp.iter()), |r| r.get(0))?;
+    // one page holds it all: refuse what would fill the memory
+    let bytes: i64 = cat.conn.query_row(&format!("SELECT COALESCE(SUM(LENGTH(segments_json)), 0) FROM soundscape WHERE segment_s = ?1 AND v = ?2 AND recording_id IN ({view})"),
+        params_from_iter(p.iter()), |r| r.get(0))?;
+    if bytes > SOUNDSCAPE_MAX { return Err(format!("too much for one picture ({} MB): choose longer pieces or filter the view", bytes >> 20).into()); }
     let mut st = cat.conn.prepare(&format!(
         "SELECT r.id, (SELECT name FROM site s WHERE s.id = r.site_id), (SELECT rel_path FROM asset a WHERE a.id = r.asset_id), r.start_ms, r.local_offset_min,
                 x.sample_rate, x.segments_json
@@ -223,19 +247,40 @@ mod tests {
         label(&cat, "b", 1, 5.0, 6.0, "Tawny Owl", "absent");
         label(&cat, "c", 2, 5.0, 5.0, "Tawny Owl", "present");
         let all = Filter::default();
-        let (c, n) = calls(&cat, &all, &Source::Labels, 1, 100).unwrap();
+        let (c, n) = calls(&cat, &all, &Source::Labels, 1, 0.0, 100).unwrap();
         assert_eq!((c.len(), n), (1, 1), "neither 'not here' nor points in time");
         assert!(!c[0].measured && c[0].site.as_deref() == Some("Site 1"));
         let key = box_key(c[0].t0, c[0].t1, c[0].f0, c[0].f1);
         put_measures(&mut cat, 1, &[("l:a".into(), key, Some(r#"{"peakFreq":1500}"#.into()))]).unwrap();
-        let get = |cat: &Catalog, v| calls(cat, &all, &Source::Labels, v, 100).unwrap().0.remove(0);
+        let get = |cat: &Catalog, v| calls(cat, &all, &Source::Labels, v, 0.0, 100).unwrap().0.remove(0);
         assert_eq!(get(&cat, 1).values.unwrap()["peakFreq"], 1500);
         assert!(!get(&cat, 2).measured, "other definitions");
         cat.conn.execute("UPDATE label SET t1 = 2.5 WHERE uid = 'a'", []).unwrap();
         assert!(!get(&cat, 1).measured, "the box moved");
+        // without a range the floor belongs to the box, with one it does not matter
+        cat.conn.execute("UPDATE label SET f0 = NULL, f1 = NULL WHERE uid = 'a'", []).unwrap();
+        let key = box_key(1.0, 2.5, low_edge(None, None, 250.0), None);
+        put_measures(&mut cat, 1, &[("l:a".into(), key, None)]).unwrap();
+        let there = |floor| calls(&cat, &all, &Source::Labels, 1, floor, 100).unwrap().0[0].measured;
+        assert_eq!([there(250.0), there(0.0), there(500.0)], [true, false, false]);
+        assert_eq!(low_edge(Some(80.0), Some(900.0), 250.0), Some(80.0));
         cat.conn.execute("DELETE FROM label WHERE uid = 'a'", []).unwrap();
         drop_stale_measures(&mut cat).unwrap();
         assert_eq!(cat.conn.query_row("SELECT COUNT(*) FROM call_measure", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    }
+
+    #[test]
+    fn labels_bring_their_fields() {
+        let cat = Catalog::open_in_memory().unwrap();
+        cat.conn.execute("INSERT INTO recording(id, uid, source) VALUES (1, 'r', 'url')", []).unwrap();
+        for (u, x) in [("a", Some(r#"{"tags":{"Behaviour":"duet"}}"#)), ("b", Some("{}")), ("c", Some("not json")), ("d", None), ("e", Some(r#"{"tags":1,"channel":"left"}"#)), ("f", Some(r#"{"tags":"x","channel":1}"#))] {
+            label(&cat, u, 1, 0.0, 1.0, "Owl", "present");
+            cat.conn.execute("UPDATE label SET extra_json = ?2 WHERE uid = ?1", params![u, x]).unwrap();
+        }
+        let got = calls(&cat, &Filter::default(), &Source::Labels, 1, 0.0, 10).unwrap().0;
+        assert_eq!(got.len(), 6);
+        assert_eq!(got.iter().filter_map(|c| c.channel).collect::<Vec<_>>(), [1]);
+        assert!(got.iter().all(|c| c.tags.as_ref().map(|t| t["Behaviour"] == "duet") == (c.item == "l:a").then_some(true)));
     }
 
     #[test]
@@ -245,11 +290,11 @@ mod tests {
         let det = Det { t0: 1.0, t1: 2.0, f0: None, f1: None, class: "A".into(), score: 1.0 };
         store_results(&mut cat, run, 1, std::slice::from_ref(&det)).unwrap();
         let src = Source::Run { run_id: run, min_score: 0.0 };
-        let first = calls(&cat, &Filter::default(), &src, 1, 9).unwrap().0.remove(0);
+        let first = calls(&cat, &Filter::default(), &src, 1, 0.0, 9).unwrap().0.remove(0);
         put_measures(&mut cat, 1, &[(first.item.clone(), box_key(1.0, 2.0, None, None), Some("{}".into()))]).unwrap();
         cat.conn.execute("DELETE FROM detection", []).unwrap();
         store_results(&mut cat, run, 2, &[det]).unwrap();
-        let next = calls(&cat, &Filter::default(), &src, 1, 9).unwrap().0.remove(0);
+        let next = calls(&cat, &Filter::default(), &src, 1, 0.0, 9).unwrap().0.remove(0);
         assert_eq!(next.item, first.item, "the id comes again");
         assert!(!next.measured);
     }
@@ -262,9 +307,9 @@ mod tests {
         store_results(&mut cat, run, 1, &[det(0.0, "A", 0.9), det(3.0, "A", 0.2), det(3500.0, "B", 0.8)]).unwrap();
         cat.conn.execute("UPDATE detection SET review = 'rejected' WHERE class = 'B'", []).unwrap();
         let src = Source::Run { run_id: run, min_score: 0.5 };
-        assert_eq!(calls(&cat, &Filter::default(), &src, 1, 100).unwrap().1, 1);
+        assert_eq!(calls(&cat, &Filter::default(), &src, 1, 0.0, 100).unwrap().1, 1);
         let one_site = Filter { no_site: true, ..Default::default() };
-        assert_eq!(calls(&cat, &one_site, &src, 1, 100).unwrap().1, 0);
+        assert_eq!(calls(&cat, &one_site, &src, 1, 0.0, 100).unwrap().1, 0);
         let json = serde_json::to_string(&src).unwrap();
         assert_eq!(serde_json::from_str::<Source>(&json).unwrap(), src);
         assert_eq!(json, format!(r#"{{"kind":"run","runId":{run},"minScore":0.5}}"#));

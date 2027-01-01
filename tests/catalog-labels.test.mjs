@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { adoptLabels } from '../src/app/annotation-sets.ts';
 
 import { NativeProjectStore } from '../src/infrastructure/project/NativeProjectStore.ts';
 import { serializeProject } from '../src/domain/project/workspaceProject.ts';
-import { toRow, fromRow, recRef, changedItems, mergeOwn, runName, toDet, detIdOf } from '../src/domain/project/catalogLabels.ts';
+import { toRow, fromRow, recRef, changedItems, mergeOwn, runName, toDet, detIdOf, detLabel } from '../src/domain/project/catalogLabels.ts';
 
 const own = (id, start, extra = {}) => ({ id, start, end: start + 1, label: 'Tawny Owl', scientificName: 'Strix aluco',
     origin: 'manual', setId: 'own', layer: 'default', fullBand: true, ...extra });
@@ -233,4 +234,12 @@ test('toRow: an adopted BirdNET window without fullBand flag has no band; an exp
     assert.deepEqual([toRow(l).f0, toRow(l).f1], [null, null]);
     assert.equal(toRow({ ...l, fullBand: false }).f1, 24000);
     assert.equal(toRow({ ...l, adoptedFrom: undefined }).f1, 24000);
+});
+
+test('finds of a detector carry the name of their run, BirdNET keeps its own', () => {
+    const d = { id: 1, t0: 0, t1: 1, f0: 1000, f1: 2000, class: 'Boat', score: 0.9, review: null };
+    const run = (kind, model) => ({ runUid: 'u', kind, model, paramsJson: null, createdAt: 0, dets: [] });
+    assert.equal(detLabel(d, run('detector', 'Energy detector: Boat')).sourceName, 'Energy detector: Boat');
+    assert.equal('sourceName' in adoptLabels([detLabel(d, run('detector', 'x'))], 'own')[0], false, 'an accepted find is an own label');
+    assert.equal('sourceName' in detLabel(d, run('inference', 'BirdNET+ V3.0')), false);
 });

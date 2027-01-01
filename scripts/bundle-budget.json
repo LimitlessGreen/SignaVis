@@ -3,10 +3,10 @@
   "gzip": {
     "birdnet-player.esm.js": 196624,
     "core.esm.js": 162279,
-    "label-table.esm.js": 17151,
+    "label-table.esm.js": 18032,
     "birdnet-player.iife.js": 203982,
     "birdnet-player.css": 21131,
     "core.css": 19833,
-    "label-table.css": 2189
+    "label-table.css": 2268
   }
 }

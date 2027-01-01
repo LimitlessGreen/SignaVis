@@ -23,6 +23,11 @@ test('raven table: header, sorting, frequencies, tags', () => {
     assert.equal(second.length, RAVEN_COLUMNS.length);
 });
 
+test('raven table: own fields are columns before the measurements', () => {
+    const t = buildRavenSelectionTable([{ start: 0, end: 1, label: 'x', tags: { Behaviour: 'duet\tpair', sex: 'male', Species: 'no' } }, { start: 2, end: 3, label: 'y' }]).replace(/\n$/, '').split('\n').map((l) => l.split('\t'));
+    assert.deepEqual(t.map((r) => r.slice(RAVEN_COLUMNS.length)), [['Behaviour'], ['duet pair'], ['']]);
+});
+
 test('raven table: no sample rate leaves high freq empty for time-only labels', () => {
     const row = buildRavenSelectionTable([{ start: 0, end: 1, freqMax: 500, freqUnset: true }]).split('\n')[1].split('\t');
     assert.equal(row[5], '0');
@@ -43,4 +48,10 @@ test('raven table: Channel column is 1-based, labels without a channel get 1', (
     ]).trim().split('\n').slice(1).map((r) => r.split('\t'));
     const ch = RAVEN_COLUMNS.indexOf('Channel');
     assert.deepEqual(rows.map((r) => [r.at(-1), r[ch]]), [['l', '1'], ['r', '2'], ['mix', '1']]);
+});
+
+test('raven table: no two columns have one name', () => {
+    const t = buildRavenSelectionTable([{ start: 0, end: 1, label: 'x', polarity: 'absent', tags: { Presence: 'maybe', 'Peak Freq (Hz)': 'mine' } }]).split('\n').map((l) => l.split('\t'));
+    assert.equal(new Set(t[0]).size, t[0].length);
+    assert.deepEqual(['Presence', 'Presence 2', 'Peak Freq (Hz) 2'].map((k) => t[1][t[0].indexOf(k)]), ['absent', 'maybe', 'mine']);
 });

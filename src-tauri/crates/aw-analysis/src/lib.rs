@@ -2,9 +2,11 @@
 //! selection or per file. Pure functions on mono samples; reading files, the catalog and the task
 //! queue are the callers' business (src-tauri-lite).
 
+pub mod contour;
 pub mod detect;
 pub mod filter;
 pub mod indices;
+pub mod looks;
 pub mod measure;
 pub mod template;
 

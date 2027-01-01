@@ -636,15 +636,13 @@ export class PropertiesPanel {
         hint.textContent = '🔒 Label is locked — unlock the set to edit.';
         this._lblBody.appendChild(hint);
       }
+      this._addSeason(lbl);
+      const analysis = this._buildAnalysisSection(lbl);
+      if (analysis) this._lblBody.appendChild(analysis);
       return;
     }
     this._lblBody.appendChild(this._buildLabelGrid(lbl, editable));
-    this._seasonEl = document.createElement('div');
-    this._seasonEl.className = 'props-season';
-    this._seasonEl.hidden = true;
-    this._seasonKey = '';
-    this._lblBody.appendChild(this._seasonEl);
-    this._updateSeason(lbl);
+    this._addSeason(lbl);
     if (isLocked && !isHover) {
       const hint = document.createElement('div');
       hint.className = 'props-locked-hint';
@@ -735,6 +733,8 @@ export class PropertiesPanel {
       // keep the field being typed in; otherwise draw the values again
       if (!(active && form.el.contains(active) && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName))) form.render(editable ? lbl : { ...lbl, readonly: true });
       else form.track(lbl);
+      this._patchAnalysis(lbl);
+      this._updateSeason(lbl);
       this._renderSet();
       return;
     }
@@ -772,25 +772,35 @@ export class PropertiesPanel {
       const dd = this._roDds.get(f.key);
       if (dd) this._fillReadonly(dd, f, f.get ? f.get(lbl) : lbl[f.key]);
     }
-    // Analysis section: replaced when what it shows changed (it holds no inputs)
-    const a = this._analysisFor(lbl);
-    const key = a ? a.key : '';
-    if (this._analysisLabel?.id === lbl.id) this._analysisLabel = lbl;
-    if (key !== this._analysisKey) {
-      const old = this._lblBody.querySelector('.props-analysis');
-      const next = this._buildAnalysisSection(lbl);
-      if (old && next) old.replaceWith(next);
-    }
-
+    this._patchAnalysis(lbl);
     this._updateSeason(lbl);
     // Set section is a read-only summary — re-render it
     this._renderSet();
+  }
+
+  /** Analysis section: replaced when what it shows changed (it holds no inputs). */
+  _patchAnalysis(lbl: any) {
+    const key = this._analysisFor(lbl)?.key ?? '';
+    if (this._analysisLabel?.id === lbl.id) this._analysisLabel = lbl;
+    if (key === this._analysisKey) return;
+    const old = this._lblBody.querySelector('.props-analysis');
+    const next = this._buildAnalysisSection(lbl);
+    if (old && next) old.replaceWith(next);
   }
 
   /** Re-check the season block when the label, its species, the place or the date changed. */
   refreshSeason() {
     const lbl = this._hoverLabel || this._pinnedLabel;
     if (lbl) this._updateSeason(lbl);
+  }
+
+  _addSeason(lbl: any) {
+    this._seasonEl = document.createElement('div');
+    this._seasonEl.className = 'props-season';
+    this._seasonEl.hidden = true;
+    this._seasonKey = '';
+    this._lblBody.appendChild(this._seasonEl);
+    this._updateSeason(lbl);
   }
 
   _updateSeason(lbl: any) {

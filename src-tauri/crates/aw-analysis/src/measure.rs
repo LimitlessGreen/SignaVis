@@ -2,6 +2,7 @@
 //! (which measures single labels in the editor), here for all calls of a view. A parity test holds
 //! both together (tests/fixtures/measure-parity.json).
 
+use crate::contour::{self, Contour};
 use crate::{Spectra, db, hann};
 use serde::{Deserialize, Serialize};
 
@@ -22,6 +23,9 @@ pub struct Measures {
     pub agg_entropy: f64, pub avg_entropy: f64, pub slope: f64,
     /// Peak power above the quiet part of the recording around the call in the same band (dB).
     pub snr_db: f64,
+    /// Course of the loudest frequency; none for calls no longer than one frame.
+    #[serde(flatten)]
+    pub contour: Option<Contour>,
 }
 
 fn quantile(cum: &[f64], total: f64, q: f64) -> usize {
@@ -105,13 +109,33 @@ impl Measurer {
         let (freq5, freq25, freq75, freq95) = (fq(0.05), fq(0.25), fq(0.75), fq(0.95));
         let (time5, time95) = (tq(0.05), tq(0.95));
         let noise = self.noise(x, s0, s1, sr, k0, k1);
+        let contour = self.contour(x, s0, s1, sr, k0, k1);
         Some(Measures {
             peak_freq: freq(peak_at.1), peak_time: time(peak_at.0), peak_power_db: db(peak), avg_power_db: db(total / frames as f64 / self.enbw),
             center_freq: fq(0.5), freq5, freq25, freq75, freq95, bw90: freq95 - freq5, iqr_bw: freq75 - freq25,
             center_time: tq(0.5), time5, time95, dur90: time95 - time5,
             agg_entropy: entropy(&spectrum), avg_entropy, slope: if n >= 2.0 && den > 0.0 { (n * sxy - sx * sy) / den } else { 0.0 },
-            snr_db: db(max_e) - db(noise),
+            snr_db: db(max_e) - db(noise), contour,
         })
+    }
+
+    fn contour(&mut self, x: &[f32], s0: usize, s1: usize, sr: f64, k0: usize, k1: usize) -> Option<Contour> {
+        if s1 - s0 <= FFT { return None; }
+        let hop = contour::hop(s1 - s0, FFT);
+        let (mut energy, mut freq) = (Vec::new(), Vec::new());
+        for a in (s0..=s1 - FFT).step_by(hop) {
+            let c = self.spectra.frame(x, a as i64);
+            let p = |k: usize| c[k].norm_sqr() as f64;
+            let (mut e, mut best) = (0.0, k0);
+            for k in k0..=k1 {
+                e += p(k);
+                if p(k) > p(best) { best = k; }
+            }
+            let off = if best < FFT / 2 { contour::parabola(p(best - 1), p(best), p(best + 1)) } else { 0.0 };
+            energy.push(e);
+            freq.push((best as f64 + off) * sr / FFT as f64);
+        }
+        contour::contour(&energy, &freq, hop as f64 / sr, sr / FFT as f64)
     }
 
     /// Band power of the quiet frames (20th percentile) from 5 s before to 5 s after the call, the call left out.
@@ -203,8 +227,9 @@ mod tests {
             let sel: Selection = serde_json::from_value(case["sel"].clone()).unwrap();
             let got = serde_json::to_value(m.measure(&x, sr, &sel).unwrap()).unwrap();
             for (k, want) in case["m"].as_object().unwrap() {
-                let (a, b) = (got[k].as_f64().unwrap(), want.as_f64().unwrap());
-                let tol = if k == "slope" { 1.0 } else { 1e-3 };
+                let (Some(a), Some(b)) = (got[k].as_f64(), want.as_f64()) else { assert_eq!(got.get(k).cloned().unwrap_or_default(), *want, "{k}"); continue };
+                // the flattest stretch of a steady tone is a matter of the last digits: its frequency is not
+                let tol = match k.as_str() { "slope" => 1.0, "charSlope" => 50.0, "charFreq" | "startFreq" | "endFreq" | "minFreq" | "maxFreq" => 2.0, _ => 1e-3 };
                 assert!((a - b).abs() <= tol, "{k} of {:?}: {a} vs {b}", case["sel"]);
             }
         }

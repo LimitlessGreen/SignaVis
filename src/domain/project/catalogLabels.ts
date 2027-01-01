@@ -50,7 +50,8 @@ export function toRow(l: any, resolveClass?: ClassResolver | null): LabelRow {
     // adopted BirdNET windows saved before 'fullBand' existed have no flag (main.js isFullBandOwn)
     const full = l.fullBand ?? (l.adoptedFrom?.origin === 'BirdNET' && !l.adoptedFrom.box);
     const origin = l.adoptedFrom?.origin;
-    const source = l.adoptedFrom?.id ? 'accepted' : origin === 'Similar' ? 'agile' : 'manual';
+    // without an id: its run was deleted
+    const source = l.adoptedFrom?.id || String(l.adoptedFrom?.setId || '').startsWith('run:') ? 'accepted' : origin === 'Similar' ? 'agile' : 'manual';
     return {
         uid: String(l.id),
         t0: num(l.start) ?? 0,
@@ -166,6 +167,8 @@ export function detLabel(d: DetOut, run: RecRun, recordingId: string | null = nu
         label: d.class, scientificName: d.class, color: DETECTION_COLOR, confidence: d.score,
         origin: 'BirdNET', readonly: true, author: '',
         aiSuggested: { model: run.model, confidence: d.score },
+        // same handling as BirdNET suggestions, but shown under its own name
+        ...(run.kind !== 'inference' ? { sourceName: run.model } : {}),
         setId: RUN_SET_PREFIX + run.runUid, recordingId,
         ...(d.review === 'rejected' || d.review === 'unsure' ? { review: d.review } : {}),
     };

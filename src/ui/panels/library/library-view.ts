@@ -20,6 +20,7 @@ import {
     type Thumb, type ThumbSpec,
 } from '../../../domain/catalog/thumb-grid.ts';
 import { CatalogView, type ViewChange } from '../../../domain/catalog/catalog-view.ts';
+import { runLabel } from '../../../app/review-logic.ts';
 import { chipsText, viewChips, type ChipKind } from '../../../domain/catalog/view-chips.ts';
 import { brushDays, brushHours, dayBars, filterDays, hourBars, isOnlyBar, setPeriod, weekInPeriod } from '../../../domain/catalog/histogram.ts';
 import { calendarBrush, cellAt, cellInView, sunLines, type CalCell } from '../../../domain/catalog/calendar.ts';
@@ -650,6 +651,7 @@ export class LibraryView {
             <option value=""${tf.hasLabels == null ? ' selected' : ''}>any</option>
             <option value="1"${tf.hasLabels === true ? ' selected' : ''}>with labels</option>
             <option value="0"${tf.hasLabels === false ? ' selected' : ''}>without labels</option></select></section>
+          ${this.#findsSection()}
           ${list('site', 'Sites', f.sites, tf.siteIds)}
           ${list('device', 'Recorders <button class="btn btn--sm btn--ghost" data-act="clocks" title="Recorder clocks: offset, daylight saving, changes made by hand">clocks…</button>', f.devices, tf.deviceIds)}
           ${list('tag', 'Tags', f.tags ?? [], tf.tagIds)}
@@ -662,6 +664,18 @@ export class LibraryView {
           <section><label class="lib-facet" title="Recordings that have no site or no recorder (path pattern did not give one)">
             <input type="checkbox" data-k="unassigned"${tf.unassigned ? ' checked' : ''}><span>Only with site or recorder missing</span></label></section>`;
         this.#renderViewbar();
+    }
+
+    /** Recordings with finds, or searched and empty: rain, wind and silent nights to leave out or throw away. */
+    #findsSection(): string {
+        const runs = this.#v.facets?.runs ?? [], x = this.#v.filter.finds;
+        if (!runs.length && !x) return '';
+        const opt = (v: string, text: string, on: boolean) => `<option value="${v}"${on ? ' selected' : ''}>${esc(text)}</option>`;
+        return `<section class="lib-finds"><h4>Finds of a run</h4>
+          <select class="field-select" data-k="finds" title="Empty: a run listened to the recording and found nothing (or everything was rejected in Review)">
+            ${opt('', 'any', !x)}${opt('1', 'with finds', x?.some === true)}${opt('0', 'searched, but empty', x?.some === false)}</select>
+          ${x ? `<select class="field-select" data-k="finds-run" aria-label="Run">${opt('', 'all runs', x.runId == null)}${x.runId != null && !runs.some((r) => r.id === x.runId) ? opt(String(x.runId), 'deleted run', true) : ''}${runs.map((r) => opt(String(r.id), runLabel(r), x.runId === r.id)).join('')}</select>
+          <label class="lib-finds-min">counted from score <input class="input" type="number" data-k="finds-min" min="0" max="1" step="0.05" value="${x.minScore}"></label>` : ''}</section>`;
     }
 
     #chipText = '';
@@ -1253,6 +1267,12 @@ export class LibraryView {
             else f.sun[side].offsetMin = Math.round(Number(t.value) || 0);
         } else if (t.dataset.k === 'labels') {
             f.hasLabels = t.value === '' ? null : t.value === '1';
+        } else if (t.dataset.k === 'finds') {
+            f.finds = t.value === '' ? null : { runId: f.finds?.runId ?? null, minScore: f.finds?.minScore ?? 0, some: t.value === '1' };
+        } else if (t.dataset.k === 'finds-run' && f.finds) {
+            f.finds = { ...f.finds, runId: t.value ? Number(t.value) : null };
+        } else if (t.dataset.k === 'finds-min' && f.finds) {
+            f.finds = { ...f.finds, minScore: Math.min(1, Math.max(0, Number(t.value) || 0)) };
         } else return;
         void this.reload();
     }

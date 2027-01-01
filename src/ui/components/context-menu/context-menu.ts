@@ -199,6 +199,7 @@ function place(el: HTMLElement, x: number, y: number, beside?: DOMRect) {
  */
 export function showContextMenu({ x, y, items, className = '', owner = null, focusFirst: focusRoot = false, onEdge, onClose }: any) {
   closeContextMenu();
+  const around = ancestors(owner ?? document.elementFromPoint?.(x, y));
 
   const levels: Level[] = [];
 
@@ -286,10 +287,13 @@ export function showContextMenu({ x, y, items, className = '', owner = null, foc
     if (!levels.some((l) => l.el.contains(e.target)) && !owner?.contains(e.target)) closeContextMenu();
   }
 
+  // Only what the menu was opened on: choosing a table row also makes the spectrogram jump to its label
+  function onScroll(e: Event) { if (e.target === document || around.has(e.target as Node)) closeContextMenu(); }
+
   document.addEventListener('keydown',     onKey,        { capture: true });
   document.addEventListener('pointerdown', onPointerDown, { capture: true });
   window  .addEventListener('blur',        closeContextMenu);
-  window  .addEventListener('scroll',      closeContextMenu, { once: true, capture: true });
+  window  .addEventListener('scroll',      onScroll,     { capture: true });
 
   _current = {
     levels,
@@ -298,9 +302,16 @@ export function showContextMenu({ x, y, items, className = '', owner = null, foc
       document.removeEventListener('keydown',     onKey,        { capture: true });
       document.removeEventListener('pointerdown', onPointerDown, { capture: true });
       window  .removeEventListener('blur',        closeContextMenu);
-      window  .removeEventListener('scroll',      closeContextMenu, { capture: true });
+      window  .removeEventListener('scroll',      onScroll,     { capture: true });
     },
   };
+}
+
+/** The element and everything around it, as it is now (tables draw their rows anew). */
+function ancestors(el: Element | null | undefined): Set<Node> {
+  const out = new Set<Node>();
+  for (let n: Node | null = el ?? null; n; n = n.parentNode) out.add(n);
+  return out;
 }
 
 function removeMenu(el: HTMLElement) {

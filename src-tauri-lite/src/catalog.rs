@@ -629,6 +629,47 @@ pub async fn catalog_ids_for_paths(state: tauri::State<'_, CatalogState>, projec
     blocking(move || aw_catalog::recordings_by_paths(&*cat.lock().map_err(err)?, &paths, &machine_name()).map_err(err)).await
 }
 
+/// Recordings meant by file names or paths of another program's table (null: unknown or several).
+#[tauri::command]
+pub async fn catalog_match_files(state: tauri::State<'_, CatalogState>, project_root: String, files: Vec<String>) -> Result<Vec<Option<i64>>, String> {
+    let cat = state.get(&project_root)?;
+    blocking(move || aw_catalog::match_files(&*cat.lock().map_err(err)?, &files).map_err(err)).await
+}
+
+/// Time, name and polarity of every label of these recordings (is a row of a table there already?).
+#[tauri::command]
+pub async fn catalog_label_keys(state: tauri::State<'_, CatalogState>, project_root: String, ids: Vec<i64>) -> Result<Vec<aw_catalog::labels::LabelKey>, String> {
+    let cat = state.get(&project_root)?;
+    blocking(move || aw_catalog::labels::keys(&*cat.lock().map_err(err)?, &ids).map_err(err)).await
+}
+
+/// Remove a run and its detections (labels stay).
+#[tauri::command]
+pub async fn catalog_delete_run(state: tauri::State<'_, CatalogState>, project_root: String, run_id: i64) -> Result<usize, String> {
+    let cat = state.get(&project_root)?;
+    blocking(move || aw_catalog::runs::delete_run(&mut *cat.lock().map_err(err)?, run_id).map_err(err)).await
+}
+
+/// Name a group of a run, or move single detections to another one; returns [id, class before].
+#[tauri::command]
+pub async fn catalog_move_class(state: tauri::State<'_, CatalogState>, project_root: String, run_id: i64, which: aw_catalog::runs::Which, to: String) -> Result<Vec<(i64, String)>, String> {
+    let cat = state.get(&project_root)?;
+    blocking(move || aw_catalog::runs::move_class(&mut *cat.lock().map_err(err)?, run_id, which, &to).map_err(err)).await
+}
+
+/// Detections of another program as a run: replaces what the run has for these recordings.
+#[tauri::command]
+pub async fn catalog_import_run(state: tauri::State<'_, CatalogState>, project_root: String, name: String, items: Vec<(i64, Vec<aw_catalog::runs::Det>)>) -> Result<usize, String> {
+    let cat = state.get(&project_root)?;
+    blocking(move || {
+        let c = &mut *cat.lock().map_err(err)?;
+        let spec = aw_catalog::runs::RunSpec { kind: "imported".into(), model: name, model_version: None, params_json: "{}".into() };
+        let run = aw_catalog::runs::ensure_run(c, &spec).map_err(err)?;
+        for (rec, dets) in &items { aw_catalog::runs::store_results(c, run, *rec, dets).map_err(err)?; }
+        Ok(items.iter().map(|(_, d)| d.len()).sum())
+    }).await
+}
+
 /// Replace the own labels of each given recording (see aw_catalog::labels). Per item: stored or not.
 #[tauri::command]
 pub async fn catalog_labels_put(
@@ -721,19 +762,19 @@ pub async fn review_open_ids(state: tauri::State<'_, CatalogState>, project_root
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct DetInfo { tile: rv::Tile, class: String, run_uid: String, review: Option<String> }
+pub struct DetInfo { tile: rv::Tile, class: String, run_id: i64, run_uid: String, review: Option<String> }
 
 #[tauri::command]
 pub async fn review_detections(state: tauri::State<'_, CatalogState>, project_root: String, ids: Vec<i64>) -> Result<Vec<DetInfo>, String> {
     let cat = state.get(&project_root)?;
     blocking(move || Ok(rv::by_ids(&*cat.lock().map_err(err)?, &ids, &machine_name()).map_err(err)?
-        .into_iter().map(|d| DetInfo { tile: d.tile, class: d.class, run_uid: d.run_uid, review: d.review }).collect())).await
+        .into_iter().map(|d| DetInfo { tile: d.tile, class: d.class, run_id: d.run_id, run_uid: d.run_uid, review: d.review }).collect())).await
 }
 
 /// Spectrogram tiles of detections (file found through the catalog; window padded by `pad_s`).
 #[tauri::command]
 pub async fn review_tile_images(
-    state: tauri::State<'_, CatalogState>, project_root: String, ids: Vec<i64>, pad_s: f64, spec: aw_catalog::thumb::ThumbSpec,
+    state: tauri::State<'_, CatalogState>, project_root: String, ids: Vec<i64>, pads: Vec<f64>, spec: aw_catalog::thumb::ThumbSpec,
 ) -> Result<Vec<crate::embed_map::Tile>, String> {
     let cat = state.get(&project_root)?;
     // one entry per requested id, in that order: a detection may be gone by now (a rerun replaced it)
@@ -744,9 +785,11 @@ pub async fn review_tile_images(
     }).await?;
     tauri::async_runtime::spawn_blocking(move || {
         let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(8).max(1);
-        let one = |t: &Option<rv::Tile>| -> crate::embed_map::Tile {
+        // surroundings per detection (s on both sides)
+        let pads: Vec<f64> = (0..dets.len()).map(|i| pads.get(i).copied().unwrap_or(0.0).clamp(0.0, 30.0)).collect();
+        let one = |(t, pad): (&Option<rv::Tile>, &f64)| -> crate::embed_map::Tile {
             let r = t.as_ref().ok_or_else(|| "detection no longer exists".to_string()).and_then(|t| t.path.as_ref().ok_or_else(|| "file not on this machine".to_string()).and_then(|p|
-                aw_catalog::thumb::render_window(Path::new(p), (t.t0 - pad_s).max(0.0), t.t1 + pad_s, spec).map_err(|e| e.to_string())));
+                aw_catalog::thumb::render_window(Path::new(p), (t.t0 - pad).max(0.0), t.t1 + pad, spec).map_err(|e| e.to_string())));
             match r {
                 Ok((data, max_hz)) => crate::embed_map::Tile { w: spec.w, h: spec.h, max_hz, data, error: None },
                 Err(e) => crate::embed_map::Tile { w: 0, h: 0, max_hz: 0.0, data: Vec::new(), error: Some(e) },
@@ -754,7 +797,7 @@ pub async fn review_tile_images(
         };
         let chunk = dets.len().div_ceil(threads).max(1);
         let tiles: Vec<crate::embed_map::Tile> = std::thread::scope(|s| {
-            let hs: Vec<_> = dets.chunks(chunk).map(|c| s.spawn(move || c.iter().map(one).collect::<Vec<_>>())).collect();
+            let hs: Vec<_> = dets.chunks(chunk).zip(pads.chunks(chunk)).map(|(c, p)| s.spawn(move || c.iter().zip(p).map(one).collect::<Vec<_>>())).collect();
             hs.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
         });
         tiles

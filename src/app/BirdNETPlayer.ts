@@ -1873,7 +1873,7 @@ export class BirdNETPlayer {
         // Every label change lands here (a note, a tag); rebuild only when what the tracks show changed.
         let key = `${duration}`;
         for (const item of this._linkedLabels.values()) {
-            key += `\n${item?.origin}\u0001${item?.label || item?.species || ''}\u0001${item?.color || ''}\u0001${item?.id}\u0001${item?.start}\u0001${item?.end}`;
+            key += `\n${(item as any)?.sourceName || ''}\u0001${item?.origin}\u0001${item?.label || item?.species || ''}\u0001${item?.color || ''}\u0001${item?.id}\u0001${item?.start}\u0001${item?.end}`;
         }
         if (key === this._overviewTracksKey && container.isConnected) return;
         this._overviewTracksKey = key;
@@ -1881,7 +1881,7 @@ export class BirdNETPlayer {
         // Two-level grouping: origin → label name
         const originGroups: Map<string, Map<string, { color: string; segments: { id: string; start: number; end: number }[] }>> = new Map();
         for (const item of this._linkedLabels.values()) {
-            const origin = String(item?.origin || 'manual').trim() || 'manual';
+            const origin = String((item as any)?.sourceName || item?.origin || 'manual').trim() || 'manual';
             const name = String(item?.label || item?.species || '').trim();
             if (!name) continue;
 
@@ -2092,6 +2092,7 @@ export class BirdNETPlayer {
             scientificName: meta.scientificName,
             commonName: meta.commonName,
             origin: meta.origin,
+            ...((label as any)?.sourceName ? { sourceName: String((label as any).sourceName) } : {}),   // finds of a detector: the run they come from
             author: meta.author,
             tags: meta.tags,
             ...labelProps(label),   // channel, … (domain/labelFields.ts)

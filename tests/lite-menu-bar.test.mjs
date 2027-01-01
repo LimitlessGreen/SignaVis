@@ -29,7 +29,7 @@ test('every entry of the Project and Settings menus has a place in the menu bar'
 });
 
 test('ids are unique, first letters of the menus too (Alt + letter)', () => {
-    const all = ids(ctx()).filter((x) => x !== 'space:review');
+    const all = ids(ctx()).filter((x) => !x.startsWith('space:'));
     assert.equal(new Set(all).size, all.length);
     const m = menuBar(ctx()).map((x) => x.label[0]);
     assert.equal(new Set(m).size, m.length);

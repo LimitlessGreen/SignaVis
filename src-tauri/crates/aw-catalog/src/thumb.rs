@@ -174,7 +174,9 @@ pub fn render_window(path: &Path, start_s: f64, end_s: f64, spec: ThumbSpec) -> 
     let window: Vec<f32> = (0..NFFT).map(|i| 0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / NFFT as f32).cos()).collect();
     let mut fft = Fft::new(NFFT);
     // Half-overlapping frames: a 5 s window at 48 kHz gives ~940 spectra.
-    let hop = NFFT / 2;
+    // Short windows: closer frames, so that every column has its own.
+    let want = ((end_s - start_s).max(0.05) * sr) as usize;
+    let hop = (want / spec.w as usize).clamp(NFFT / 16, NFFT / 2);
     let mut frames = Vec::new();
     let mut i = 0;
     while i + NFFT <= buf.len() { frames.push(fft.power(&buf[i..i + NFFT], &window)); i += hop; }
@@ -183,10 +185,14 @@ pub fn render_window(path: &Path, start_s: f64, end_s: f64, spec: ThumbSpec) -> 
         buf.resize(NFFT, 0.0);
         frames.push(fft.power(&buf, &window));
     }
-    let (w, n) = (spec.w as usize, frames.len());
+    // a window beyond the end of the file stays empty there: a position in the picture is one in the window
+    let short = buf.len() * 50 < want * 49;
+    let (w, n) = (spec.w as usize, if short { (want.saturating_sub(NFFT) / hop + 1).max(frames.len()) } else { frames.len() });
     let cols: Vec<Vec<f32>> = (0..w).map(|c| {
+        if c * n / w >= frames.len() { return Vec::new(); }
+        let n_here = frames.len();
         let a = (c * n / w).min(n - 1);
-        let b = ((c + 1) * n / w).max(a + 1).min(n);
+        let b = ((c + 1) * n / w).max(a + 1).min(n_here);
         max_of(&frames[a..b])
     }).collect();
     image(&cols, sr, spec)
@@ -449,6 +455,12 @@ pub(crate) mod tests {
         let (d, _) = render_window(&p, 19.0, 23.0, spec).unwrap();
         let (r, v) = peak_row(&d, 40, 24, 20);
         assert!(v > 150 && (7..=8).contains(&r), "8 kHz row: {r} {v}");
+        // half of the window lies behind the end of the file: what is there keeps its place
+        let p = dir.0.join("end.wav");
+        wav(&p, 24_000, 10.0, |t| if t > 9.6 { Some(3000.0) } else { None });
+        let (d, _) = render_window(&p, 9.0, 11.0, spec).unwrap();
+        assert!(peak_row(&d, 40, 24, 15).1 > 150 && peak_row(&d, 40, 24, 5).1 < 90, "tone at 9.75 s in column 15");
+        assert!((21..40).all(|c| peak_row(&d, 40, 24, c).1 == 0), "nothing after the end");
     }
 
     #[test]

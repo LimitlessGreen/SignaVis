@@ -42,7 +42,7 @@ export function newLabelId() {
  */
 export function adoptLabels(labels: any[], targetSetId: string, now = new Date(), layer?: string) {
     return (labels || []).map((l) => {
-        const { readonly, annotationSet, adoptBox, similar, reviewing, ...rest } = l || {};
+        const { readonly, annotationSet, adoptBox, similar, reviewing, sourceName, ...rest } = l || {};
         return {
             ...rest,
             id: newLabelId(),

@@ -6,6 +6,7 @@
 //   soundscape  acoustic indices, levels, LTSA              → soundscape
 //   detect      energy / amplitude detector                 → run + detections
 //   template    template matching with one call             → run + detections
+//   group, name similar calls together, calls by labels   → run + detections (looks.rs)
 //   export      clips, whole or split recordings as WAV    → folder
 // The computing is in crate aw-analysis, results are kept by aw-catalog.
 // Recordings are worked on in parallel; long ones in passages, so memory
@@ -24,7 +25,7 @@ use crate::catalog::CatalogState;
 use crate::jobs::{JobsState, Progress};
 
 /// Versions of the definitions: raise them when values change, then everything is computed again.
-pub const MEASURE_V: i64 = 1;
+pub const MEASURE_V: i64 = 3;
 pub const SOUNDSCAPE_V: i64 = 1;
 
 /// Longer recordings are analysed in passages of this length (s).
@@ -39,7 +40,12 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Sen
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct MeasureJob { pub source: Source }
+pub struct MeasureJob {
+    pub source: Source,
+    /// Calls without a frequency range are measured from here on (Hz).
+    #[serde(default)]
+    pub floor_hz: f64,
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -72,6 +78,8 @@ pub async fn analysis_start(
         "soundscape" => { serde_json::from_str::<SoundscapeJob>(&json).map_err(bad)?; }
         "detect" => check_detect(&serde_json::from_str(&json).map_err(bad)?)?,
         "template" => { serde_json::from_str::<TemplateJob>(&json).map_err(bad)?; }
+        "group" => { serde_json::from_str::<crate::looks::GroupJob>(&json).map_err(bad)?; }
+        "name" => { serde_json::from_str::<crate::looks::NameJob>(&json).map_err(bad)?; }
         "export" => { crate::export::check(serde_json::from_str(&json).map_err(bad)?)?; }
         other => return Err(format!("unknown task {other}")),
     }
@@ -85,6 +93,8 @@ pub(crate) fn run(kind: &str, params: &str, cat: &Arc<Mutex<Catalog>>, ids: &[i6
         "soundscape" => run_soundscape(serde_json::from_str(params).map_err(err)?, cat, ids, p),
         "detect" => run_detect(serde_json::from_str(params).map_err(err)?, cat, ids, p),
         "template" => run_template(serde_json::from_str(params).map_err(err)?, cat, ids, p),
+        "group" => crate::looks::run_group(serde_json::from_str(params).map_err(err)?, cat, ids, p),
+        "name" => crate::looks::run_name(serde_json::from_str(params).map_err(err)?, cat, ids, p),
         "export" => crate::export::run(serde_json::from_str(params).map_err(err)?, cat, ids, p),
         other => Err(format!("unknown task {other}")),
     }
@@ -159,10 +169,10 @@ pub(crate) fn each_of<T: Send>(
 
 /// Memory for decoded audio, shared by everything that reads at the same time: many workers with long
 /// passages at a high sample rate would take more than the computer has.
-struct Budget { free: Mutex<u64>, back: std::sync::Condvar }
+pub(crate) struct Budget { free: Mutex<u64>, back: std::sync::Condvar }
 static AUDIO_MEMORY: Budget = Budget { free: Mutex::new(AUDIO_BYTES), back: std::sync::Condvar::new() };
 const AUDIO_BYTES: u64 = 3 << 30;
-struct Share<'a>(&'a Budget, u64);
+pub(crate) struct Share<'a>(&'a Budget, u64);
 
 impl Budget {
     /// Wait for room; who needs more than there is gets all of it and works alone.
@@ -183,7 +193,7 @@ impl Drop for Share<'_> {
 }
 
 /// Room for `seconds` of this file: all channels as read, the mix, and as much again for what is computed from it.
-fn room(i: &audio::Info, seconds: f64) -> Share<'static> {
+pub(crate) fn room(i: &audio::Info, seconds: f64) -> Share<'static> {
     AUDIO_MEMORY.take((seconds * i.rate as f64 * 4.0 * (i.channels.unwrap_or(2) as f64 + 2.0)) as u64)   // ∞ → all
 }
 
@@ -218,7 +228,7 @@ fn run_measure(j: MeasureJob, cat: &Arc<Mutex<Catalog>>, ids: &[i64], p: &mut Pr
     {
         let c = cat.lock().map_err(err)?;
         let want: std::collections::HashSet<i64> = ids.iter().copied().collect();
-        for call in store::calls(&c, &Filter::default(), &j.source, MEASURE_V, usize::MAX >> 1).map_err(err)?.0 {
+        for call in store::calls(&c, &Filter::default(), &j.source, MEASURE_V, j.floor_hz, usize::MAX >> 1).map_err(err)?.0 {
             if !call.measured && want.contains(&call.recording_id) { by_rec.entry(call.recording_id).or_default().push(call); }
         }
     }
@@ -235,18 +245,19 @@ fn run_measure(j: MeasureJob, cat: &Arc<Mutex<Catalog>>, ids: &[i64], p: &mut Pr
         let all = if whole { Some(audio::read_mono(path, 0.0, f64::INFINITY).map_err(err)?) } else { None };
         for c in calls {
             if cancel.load(Ordering::SeqCst) { return Err("cancelled".into()); }
+            let low = store::low_edge(c.f0, c.f1, j.floor_hz);
             let values = match &all {
-                Some((x, sr)) => m.measure(x, *sr, &measure::Selection { start: c.t0, end: c.t1, freq_min: c.f0, freq_max: c.f1 }),
+                Some((x, sr)) => m.measure(x, *sr, &measure::Selection { start: c.t0, end: c.t1, freq_min: low, freq_max: c.f1 }),
                 None => {
                     let from = (c.t0 - 6.0).max(0.0);
                     let (x, sr) = audio::read_mono(path, from, c.t1 + 6.0).map_err(err)?;
-                    m.measure(&x, sr, &measure::Selection { start: c.t0 - from, end: c.t1 - from, freq_min: c.f0, freq_max: c.f1 }).map(|mut v| {
+                    m.measure(&x, sr, &measure::Selection { start: c.t0 - from, end: c.t1 - from, freq_min: low, freq_max: c.f1 }).map(|mut v| {
                         for t in [&mut v.peak_time, &mut v.center_time, &mut v.time5, &mut v.time95] { *t += from; }
                         v
                     })
                 }
             };
-            out.push((c.item.clone(), store::box_key(c.t0, c.t1, c.f0, c.f1), values.map(|v| rounded(&v))));
+            out.push((c.item.clone(), store::box_key(c.t0, c.t1, low, c.f1), values.map(|v| rounded(&v))));
         }
         Ok(out)
     }, |c, _, rows| { store::put_measures(c, MEASURE_V, &rows).map_err(err)?; Ok(rows.len()) })
@@ -270,11 +281,11 @@ pub struct Calls { calls: Vec<store::Call>, total: i64 }
 
 /// Calls of the view with their measurements, in time order.
 #[tauri::command]
-pub async fn analysis_calls(state: tauri::State<'_, CatalogState>, project_root: String, filter: Filter, source: Source, limit: usize) -> Result<Calls, String> {
+pub async fn analysis_calls(state: tauri::State<'_, CatalogState>, project_root: String, filter: Filter, source: Source, floor_hz: f64, limit: usize) -> Result<Calls, String> {
     let cat = state.get(&project_root)?;
     blocking(move || {
         let c = cat.lock().map_err(err)?;
-        let (calls, total) = store::calls(&c, &filter, &source, MEASURE_V, limit.min(200_000)).map_err(err)?;
+        let (calls, total) = store::calls(&c, &filter, &source, MEASURE_V, floor_hz, limit.min(200_000)).map_err(err)?;
         Ok(Calls { calls, total })
     }).await
 }
@@ -538,8 +549,8 @@ pub(crate) mod tests {
 
         let source = Source::Run { run_id, min_score: 0.0 };
         let mut p = Progress::silent(job, ids.len());
-        run("measure", &serde_json::to_string(&MeasureJob { source: source.clone() }).unwrap(), &cat, &ids, &mut p).unwrap();
-        let (calls, _) = store::calls(&cat.lock().unwrap(), &Filter::default(), &source, MEASURE_V, 10).unwrap();
+        run("measure", &serde_json::to_string(&MeasureJob { source: source.clone(), floor_hz: 250.0 }).unwrap(), &cat, &ids, &mut p).unwrap();
+        let (calls, _) = store::calls(&cat.lock().unwrap(), &Filter::default(), &source, MEASURE_V, 250.0, 10).unwrap();
         assert_eq!(calls.len(), 4);
         for c in &calls {
             let v = c.values.as_ref().unwrap();

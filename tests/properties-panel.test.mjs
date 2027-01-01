@@ -473,3 +473,17 @@ test('read-only values refresh in place: measurement arrives while typing, hover
     assert.match(panel._roDds.get('start').textContent, /^3/);
   });
 });
+
+test('with the field list of the label window: season and call analysis stay below it', async () => {
+  await withFakeDOM(async () => {
+    const { PropertiesPanel } = await import('../src/ui/panels/properties-panel.ts');
+    const { measureKey } = await import('../src/domain/callMeasurements.ts');
+    const panel = new PropertiesPanel();
+    panel._form = { el: createFakeElement('div'), render() {}, track() {}, destroy() {} };   // stands for LabelFieldsForm
+    const lbl = makeLabel();
+    panel.pinLabel({ ...lbl, measure: { v: 2, fftSize: 512, hop: 256, box: measureKey(lbl), peakFreq: 4000, charFreq: 3900 } });
+    const below = panel._lblBody.children.map((c) => c.className);
+    assert.ok(below.includes('props-season'), below.join());
+    assert.match(panel._lblBody.children.at(-1).children[0]._innerHTML, /Call analysis/);
+  });
+});

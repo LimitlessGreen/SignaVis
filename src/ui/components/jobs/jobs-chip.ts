@@ -75,7 +75,7 @@ export class JobsChip {
         const jobs = await this.o.list().catch(() => [] as JobRow[]);
         if (pop !== this.#pop) return;
         pop.replaceChildren(el('div', 'jobs-pop-head', 'Tasks'));
-        if (!jobs.length) pop.append(el('div', 'jobs-empty', 'No tasks yet. “Run BirdNET” in the view bar adds one.'));
+        if (!jobs.length) pop.append(el('div', 'jobs-empty', 'No tasks yet. BirdNET, detectors, measurements and exports run here.'));
         for (const j of jobs.slice(0, 20)) {
             const row = el('div', `jobs-row jobs-row--${j.status}`);
             const live = this.#live?.jobId === j.id ? this.#live : null;

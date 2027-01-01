@@ -260,6 +260,21 @@ pub fn for_detections(cat: &Catalog, ids: &[i64]) -> Result<Vec<(i64, LabelRow)>
     Ok(out)
 }
 
+/// What tells labels apart when a table is imported once more.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LabelKey { pub recording_id: i64, pub t0: f64, pub t1: f64, pub f0: Option<f64>, pub f1: Option<f64>, pub class: String, pub polarity: String }
+
+/// Every label of these recordings (any set), points in time and "not here" included.
+pub fn keys(cat: &Catalog, recordings: &[i64]) -> Result<Vec<LabelKey>> {
+    let mut st = cat.conn.prepare("SELECT recording_id, t0, t1, f0, f1, class, polarity FROM label WHERE recording_id = ?1 ORDER BY t0, id")?;
+    let mut out = Vec::new();
+    for id in recordings {
+        for k in st.query_map([id], |x| Ok(LabelKey { recording_id: x.get(0)?, t0: x.get(1)?, t1: x.get(2)?, f0: x.get(3)?, f1: x.get(4)?, class: x.get(5)?, polarity: x.get(6)? }))? { out.push(k?); }
+    }
+    Ok(out)
+}
+
 /// Delete labels by uid.
 pub fn remove_labels(cat: &mut Catalog, uids: &[String]) -> Result<usize> {
     let tx = cat.conn.transaction()?;
@@ -344,6 +359,11 @@ mod tests {
         add_labels(&mut cat, "own", "Mine", &[(id, row("b", 1.0, "y"))]).unwrap();
         assert_eq!(get_labels(&cat, "own", &[rec.clone()], "m").unwrap()[0].len(), 2);
         assert!(for_detections(&cat, &[1]).unwrap().is_empty());
+        // points and "not here" are labels too: an imported table must find them again
+        add_labels(&mut cat, "other", "Other", &[(id, LabelRow { t1: 4.0, polarity: "absent".into(), ..row("c", 4.0, "z") })]).unwrap();
+        assert_eq!(keys(&cat, &[id, 99]).unwrap().iter().map(|k| (k.recording_id, k.t0, k.class.as_str(), k.polarity.as_str())).collect::<Vec<_>>(),
+            [(id, 0.0, "x", "present"), (id, 1.0, "y", "present"), (id, 4.0, "z", "absent")]);
+        assert!(keys(&cat, &[id]).unwrap().iter().all(|k| (k.f0, k.f1) == (None, Some(8000.0))));
         assert_eq!(remove_labels(&mut cat, &["b".into(), "zz".into()]).unwrap(), 1);
         assert_eq!(get_labels(&cat, "own", &[rec], "m").unwrap()[0].len(), 1);
     }

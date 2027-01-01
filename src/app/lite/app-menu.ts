@@ -61,6 +61,11 @@ export class AppMenu {
             mac: h.mac,
         });
         document.addEventListener('keydown', (e) => this.#onKey(e));
+        // no "Back / Reload" of the web view; its menu stays where there is text to cut, copy or paste
+        document.addEventListener('contextmenu', (e) => {
+            const field = (e.target as Element | null)?.closest?.('input, textarea, [contenteditable="true"]');
+            if (!field && !getSelection()?.toString()) e.preventDefault();
+        });
     }
 
     context(): MenuBarContext {
@@ -178,7 +183,7 @@ export class AppMenu {
         this.#keep(this.#layouts().filter((l) => l.space !== space || l.name !== name));
     }
 
-    /** Ctrl 1 … 9: pages; Ctrl Shift M: maximise. In every page, also while a field has the focus. */
+    /** Ctrl 1 … 9: pages; Ctrl Shift M: maximise; no text selection by Ctrl A. In every page, also while a field has the focus. */
     #onKey(e: KeyboardEvent) {
         if (!(e.ctrlKey || e.metaKey) || e.altKey || document.body.classList.contains('lite-home')) return;
         if (document.querySelector('.app-modal-backdrop:not([hidden])')) return;
@@ -191,6 +196,8 @@ export class AppMenu {
         } else if (e.shiftKey && e.key.toLowerCase() === 'm') {
             e.preventDefault();
             this.#h.shell.toggleMaximize();
+        } else if (!e.shiftKey && !e.defaultPrevented && e.key.toLowerCase() === 'a' && !(e.target as Element).closest?.('input, textarea, [contenteditable="true"]')) {
+            e.preventDefault();   // the web view would mark every word of the window as text
         }
     }
 }

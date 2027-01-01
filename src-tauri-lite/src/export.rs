@@ -1,10 +1,11 @@
 // ═══════════════════════════════════════════════════════════════════════
-// export.rs — page "Deliver": audio out of the project as new WAV files
+// export.rs — page "Deliver": audio and tables out of the project as new files
 //
 // Clips of labels or detections, whole recordings (converted) or recordings
 // split into pieces; with filter, level, sample rate, names from a template,
-// GUANO metadata and a table of everything written. Originals are only read;
-// files that exist already are never overwritten.
+// GUANO metadata and a table of everything written. Or only tables of the
+// calls: Raven, Audacity, CSV. Originals are only read; files that exist
+// already are never overwritten.
 // ═══════════════════════════════════════════════════════════════════════
 
 use aw_analysis::filter;
@@ -31,6 +32,22 @@ pub enum What {
     /// Whole recordings, or pieces of `split_s` seconds (0 = whole).
     #[serde(rename_all = "camelCase")]
     Recordings { split_s: f64 },
+    /// No audio: the calls as tables. `floor_hz`: which measurements (see aw_catalog::analysis::low_edge).
+    #[serde(rename_all = "camelCase")]
+    Tables { source: Source, classes: Vec<String>, table: Table, #[serde(default)] floor_hz: f64 },
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub enum Table {
+    /// Raven selection table / Audacity label track, one per recording.
+    Raven, Audacity,
+    /// Everything in one CSV.
+    Csv,
+}
+
+impl Table {
+    fn ext(self) -> &'static str { match self { Table::Raven => ".Table.1.selections.txt", Table::Audacity => ".txt", Table::Csv => ".csv" } }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -158,10 +175,11 @@ fn piece_name(template: &str, r: &Rec, it: &Item, n: usize) -> String {
 fn items(c: &Catalog, what: &What, ids: &[i64]) -> Result<HashMap<i64, Vec<Item>>, String> {
     let mut out: HashMap<i64, Vec<Item>> = HashMap::new();
     match what {
-        What::Clips { source, classes, .. } => {
+        What::Clips { source, classes, .. } | What::Tables { source, classes, .. } => {
             let want: HashSet<i64> = ids.iter().copied().collect();
             let keep: HashSet<&str> = classes.iter().map(|s| s.as_str()).collect();
-            let calls = store::calls(c, &Filter::default(), source, crate::analysis::MEASURE_V, usize::MAX >> 1).map_err(err)?.0;
+            let floor = if let What::Tables { floor_hz, .. } = what { *floor_hz } else { 0.0 };
+            let calls = store::calls(c, &Filter::default(), source, crate::analysis::MEASURE_V, floor, usize::MAX >> 1).map_err(err)?.0;
             for (i, call) in calls.into_iter().filter(|k| want.contains(&k.recording_id) && (keep.is_empty() || keep.contains(k.class.as_str()))).enumerate() {
                 out.entry(call.recording_id).or_default().push(Item { t0: call.t0, t1: call.t1, n: i + 1, call: Some(call) });
             }
@@ -180,10 +198,10 @@ struct Names(Mutex<HashSet<String>>);
 
 impl Names {
     /// Free path for `rel`: "-2", "-3" … when taken in this task or on disk.
-    fn free(&self, dir: &Path, rel: &str) -> PathBuf {
+    fn free(&self, dir: &Path, rel: &str, ext: &str) -> PathBuf {
         let mut used = self.0.lock().unwrap_or_else(|e| e.into_inner());
         for i in 1.. {
-            let name = if i == 1 { format!("{rel}.wav") } else { format!("{rel}-{i}.wav") };
+            let name = if i == 1 { format!("{rel}{ext}") } else { format!("{rel}-{i}{ext}") };
             if !dir.join(&name).exists() && used.insert(name.to_lowercase()) { return dir.join(name); }
         }
         unreachable!()
@@ -313,6 +331,7 @@ pub(crate) fn run(j: ExportJob, cat: &Arc<Mutex<Catalog>>, ids: &[i64], p: &mut 
     let todo: Vec<i64> = ids.iter().copied().filter(|i| by_rec.contains_key(i)).collect();
     p.skip(ids.len() - todo.len());
     let names = Names::default();
+    if let What::Tables { table, .. } = &j.what { return tables(&j, *table, cat, &todo, &by_rec, &recs, &names, p); }
     let mut rows: Vec<Row> = Vec::new();
     // files that could not be written, by recording; the others of the recording are written all the same
     let mut failed: Vec<(i64, String)> = Vec::new();
@@ -362,7 +381,7 @@ pub(crate) fn run(j: ExportJob, cat: &Arc<Mutex<Catalog>>, ids: &[i64], p: &mut 
     for (id, e) in &failed { p.error(&*cat.lock().map_err(err)?, *id, e)?; }
     if j.table && !rows.is_empty() {
         rows.sort_by(|a, b| a.file.cmp(&b.file));
-        write_table(&dir, &rows)?;
+        write_table(&names, &dir, &rows)?;
     }
     finished
 }
@@ -370,7 +389,7 @@ pub(crate) fn run(j: ExportJob, cat: &Arc<Mutex<Catalog>>, ids: &[i64], p: &mut 
 /// Give a finished file the first free name for `rel`. Another program may take a name in between: then the next one.
 fn publish(w: &mut audio::WavWriter, names: &Names, dir: &Path, rel: &str) -> Result<PathBuf, String> {
     loop {
-        let target = names.free(dir, rel);
+        let target = names.free(dir, rel, ".wav");
         let taken = target.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| w.publish(&target));
         match taken {
             Ok(()) => return Ok(target),
@@ -380,45 +399,196 @@ fn publish(w: &mut audio::WavWriter, names: &Names, dir: &Path, rel: &str) -> Re
     }
 }
 
-fn csv(s: &str) -> String { if s.contains([',', '"', '\n']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s.into() } }
+/// Measured values in tables: key, Raven's column name, digits (as in src/domain/callMeasurements.ts).
+const MEASURES: [(&str, &str, usize); 26] = [
+    ("peakFreq", "Peak Freq (Hz)", 1), ("centerFreq", "Center Freq (Hz)", 1), ("freq5", "Freq 5% (Hz)", 1), ("freq95", "Freq 95% (Hz)", 1), ("bw90", "BW 90% (Hz)", 1),
+    ("dur90", "Dur 90% (s)", 4), ("freq25", "Q1 Freq (Hz)", 1), ("freq75", "Q3 Freq (Hz)", 1), ("iqrBw", "IQR BW (Hz)", 1), ("peakTime", "Peak Time (s)", 4),
+    ("centerTime", "Center Time (s)", 4), ("time5", "Time 5% (s)", 4), ("time95", "Time 95% (s)", 4), ("peakPowerDb", "Peak Power Density (dB FS)", 1),
+    ("avgPowerDb", "Avg Power Density (dB FS)", 1), ("aggEntropy", "Agg Entropy (bits)", 3), ("avgEntropy", "Avg Entropy (bits)", 3), ("slope", "Peak Freq Slope (Hz/s)", 1),
+    ("minFreq", "PFC Min Freq (Hz)", 1), ("maxFreq", "PFC Max Freq (Hz)", 1), ("startFreq", "PFC Start Freq (Hz)", 1), ("endFreq", "PFC End Freq (Hz)", 1),
+    ("charFreq", "Char Freq (Hz)", 1), ("charSlope", "Char Slope (Hz/s)", 1), ("turns", "PFC Num Turns", 0), ("snrDb", "SNR (dB)", 1),
+];
 
-fn write_table(dir: &Path, rows: &[Row]) -> Result<(), String> {
-    let path = (1..).map(|i| dir.join(if i == 1 { "clips.csv".into() } else { format!("clips-{i}.csv") })).find(|p| !p.exists()).unwrap();
-    let mut w = std::io::BufWriter::new(std::fs::File::create(&path).map_err(err)?);
-    let opt = |x: Option<f64>, d: usize| x.map_or(String::new(), |v| format!("{v:.d$}"));
-    writeln!(w, "file,recording,site,date,time,species,score,start_s,end_s,low_hz,high_hz,clip_start_s,clip_length_s,sample_rate").map_err(err)?;
-    for r in rows {
-        writeln!(w, "{},{},{},{},{},{},{},{:.3},{:.3},{},{},{:.3},{:.3},{}", csv(&r.file), csv(&r.recording), csv(&r.site), r.date, r.time, csv(&r.class),
-            opt(r.score, 4), r.t0, r.t1, opt(r.f0, 1), opt(r.f1, 1), r.clip_start, r.seconds, r.rate).map_err(err)?;
+fn line(s: &str) -> String { s.replace(['\t', '\r', '\n'], " ").trim().to_string() }
+
+/// "2024-05-01" and "06:01:01.250" by the clock of the recorder.
+fn clock(r: &Rec, t: f64) -> Option<(String, String)> {
+    let ms = r.start_ms? + r.offset_min * 60_000 + (t * 1000.0).round() as i64;
+    let (y, m, d) = civil(ms.div_euclid(86_400_000));
+    let k = ms.rem_euclid(86_400_000);
+    Some((format!("{y:04}-{m:02}-{d:02}"), format!("{:02}:{:02}:{:02}.{:03}", k / 3_600_000, k / 60_000 % 60, k / 1000 % 60, k % 1000)))
+}
+
+/// The calls of one recording as table lines without header.
+fn table_text(table: Table, r: &Rec, file: &str, path: &str, nyquist: Option<f64>, calls: &[&store::Call], fields: &[String], measured: bool) -> String {
+    let mut out = String::new();
+    for (i, c) in calls.iter().enumerate() {
+        let class = line(&c.class);
+        if table == Table::Audacity {
+            out += &format!("{:.6}\t{:.6}\t{class}\n", c.t0, c.t1);
+            if let (Some(a), Some(b)) = (c.f0, c.f1) { out += &format!("\\\t{a:.1}\t{b:.1}\n"); }
+            continue;
+        }
+        let hz = |v: Option<f64>| v.map_or(String::new(), |v| format!("{v:.1}"));
+        let score = c.score.map_or(String::new(), |s| format!("{s:.4}"));
+        let (date, begin) = clock(r, c.t0).unwrap_or_default();
+        let mut cells = if table == Table::Raven {
+            vec![(i + 1).to_string(), "Spectrogram 1".into(), (c.channel.unwrap_or(0).max(0) + 1).to_string(), format!("{:.6}", c.t0), format!("{:.6}", c.t1), hz(c.f0.or(Some(0.0))), hz(c.f1.or(nyquist)),
+                class, score, line(file), line(path), format!("{:.6}", c.t0), date, begin]
+        } else {
+            vec![csv(file), csv(r.site.as_deref().unwrap_or_default()), date, begin, csv(&c.class), score, format!("{:.4}", c.t0), format!("{:.4}", c.t1), hz(c.f0), hz(c.f1), csv(path)]
+        };
+        cells.extend(fields.iter().map(|k| {
+            let v = c.tags.as_ref().and_then(|t| t.get(k)).map_or(String::new(), |v| v.as_str().map_or(v.to_string(), str::to_string));
+            if table == Table::Raven { line(&v) } else { csv(&v) }
+        }));
+        if measured { cells.extend(MEASURES.iter().map(|(k, _, d)| c.values.as_ref().and_then(|v| v[*k].as_f64()).map_or(String::new(), |v| format!("{v:.d$}")))); }
+        out += &cells.join(if table == Table::Raven { "\t" } else { "," });
+        out.push('\n');
     }
-    w.flush().map_err(err)
+    out
+}
+
+/// Titles of the labels' own fields; one that the table has already gets a number ("Sex 2").
+fn field_titles(table: Table, fixed: &[&str], fields: &[String]) -> Vec<String> {
+    let mut used: HashSet<String> = fixed.iter().copied().chain(MEASURES.iter().map(|m| m.1)).map(str::to_lowercase).collect();
+    // the presets first: theirs is the plain name
+    let preset = |k: &str| match k { "soundType" => Some("Sound Type"), "sex" => Some("Sex"), "lifeStage" => Some("Life Stage"), "remarks" => Some("Remarks"), _ => None };
+    used.extend(fields.iter().filter_map(|k| preset(k)).map(str::to_lowercase));
+    fields.iter().map(|k| {
+        if let Some(t) = preset(k) { return t.to_string(); }
+        let name = line(k);
+        let title = (1..).map(|n| if n == 1 { name.clone() } else { format!("{name} {n}") }).find(|t| used.insert(t.to_lowercase())).unwrap_or_default();
+        if table == Table::Csv { csv(&title) } else { title }
+    }).collect()
+}
+
+fn table_head(table: Table, fields: &[String], measured: bool) -> String {
+    let (cells, sep): (&[&str], &str) = match table {
+        Table::Audacity => return String::new(),
+        Table::Raven => (&["Selection", "View", "Channel", "Begin Time (s)", "End Time (s)", "Low Freq (Hz)", "High Freq (Hz)", "Species", "Confidence", "Begin File", "Begin Path",
+            "File Offset (s)", "Begin Date", "Begin Clock Time"], "\t"),
+        Table::Csv => (&["recording", "site", "date", "time", "species", "score", "start_s", "end_s", "low_hz", "high_hz", "path"], ","),
+    };
+    cells.iter().map(|s| s.to_string()).chain(field_titles(table, cells, fields)).chain(MEASURES.iter().filter(|_| measured).map(|(_, n, _)| n.to_string())).collect::<Vec<_>>().join(sep) + "\n"
+}
+
+/// Write the calls as tables; needs no audio, so recordings on another computer are fine.
+#[allow(clippy::too_many_arguments)]
+fn tables(j: &ExportJob, table: Table, cat: &Arc<Mutex<Catalog>>, todo: &[i64], by_rec: &HashMap<i64, Vec<Item>>, recs: &HashMap<i64, Rec>, names: &Names, p: &mut Progress) -> Result<bool, String> {
+    let dir = PathBuf::from(&j.folder);
+    // one CSV has the same columns for every recording
+    let measured = |l: &[Item]| l.iter().any(|i| i.call.as_ref().is_some_and(|c| c.values.is_some()));
+    let any = by_rec.values().any(|l| measured(l));
+    // fields of the labels, the same columns in every table
+    let fields: Vec<String> = by_rec.values().flatten().filter_map(|i| i.call.as_ref()?.tags.as_ref()).flat_map(|t| t.iter().filter(|(_, v)| v.as_str() != Some("")).map(|(k, _)| k.clone()))
+        .collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+    let machine = aw_catalog::machine_name();
+    let mut one = String::new();
+    for &id in todo {
+        if p.cancel.load(Ordering::SeqCst) { return Ok(false); }
+        let r = &recs[&id];
+        let (path, nyquist) = {
+            let c = cat.lock().map_err(err)?;
+            let rate: Option<f64> = c.conn.query_row("SELECT sample_rate FROM recording WHERE id = ?1", [id], |x| x.get(0)).map_err(err)?;
+            (aw_catalog::recording_path(&c, id, &machine).map_err(err)?, rate.map(|v| v / 2.0))
+        };
+        let mut calls: Vec<&store::Call> = by_rec[&id].iter().filter_map(|i| i.call.as_ref()).collect();
+        calls.sort_by(|a, b| a.t0.total_cmp(&b.t0).then(a.t1.total_cmp(&b.t1)));
+        let file = calls.first().and_then(|c| c.path.as_deref()).map_or(r.stem.clone(), |x| x.rsplit(['/', '\\']).next().unwrap_or(x).to_string());
+        // files of the same name in several folders: the path tells them apart, also without the files here
+        let full = path.map(|x| x.to_string_lossy().into_owned()).unwrap_or_else(|| calls.first().and_then(|c| c.path.clone()).filter(|_| table == Table::Csv).unwrap_or_default());
+        let with = if table == Table::Csv { any } else { measured(&by_rec[&id]) };
+        let text = table_text(table, r, &file, &full, nyquist, &calls, &fields, with);
+        if table == Table::Csv { one += &text; } else {
+            write_new(names, &dir, &table_name(&j.name, r), table.ext(), &(table_head(table, &fields, with) + &text))?;
+            p.found(1);
+        }
+        p.step(&*cat.lock().map_err(err)?, Some(file))?;
+    }
+    if table == Table::Csv && !one.is_empty() {
+        write_new(names, &dir, &one_name(&j.name), table.ext(), &(table_head(table, &fields, any) + &one))?;
+        p.found(1);
+    }
+    Ok(true)
+}
+
+/// Write a text under the first free name for `rel`. Another program may take a name in between: then the next one.
+fn write_new(names: &Names, dir: &Path, rel: &str, ext: &str, text: &str) -> Result<(), String> {
+    loop {
+        let target = names.free(dir, rel, ext);
+        let bad = |e: std::io::Error| format!("{}: {e}", target.display());
+        if let Some(d) = target.parent() { std::fs::create_dir_all(d).map_err(bad)?; }
+        match std::fs::File::create_new(&target) {
+            Ok(mut f) => return f.write_all(text.as_bytes()).map_err(bad),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(bad(e)),
+        }
+    }
+}
+
+/// Name of the table of a recording; {start} and so on have no meaning there.
+fn table_name(template: &str, r: &Rec) -> String { file_name(template, r, &Item { t0: 0.0, t1: 0.0, call: None, n: 1 }) }
+
+/// Name of the one CSV: the template when it has no fields, else "calls".
+fn one_name(template: &str) -> String {
+    if template.contains('{') { "calls".into() } else { table_name(template, &Rec::default()) }
+}
+
+/// A cell of text; what a spreadsheet would run as a formula gets an apostrophe (numbers stay numbers).
+fn csv(s: &str) -> String {
+    let s = if s.starts_with(['=', '+', '-', '@', '\t', '\r']) && s.parse::<f64>().is_err() { format!("'{s}") } else { s.to_string() };
+    if s.contains([',', '"', '\n', '\r']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s }
+}
+
+fn write_table(names: &Names, dir: &Path, rows: &[Row]) -> Result<(), String> {
+    let opt = |x: Option<f64>, d: usize| x.map_or(String::new(), |v| format!("{v:.d$}"));
+    let mut t = String::from("file,recording,site,date,time,species,score,start_s,end_s,low_hz,high_hz,clip_start_s,clip_length_s,sample_rate\n");
+    for r in rows {
+        t += &format!("{},{},{},{},{},{},{},{:.3},{:.3},{},{},{:.3},{:.3},{}\n", csv(&r.file), csv(&r.recording), csv(&r.site), r.date, r.time, csv(&r.class),
+            opt(r.score, 4), r.t0, r.t1, opt(r.f0, 1), opt(r.f1, 1), r.clip_start, r.seconds, r.rate);
+    }
+    write_new(names, dir, "clips", ".csv", &t)
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportPreview { files: usize, seconds: f64,
+    /// Seconds × channels, × sample rate, × both, as recorded: what the size follows from.
+    channel_seconds: f64, samples_mono: f64, samples: f64,
     /// Recordings whose length is not known yet (their files were not read so far): they count with one file and no seconds.
-    unread: usize, recordings: usize, examples: Vec<String>, classes: Vec<(String, usize)> }
+    unread: usize, calls: usize, recordings: usize, examples: Vec<String>, classes: Vec<(String, usize)> }
 
 /// How many files an export makes and what they are called.
 fn preview(c: &Catalog, filter: &Filter, what: &What, name: &str) -> Result<ExportPreview, String> {
     let ids = aw_catalog::query::ids(c, filter).map_err(err)?;
     // species with their numbers whatever is chosen
-    let all = match what { What::Clips { source, pad_s, .. } => items(c, &What::Clips { source: source.clone(), classes: vec![], pad_s: *pad_s }, &ids)?, w => items(c, w, &ids)? };
+    let all = match what {
+        What::Clips { source, .. } | What::Tables { source, .. } => items(c, &What::Clips { source: source.clone(), classes: vec![], pad_s: 0.0 }, &ids)?,
+        What::Recordings { .. } => HashMap::new(),
+    };
     let mut classes: HashMap<String, usize> = HashMap::new();
     for it in all.values().flatten() { if let Some(k) = &it.call { *classes.entry(k.class.clone()).or_default() += 1; } }
     let mut classes: Vec<(String, usize)> = classes.into_iter().collect();
     classes.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     let by_rec = items(c, what, &ids)?;
-    let mut out = ExportPreview { files: 0, seconds: 0.0, unread: 0, recordings: by_rec.len(), examples: vec![], classes };
-    let secs: HashMap<i64, f64> = {
-        let mut st = c.conn.prepare("SELECT id, COALESCE(duration_s, 0) FROM recording").map_err(err)?;
-        let v = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?.collect::<Result<_, _>>().map_err(err)?;
+    let mut out = ExportPreview { files: 0, seconds: 0.0, unread: 0, channel_seconds: 0.0, samples_mono: 0.0, samples: 0.0, calls: 0, recordings: by_rec.len(), examples: vec![], classes };
+    // length, rate, channels
+    let audio: HashMap<i64, (f64, f64, f64)> = {
+        let mut st = c.conn.prepare("SELECT id, COALESCE(duration_s, 0), COALESCE(sample_rate, 48000), COALESCE(channels, 1) FROM recording").map_err(err)?;
+        let v = st.query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?)))).map_err(err)?.collect::<Result<_, _>>().map_err(err)?;
         v
     };
     for id in ids.iter().filter(|i| by_rec.contains_key(i)) {
         let r = if out.examples.len() < 5 { Some(rec(c, *id)?) } else { None };
-        let len = secs.get(id).copied().unwrap_or(0.0);
+        let (len, rate, channels) = audio.get(id).copied().unwrap_or((0.0, 48_000.0, 1.0));
+        if let What::Tables { table, .. } = what {
+            out.calls += by_rec[id].len();
+            if *table == Table::Csv { out.files = 1; out.examples = vec![format!("{}.csv", one_name(name))]; continue; }
+            out.files += 1;
+            if let Some(r) = &r { out.examples.push(table_name(name, r) + table.ext()); }
+            continue;
+        }
         if len <= 0.0 { out.unread += 1; }
         for it in &by_rec[id] {
             let (n, s) = match what {
@@ -426,15 +596,21 @@ fn preview(c: &Catalog, filter: &Filter, what: &What, name: &str) -> Result<Expo
                 What::Clips { .. } if len > 0.0 && it.t0 >= len => (0, 0.0),
                 What::Clips { pad_s, .. } => (1, (it.t1 + pad_s).min(if len > 0.0 { len } else { f64::INFINITY }) - (it.t0 - pad_s).max(0.0)),
                 What::Recordings { split_s } => (if *split_s > 0.0 { pieces(len, *split_s) } else { 1 }, len),
+                What::Tables { .. } => (0, 0.0),
             };
-            let Some(r) = r.as_ref().filter(|_| out.examples.len() < 5) else { out.files += n; out.seconds += s; continue };
-            for k in 0..n.min(5 - out.examples.len()) {
-                let mut it = match what { What::Recordings { split_s } if *split_s > 0.0 => piece(k, n, *split_s), _ => it.clone() };
-                if !it.t1.is_finite() { it.t1 = len; }
-                out.examples.push(piece_name(name, r, &it, n) + ".wav");
+            if let Some(r) = &r {
+                for k in 0..n.min(5 - out.examples.len()) {
+                    let mut it = match what { What::Recordings { split_s } if *split_s > 0.0 => piece(k, n, *split_s), _ => it.clone() };
+                    if !it.t1.is_finite() { it.t1 = len; }
+                    out.examples.push(piece_name(name, r, &it, n) + ".wav");
+                }
             }
             out.files += n;
+            out.calls += usize::from(it.call.is_some());
             out.seconds += s;
+            out.channel_seconds += s * channels;
+            out.samples_mono += s * rate;
+            out.samples += s * rate * channels;
         }
     }
     Ok(out)
@@ -467,8 +643,8 @@ mod tests {
         std::fs::create_dir_all(&d.0).unwrap();
         std::fs::write(d.0.join("a.wav"), "mine").unwrap();
         let n = Names::default();
-        assert_eq!(n.free(&d.0, "a").file_name().unwrap(), "a-2.wav");
-        assert_eq!(n.free(&d.0, "A").file_name().unwrap(), if d.0.join("A.wav").exists() { "A-3.wav" } else { "A.wav" });
+        assert_eq!(n.free(&d.0, "a", ".wav").file_name().unwrap(), "a-2.wav");
+        assert_eq!(n.free(&d.0, "A", ".wav").file_name().unwrap(), if d.0.join("A.wav").exists() { "A-3.wav" } else { "A.wav" });
     }
 
     #[test]
@@ -536,6 +712,71 @@ mod tests {
         let len = |n: &str| audio::duration(&out.join(n)).unwrap().unwrap();
         assert_eq!([len("A_20240501_040000_0001.wav"), len("A_20240501_040000_0003.wav")], [8.0, 4.0]);
         assert!(check(job(Path::new("relative"), What::Recordings { split_s: 0.0 })).is_err());
+    }
+
+    #[test]
+    fn text_of_a_table_is_no_formula() {
+        assert_eq!(["=1+1", "@SUM(A1)", "-x", "+49 1", "\t=1"].map(csv), ["'=1+1", "'@SUM(A1)", "'-x", "'+49 1", "'\t=1"]);
+        assert_eq!(["-3", "+2.5", "Strix aluco", "a,b", "say \"x\"", "a\rb", ""].map(csv), ["-3", "+2.5", "Strix aluco", "\"a,b\"", "\"say \"\"x\"\"\"", "\"a\rb\"", ""]);
+        assert_eq!(csv("=A1,B1"), "\"'=A1,B1\"");
+        assert!(table_head(Table::Csv, &["=x".into()], false).contains(",'=x"));
+    }
+
+    #[test]
+    fn no_two_columns_of_a_table_have_one_name() {
+        let fields = ["Path", "Sound Type", "channel", "peak freq (hz)", "sex", "sound type", "soundType"].map(String::from);
+        for (table, sep) in [(Table::Raven, '\t'), (Table::Csv, ',')] {
+            let head = table_head(table, &fields, true).trim_end().to_lowercase();
+            let all: Vec<&str> = head.split(sep).collect();
+            assert_eq!(all.iter().collect::<HashSet<_>>().len(), all.len(), "{head}");
+            assert!(head.contains(&format!("{sep}sound type 2{sep}")) && head.contains(&format!("{sep}peak freq (hz) 2{sep}")), "{head}");
+        }
+        assert!(table_head(Table::Raven, &["Sound Type".into()], false).ends_with("\tSound Type\n"), "alone it keeps its name");
+    }
+
+    #[test]
+    fn calls_as_tables() {
+        let dir = Tmp::new("tables");
+        let (cat, ids) = project(&dir.0);
+        let jid = aw_catalog::runs::create_job(&cat.lock().unwrap(), "export", "{}", "{}").unwrap();
+        crate::analysis::run("detect", r#"{"name":"Tone","params":{"freqMin":3000,"freqMax":5000}}"#, &cat, &ids, &mut Progress::silent(jid, 3)).unwrap();
+        let run_id = aw_catalog::runs::list_runs(&cat.lock().unwrap()).unwrap()[0].id;
+        let out = dir.0.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let source = Source::Run { run_id, min_score: 0.0 };
+        let go = |table, name: &str| {
+            let what = What::Tables { source: source.clone(), classes: vec![], table, floor_hz: 250.0 };
+            let mut p = Progress::silent(jid, 3);
+            assert!(run(ExportJob { name: name.into(), ..job(&out, what) }, &cat, &ids, &mut p).unwrap());
+            p.event().detections
+        };
+        let say = |table, name: &str| preview(&cat.lock().unwrap(), &Filter::default(), &What::Tables { source: source.clone(), classes: vec![], table, floor_hz: 250.0 }, name).unwrap();
+        let p = say(Table::Raven, "raven/{recording}");
+        assert_eq!((p.files, p.calls, p.examples[0].as_str()), (2, 4, "raven/A_20240501_040000.Table.1.selections.txt"));
+        assert_eq!(say(Table::Csv, "{recording}").examples, ["calls.csv"]);
+        // a table that is there already stays as it is
+        std::fs::create_dir_all(out.join("raven")).unwrap();
+        std::fs::write(out.join("raven/B.Table.1.selections.txt"), "mine").unwrap();
+        write_new(&Names::default(), &out, "raven/B", Table::Raven.ext(), "new").unwrap();
+        assert_eq!(std::fs::read_to_string(out.join("raven/B.Table.1.selections.txt")).unwrap(), "mine");
+        assert_eq!(std::fs::read_to_string(out.join("raven/B-2.Table.1.selections.txt")).unwrap(), "new");
+        assert_eq!(go(Table::Raven, "raven/{recording}"), 2);
+        let t = std::fs::read_to_string(out.join("raven/A_20240501_040000.Table.1.selections.txt")).unwrap();
+        let rows: Vec<Vec<&str>> = t.lines().map(|l| l.split('\t').collect()).collect();
+        assert!(rows.len() > 1 && rows.iter().all(|r| r.len() == 14), "{t}");
+        assert_eq!((rows[0][3], rows[0][9], rows[1][7], rows[1][9], rows[1][12]), ("Begin Time (s)", "Begin File", "Tone", "A_20240501_040000.wav", "2024-05-01"));
+        assert!(Path::new(rows[1][10]).is_file(), "Begin Path is the audio file: {}", rows[1][10]);
+        assert_eq!(go(Table::Audacity, "{recording}"), 2);
+        let t = std::fs::read_to_string(out.join("A_20240501_040000.txt")).unwrap();
+        assert!(t.lines().nth(1).unwrap().starts_with("\\\t"), "{t}");
+        crate::analysis::run("measure", &format!(r#"{{"source":{{"kind":"run","runId":{run_id},"minScore":0}},"floorHz":250}}"#), &cat, &ids, &mut Progress::silent(jid, 3)).unwrap();
+        assert_eq!((go(Table::Csv, "{recording}"), go(Table::Csv, "all calls")), (1, 1));
+        let t = std::fs::read_to_string(out.join("calls.csv")).unwrap();
+        assert_eq!(t.lines().count(), 5, "{t}");
+        assert_eq!(t.lines().next().unwrap().split(',').count(), 37);
+        assert!(t.lines().skip(1).all(|l| Path::new(l.split(',').nth(10).unwrap()).is_file()), "the path of each file: {t}");
+        assert!(t.lines().skip(1).all(|l| l.split(',').nth(11).unwrap().parse::<f64>().is_ok_and(|f| (3000.0..5000.0).contains(&f))), "peak frequency: {t}");
+        assert!(out.join("all calls.csv").is_file());
     }
 
     /// 65 s in blocks of 30 s: no seams, the same as filtered and resampled in one go; {end} is a number.
