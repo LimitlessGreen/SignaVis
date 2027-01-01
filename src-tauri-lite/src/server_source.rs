@@ -183,7 +183,8 @@ pub fn local_file(cat: &Mutex<Catalog>, id: i64) -> Result<PathBuf, String> {
     let lock = SHARED.files.lock().map_err(err)?.entry(target.clone()).or_default().clone();
     let _one = lock.lock().map_err(err)?;
     let r = if target.is_file() { Ok(()) } else { Http::stored(&address).and_then(|h| wait(fetch(&h, recording, size, &target))) };
-    if let Ok(mut f) = SHARED.files.lock() { f.remove(&target); }
+    // who waits for the file (two: the list and this one) has to find the same lock, or two would write one file
+    if let Ok(mut f) = SHARED.files.lock() { if Arc::strong_count(&lock) <= 2 { f.remove(&target); } }
     r.map(|_| target)
 }
 

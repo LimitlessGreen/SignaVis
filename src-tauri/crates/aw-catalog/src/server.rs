@@ -217,6 +217,9 @@ fn is_safe(rel: &str) -> bool {
     !rel.is_empty() && !rel.contains('\\') && Path::new(rel).components().all(|c| matches!(c, Component::Normal(_)))
 }
 
+/// A uid from the server that can name a folder: files are written there, and deleted with it.
+fn is_name(uid: &str) -> bool { !uid.is_empty() && uid.len() <= 64 && uid.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') }
+
 /// Folders with fetched audio of a link.
 pub fn cache_dirs(cat: &Catalog, link: i64, project_dir: &Path) -> Result<Vec<PathBuf>> {
     let mut st = cat.conn.prepare("SELECT o.uid FROM server_root x JOIN root o ON o.id = x.root_id WHERE x.link_id = ?1")?;
@@ -385,6 +388,7 @@ impl Sync<'_> {
             devices: state.devices.iter().map(|d| (d.id, d.clone())).collect(), used_devices: HashSet::new() };
         for r in &state.roots {
             if !r.path.is_empty() && !is_safe(&r.path) { return Err(format!("folder of the server refused: {}", r.path).into()); }
+            if !is_name(&r.uid) { return Err(format!("folder of the server refused: {}", r.name).into()); }
             let id = match tx.query_row("SELECT root_id FROM server_root WHERE link_id = ?1 AND remote_id = ?2", [self.link, r.id], |x| x.get(0)).optional()? {
                 Some(id) => id,
                 None => {
@@ -725,6 +729,8 @@ impl Frame {
 /// The file has other content now: what was computed from the old one is wrong, also what was computed here.
 fn forget_audio(conn: &Connection, recording: i64) -> Result<()> {
     conn.execute("UPDATE label SET detection_id = NULL WHERE detection_id IN (SELECT id FROM detection WHERE recording_id = ?1)", [recording])?;
+    // those of detections go with them
+    conn.execute("DELETE FROM call_measure WHERE item IN (SELECT 'l:' || uid FROM label WHERE recording_id = ?1)", [recording])?;
     for t in ["detection", "run_coverage", "thumb", "soundscape"] { conn.execute(&format!("DELETE FROM {t} WHERE recording_id = ?1"), [recording])?; }
     Ok(())
 }
@@ -737,7 +743,7 @@ mod tests {
 
     /// A server with one folder, whose answers the test sets.
     #[derive(Default)]
-    struct Fake { patched: RefCell<Vec<Value>>, site: RefCell<Value>, recs: RefCell<Vec<Value>>, results: RefCell<Vec<(i64, i64, Value)>>, asked: RefCell<Vec<String>> }
+    struct Fake { patched: RefCell<Vec<Value>>, site: RefCell<Value>, recs: RefCell<Vec<Value>>, results: RefCell<Vec<(i64, i64, Value)>>, asked: RefCell<Vec<String>>, root: RefCell<Option<String>> }
 
     impl Fake {
         fn rec(&self, id: i64, path: &str) {
@@ -755,7 +761,7 @@ mod tests {
         fn get(&self, path: &str) -> Result<Vec<u8>> {
             self.asked.borrow_mut().push(path.into());
             let v = if path.ends_with("/state") {
-                json!({"id": 3, "uid": "p", "name": "Owls", "roots": [{"id": 1, "uid": "o", "name": "NAS", "path": "rec"}], "sites": [*self.site.borrow()], "devices": [],
+                json!({"id": 3, "uid": "p", "name": "Owls", "roots": [{"id": 1, "uid": self.root.borrow().as_deref().unwrap_or("o"), "name": "NAS", "path": "rec"}], "sites": [*self.site.borrow()], "devices": [],
                     "recordings": format!("{}:{}", self.recs.borrow().len(), stamp_of(&*self.recs.borrow())), "openJobs": 0,
                     "runs": [{"id": 5, "uid": "run-1", "kind": "inference", "model": "BirdNET", "modelVersion": null, "paramsJson": "{\"geo\":0.03}", "createdAt": 9, "stamp": stamp_of(&*self.results.borrow())}]})
             } else if path.ends_with("/blocks") {
@@ -949,15 +955,21 @@ mod tests {
         std::fs::write(&kept, b"0123456789").unwrap();
         assert_eq!(place(&c.cat.lock().unwrap(), r1, "m").unwrap(), Place::Here(kept.clone()));
         c.sql("INSERT INTO run(uid, kind, model, status, created_at) VALUES ('own', 'inference', 'x', 'done', 0);
-               INSERT INTO run_coverage(run_id, recording_id) SELECT u.id, r.id FROM run u, recording r WHERE u.uid = 'own';");
+               INSERT INTO run_coverage(run_id, recording_id) SELECT u.id, r.id FROM run u, recording r WHERE u.uid = 'own';
+               INSERT INTO label_set(uid, name, kind, created_at, updated_at) VALUES ('own', 'Mine', 'annotation', 0, 0);
+               INSERT INTO label(uid, label_set_id, recording_id, t0, t1, class, created_at, updated_at) SELECT 'l' || r.uid, 1, r.id, 0, 3, 'x', 0, 0 FROM recording r;
+               INSERT INTO call_measure(item, box, v) SELECT 'd:' || id, '', 1 FROM detection UNION ALL SELECT 'l:' || uid, '', 1 FROM label;");
         // touched only: the same file
         c.fake.recs.borrow_mut()[0]["mtime"] = json!(2);
         assert_eq!(c.sync().changed, 1);
         assert!(kept.exists());
+        assert_eq!(c.get::<i64>("SELECT COUNT(*) FROM call_measure"), 4);
         c.fake.recs.borrow_mut()[0]["quickHash"] = json!("other");
         c.sync();
         assert!(!kept.exists(), "the fetched file is outdated");
         assert_eq!(c.get::<i64>("SELECT COUNT(*) FROM run_coverage v JOIN run u ON u.id = v.run_id WHERE u.uid = 'own'"), 1);
+        assert_eq!(c.get::<String>("SELECT group_concat(item, ' ') FROM call_measure WHERE item LIKE 'l:%'"), "l:lr2", "nor do measurements of the old audio stay");
+        assert_eq!(c.get::<i64>("SELECT COUNT(*) FROM call_measure WHERE item LIKE 'd:%'"), 1);
         // gone from the share: kept here, and back again
         let gone = c.fake.recs.borrow_mut().remove(0);
         assert_eq!(c.sync().missing, 1);
@@ -978,6 +990,14 @@ mod tests {
         c.fake.rec(3, "../../x.wav");
         let r = c.sync();
         assert_eq!((r.new, r.refused), (2, 1));
+        // the folder that fetched files go into, and that is deleted with them
+        for bad in ["../../..", "/etc", "", "a/b", "C:"] {
+            let c = Copy::new(Catalog::open_in_memory().unwrap());
+            *c.fake.root.borrow_mut() = Some(bad.into());
+            let s = Sync { cat: &c.cat, link: c.link, remote: &c.fake, project_dir: &c.dir, machine: "m", cancel: &AtomicBool::new(false) };
+            assert!(s.run(&mut |_| {}).is_err(), "{bad}");
+            assert!(cache_dirs(&c.cat.lock().unwrap(), c.link, &c.dir).unwrap().is_empty(), "{bad}");
+        }
     }
 
     #[test]

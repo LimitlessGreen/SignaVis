@@ -76,12 +76,12 @@ async fn health(State(app): State<App>) -> ApiResult<&'static str> {
 
 // ── Copies ────────────────────────────────────────────────────────────
 
-/// What a client that keeps a copy of a project (SignaVis Lite) compares with its own: folders, sites and
-/// recorders as they are; for the many recordings and results a stamp that changes when any of them does.
-/// Read it first and the lists afterwards: what changes in between then shows up the next time.
 /// Of recording `r` with file `a`: other whenever anything about them is.
 const RECORDINGS_STAMP: &str = "COUNT(*) || ':' || COALESCE(SUM(hashtextextended(r::text || a::text, 0)), 0)";
 
+/// What a client that keeps a copy of a project (SignaVis Lite) compares with its own: folders, sites and
+/// recorders as they are; for the many recordings and results a stamp that changes when any of them does.
+/// Read it first and the lists afterwards: what changes in between then shows up the next time.
 async fn state(_: User, State(app): State<App>, Path(project): Path<i64>) -> ApiResult<Json<Value>> {
     let c = app.pool.get().await?;
     one(&c, "project", &format!(r#"SELECT p.id, p.uid, p.name,
