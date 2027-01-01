@@ -220,7 +220,7 @@ $lib-cols: minmax(240px, 3fr) 150px minmax(90px, 1fr) minmax(90px, 1fr) 70px 54p
     &[open] { display: flex; flex-direction: column; gap: 10px; } }
 .lib-check[hidden] { display: none; }
 .lib-check { display: flex; gap: 6px; align-items: flex-start; }
-.lib-import-status { color: var(--color-text-secondary); }
+.lib-import-status { color: var(--color-text-secondary); &.lib-warn { color: var(--color-detection); } }
 .lib-import-preview {
     overflow: auto; padding: 12px 14px; font-size: 12px;
     h4 { margin: 14px 0 6px; font-size: 12px; display: flex; align-items: center; gap: 8px; }
@@ -582,3 +582,16 @@ html[data-theme="dark"] body.lite-top-menus .leaflet-bar { border-color: var(--c
     a { background: var(--color-bg-secondary); color: var(--color-text-primary); border-color: var(--color-border); }
     a:hover { background: var(--color-bg-tertiary, #2a2d31); } }
 html[data-theme="dark"] body.lite-top-menus .leaflet-control-attribution { background: rgba(21, 23, 26, .75); color: var(--color-text-secondary); }
+
+// ── Running a SignaVis server ────────────────────────────────────────────
+.lib-admin-item { display: flex; flex-direction: column; gap: 2px; padding: 7px 10px; text-align: left; font: inherit; color: inherit; cursor: pointer;
+    border: 1px solid var(--color-border); border-radius: 8px; background: var(--color-bg-secondary); overflow-wrap: anywhere;
+    &:hover, &.is-on { border-color: var(--color-accent); } &.is-on { background: var(--color-accent-faint); } }
+.lib-admin-box { display: flex; flex-direction: column; gap: 10px; margin: 8px 0; padding: 10px 12px; border: 1px solid var(--color-border); border-radius: 8px; background: var(--color-bg-secondary);
+    p { margin: 0; } textarea { width: 100%; font-family: var(--font-mono, monospace); } }
+.lib-admin-projects { display: flex; flex-direction: column; gap: 10px; max-height: 45vh; overflow-y: auto; }
+.lib-admin-map { max-width: 520px; }
+.lib-admin-invite { border-color: var(--color-accent); }
+.lib-admin-folders { display: flex; flex-wrap: wrap; gap: 6px; max-height: 240px; overflow-y: auto; }
+.lib-admin-fields { flex-wrap: wrap; align-items: flex-end; gap: 10px; }
+.lib-admin .lib-import-preview { .lib-row { margin-top: 6px; } .lib-row .field-select { width: auto; max-width: 320px; } }

@@ -3,8 +3,8 @@
 For groups with many recorders: one **coordinator** knows the projects, recordings, results and jobs,
 any number of **workers** compute. Audio stays where it is, on the file server; both only read it.
 
-Status: first version. It indexes folders and runs BirdNET over them. SignaVis Lite can connect to it;
-projects and folders are set up over the HTTP interface below. Decisions: [ADR 003](../docs/architecture/adr-003-coordinator.md).
+Status: first version. It indexes folders and runs BirdNET over them. SignaVis Lite can connect to it and
+manage it: projects, folders, people, jobs. Everything is also possible over the HTTP interface below. Decisions: [ADR 003](../docs/architecture/adr-003-coordinator.md).
 
 | Folder | What |
 |---|---|
@@ -23,8 +23,31 @@ docker compose run --rm coordinator token create worker --role worker   # put it
 docker compose --profile worker up -d                                   # more: --scale worker=3
 ```
 
-A token is shown once. Creating one with the same name again replaces it. Roles: `admin` (projects and
-folders, and all of the following), `user` (read, scan, start and cancel jobs), `worker` (compute).
+A token is shown once. Creating one with the same name again replaces it. Roles: `admin` (everything), `user`
+(works in the projects they are a member of), `worker` (computes).
+
+## Who may do what
+
+| | member | manager | administrator |
+|---|---|---|---|
+| see recordings and results, label, scan folders, start jobs, positions of sites | in their projects | in their projects | everywhere |
+| cancel jobs | their own | all of the project | all |
+| members of the project | see | add, remove, make managers | everywhere |
+| projects, folders, access tokens, order of the jobs | | | yes |
+
+Folders are for administrators because whoever can add one reaches every recording below the data folder. The order
+of the jobs is, because all projects share the workers. For everyone else a project they do not belong to does not
+exist (404).
+
+**In Lite:** Browse, **Add › From a SignaVis server**, enter address and token, **Show projects**, **Manage server…**. An
+administrator starts there with an empty server: create a project, **Add folder…** (Lite shows what it reads from the
+file names before anything is stored), and under **Access** make a token for each person. Members and managers find
+**Manage…** next to the connected project.
+
+**On the command line:** `token create anna --role user --project "Owls 2026"` (`--project` can be repeated).
+
+Update from a version without members: every `user` token becomes a member of every project there is, so nobody loses
+access. Remove whom you do not want there. Tokens made later start without a project.
 
 ## Workers on other machines
 
@@ -39,7 +62,7 @@ task back; what was finished stays.
 ## SignaVis Lite
 
 ```sh
-docker compose run --rm coordinator token create anna --role user       # one for each person
+docker compose run --rm coordinator token create anna --role user --project "Owls 2026"   # one for each person
 ```
 
 In Browse: **Add recordings › From a SignaVis server**, enter address and token, **Show projects**, choose one, **Connect**.
@@ -87,7 +110,11 @@ api GET /jobs/2
 
 | Request | |
 |---|---|
-| `GET/POST /projects` | |
+| `GET /me` | whose token it is |
+| `GET/POST /projects` | those one belongs to, with the own `role`; administrators: all |
+| `GET /projects/{id}/members`, `PUT/DELETE /projects/{id}/members/{token id}` | `{"role": "member"}` or `"manager"`; `…/members/candidates`: who can be added |
+| `GET/POST /tokens`, `POST /tokens/{id}/renew`, `DELETE /tokens/{id}` | administrators; `{"name": "anna", "role": "user"}`, the answer holds the token |
+| `GET /folders?path=`, `POST /folders/look` | administrators; the folders in the data folder, and what a `profile` reads from the first 5000 file names of `path` |
 | `GET/POST /projects/{id}/roots`, `POST /roots/{id}/scan` | folders; scan again whenever files were added |
 | `GET /projects/{id}/sites`, `PATCH /sites/{id}`, `GET /projects/{id}/devices` | `lat`, `lon`, `elevation`, `notes`; `null` clears. With `was` (the values the change starts from) it is refused (409) if someone else changed them |
 | `GET /projects/{id}/recordings` | `root`, `site`, `device`, `fromMs`, `toMs`; `before`: only smaller ids |
@@ -98,8 +125,8 @@ api GET /jobs/2
 | `GET /recordings/{id}/picture` | `w`, `h`, `maxHz`, `t0`, `t1`: a spectrogram as bytes |
 | `GET /projects/{id}/state` | what a copy needs to see what changed |
 | `GET /runs/{id}/coverage`, `POST /runs/{id}/results` | what a run has computed; the results of up to 200 `recordings` |
-| `GET/POST /projects/{id}/jobs` | `filter`: `ids`, `roots`, `sites`, `devices`, `fromMs`, `toMs`; `priority`: higher first |
-| `GET /jobs/{id}`, `GET /jobs/{id}/errors`, `POST /jobs/{id}/cancel` | |
+| `GET/POST /projects/{id}/jobs` | `filter`: `ids`, `roots`, `sites`, `devices`, `fromMs`, `toMs`; `priority`: higher first (above 0: administrators) |
+| `GET/PATCH /jobs/{id}`, `GET /jobs/{id}/errors`, `POST /jobs/{id}/cancel` | `PATCH`: `priority`, administrators |
 | `GET /projects/{id}/runs`, `GET /runs/{id}/classes` | |
 | `GET /runs/{id}/detections` | `class`, `recording`, `minScore` |
 | `GET /workers` | who computes what |

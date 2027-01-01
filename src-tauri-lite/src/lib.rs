@@ -185,6 +185,8 @@ pub fn run() {
             online_sources::online_disconnect,
             server_source::server_projects,
             server_source::server_connect,
+            server_source::server_login,
+            server_source::server_admin,
             server_source::server_links,
             server_source::server_sync,
             server_source::server_share_labels,

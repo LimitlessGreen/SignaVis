@@ -8,6 +8,12 @@ All notable changes to this project will be documented in this file.
 - **SignaVis server** (`server/`, first version): a coordinator that indexes
   recordings on a file server and queues BirdNET jobs, and workers on any number
   of machines that compute them with the same code and settings as SignaVis Lite.
+- **Lite: manage a SignaVis server** (Browse › Add › From a SignaVis server ›
+  Manage server). Administrators create projects, add folders after a look at
+  what is read from the file names, give people access and decide which job is
+  computed first. Projects have members and managers: everyone only sees the
+  projects they belong to. After the update, people who had access are members
+  of all projects that exist.
 - **Lite: connect to a SignaVis server** (Browse › Add). A project of the server is
   copied into the open one and kept up to date; its audio stays there and is
   fetched piece by piece. Run BirdNET lets you choose the server or this

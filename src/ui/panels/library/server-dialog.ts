@@ -14,7 +14,11 @@ import { reportText, stepText, type ServerLink, type ServerProject, type SyncEve
 
 const esc = (s: unknown) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
 
-export interface ServerDialogOptions { projectRoot: string }
+export interface ServerDialogOptions {
+    projectRoot: string;
+    /** Members, folders, jobs, access. `token`: as just entered; null: the stored one. */
+    onManage: (address: string, token: string | null, project: number | null) => void;
+}
 
 export class ServerDialog {
     readonly el: HTMLElement;
@@ -100,8 +104,12 @@ export class ServerDialog {
             await this.#run('Asking the server…', async () => {
                 this.#projects = await serverApi.projects(this.#address, this.#token.trim() || null);
                 this.#project = this.#projects[0]?.id ?? 0;
-                this.#status = this.#projects.length ? '' : 'The server has no projects yet. An administrator creates them.';
+                this.#status = this.#projects.length ? '' : 'You are not a member of a project on this server yet: an administrator or a manager adds you. Administrators create projects under “Manage server…”.';
             });
+        } else if (act === 'srv-manage') {
+            const l = this.#links.find((x) => x.id === id);
+            if (l) this.#o.onManage(l.address, null, l.project);
+            else this.#o.onManage(this.#address, this.#token.trim() || null, this.#project || null);
         } else if (act === 'srv-mount') {
             const p = await pickFolder('The server\'s data folder on this computer');
             if (p) { this.#mount = p; this.#render(); }
@@ -174,7 +182,8 @@ export class ServerDialog {
               <input type="checkbox" data-k="share" ${id}${l.shareLabels ? ' checked' : ''}${l.copying ? ' disabled' : ''}> Share labels with the others of this project</label>` : ''}
             <div class="lib-row">${!l.active ? '' : l.copying ? `<button class="btn btn--sm" data-act="srv-stop" ${id}>Stop</button>` : `<button class="btn btn--sm" data-act="srv-sync" ${id}>Copy now</button>`}
               ${l.cachedBytes && !l.copying ? `<button class="btn btn--sm btn--ghost" data-act="srv-clear" ${id} title="Fetched files are deleted here and fetched again when needed">Delete fetched audio</button>` : ''}
-              ${l.active ? `<button class="btn btn--sm btn--ghost" data-act="srv-off" ${id} title="Stop following; recordings, results and labels stay">Disconnect</button>` : ''}</div></div>`;
+              ${l.active ? `<button class="btn btn--sm btn--ghost" data-act="srv-manage" ${id} title="Members, folders and jobs of the project on the server">Manage…</button>
+              <button class="btn btn--sm btn--ghost" data-act="srv-off" ${id} title="Stop following; recordings, results and labels stay">Disconnect</button>` : ''}</div></div>`;
     }
 
     #renderLinks() {
@@ -202,7 +211,8 @@ export class ServerDialog {
                 <button class="btn btn--sm" data-act="srv-mount">Choose…</button></div>` : ''}
             </div>` : ''}
             <div class="lib-row">${p?.length ? `<button class="btn btn--primary" data-act="srv-connect"${off}>Connect</button>`
-                : `<button class="btn btn--primary" data-act="srv-projects"${off}>Show projects</button>`}</div>
+                : `<button class="btn btn--primary" data-act="srv-projects"${off}>Show projects</button>`}
+              ${p ? `<button class="btn" data-act="srv-manage"${off} title="Members, folders and jobs; for administrators also projects and access">Manage server…</button>` : ''}</div>
             <p class="lib-import-status" role="status">${esc(this.#status)}</p>
             <p class="lib-hint">Recordings, sites and results are copied into this project and kept up to date while Lite runs; the audio stays on the server.
               Coordinates, elevation and notes of a site that you change here change there, too, for everyone.

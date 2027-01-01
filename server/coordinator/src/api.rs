@@ -1,8 +1,8 @@
 //! HTTP interface, `/api/v1`. JSON with camelCase keys; errors are `{"error": "…"}`.
 
-use crate::{App, labels as shared, auth::{Admin, Anyone, User, Worker}, data, error::{ApiError, unique}, queue::{self, ApiResult, NewJob}};
+use crate::{App, labels as shared, auth::{Admin, Anyone, Caller, Role, User, Worker}, data, error::{ApiError, unique}, folders, people::{self, Level, allow}, queue::{self, ApiResult, NewJob}};
 use aw_catalog::{clip, new_uid, now_ms, profile_spec::ProfileSpec, runs::BirdnetParams, share::{Answer, Change, Row}, thumb::{self, ThumbSpec}};
-use axum::{Json, Router, extract::{DefaultBodyLimit, Path, Query, Request, State}, http::{StatusCode, header}, response::{IntoResponse, Response}, routing::{get, patch, post}};
+use axum::{Json, Router, extract::{DefaultBodyLimit, Path, Query, Request, State}, http::{StatusCode, header}, response::{IntoResponse, Response}, routing::{delete, get, patch, post, put}};
 use deadpool_postgres::Client;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -22,6 +22,15 @@ const MAX_RESULTS: usize = 200;
 
 pub fn router(app: App) -> Router {
     let api = Router::new()
+        .route("/me", get(people::me))
+        .route("/tokens", get(people::tokens).post(people::create_token))
+        .route("/tokens/{id}", delete(people::delete_token))
+        .route("/tokens/{id}/renew", post(people::renew_token))
+        .route("/projects/{id}/members", get(people::members))
+        .route("/projects/{id}/members/candidates", get(people::candidates))
+        .route("/projects/{id}/members/{token}", put(people::set_member).delete(people::remove_member))
+        .route("/folders", get(folders::folders))
+        .route("/folders/look", post(folders::look))
         .route("/projects", get(projects).post(create_project))
         .route("/projects/{id}/state", get(state))
         .route("/projects/{id}/roots", get(roots).post(create_root))
@@ -37,7 +46,7 @@ pub fn router(app: App) -> Router {
         .route("/recordings/{id}/audio", get(audio))
         .route("/recordings/{id}/clip", get(audio_clip))
         .route("/recordings/{id}/picture", get(picture))
-        .route("/jobs/{id}", get(job))
+        .route("/jobs/{id}", get(job).patch(update_job))
         .route("/jobs/{id}/cancel", post(cancel))
         .route("/jobs/{id}/errors", get(job_errors))
         .route("/runs/{id}/classes", get(run_classes))
@@ -54,16 +63,13 @@ pub fn router(app: App) -> Router {
 }
 
 /// Rows of `sql` as JSON objects, keys as the columns are named.
-async fn list(c: &Client, sql: &str, params: &[&(dyn ToSql + Sync)]) -> ApiResult<Json<Vec<Value>>> {
+pub async fn list(c: &Client, sql: &str, params: &[&(dyn ToSql + Sync)]) -> ApiResult<Json<Vec<Value>>> {
     Ok(Json(c.query(&format!("SELECT to_jsonb(x) FROM ({sql}) x"), params).await?.iter().map(|r| r.get(0)).collect()))
 }
 async fn one(c: &Client, what: &'static str, sql: &str, id: i64) -> ApiResult<Json<Value>> {
     list(c, sql, &[&id]).await?.0.pop().map(Json).ok_or(ApiError::NotFound(what))
 }
-async fn must_exist(c: &Client, table: &'static str, id: i64) -> ApiResult<()> {
-    c.query_opt(&format!("SELECT 1 FROM {table} WHERE id = $1"), &[&id]).await?.map(|_| ()).ok_or(ApiError::NotFound(table))
-}
-fn text(s: &str, what: &str) -> ApiResult<String> {
+pub fn text(s: &str, what: &str) -> ApiResult<String> {
     let s = s.trim();
     if s.is_empty() || s.len() > 200 || s.contains(char::is_control) { return Err(ApiError::BadRequest(format!("{what}: 1 to 200 characters"))); }
     Ok(s.into())
@@ -83,8 +89,9 @@ const RECORDINGS_STAMP: &str = "COUNT(*) FILTER (WHERE a.status = 'ok') || ':' |
 /// What a client that keeps a copy of a project (SignaVis Lite) compares with its own: folders, sites and
 /// recorders as they are; for the many recordings and results a stamp that changes when any of them does.
 /// Read it first and the lists afterwards: what changes in between then shows up the next time.
-async fn state(_: User, State(app): State<App>, Path(project): Path<i64>) -> ApiResult<Json<Value>> {
+async fn state(User(who): User, State(app): State<App>, Path(project): Path<i64>) -> ApiResult<Json<Value>> {
     let c = app.pool.get().await?;
+    allow(&c, &who, "project", project).await?;
     one(&c, "project", &format!(r#"SELECT p.id, p.uid, p.name,
         (SELECT COALESCE(jsonb_agg(jsonb_build_object('id', o.id, 'uid', o.uid, 'name', o.name, 'path', o.path) ORDER BY o.id), '[]') FROM root o WHERE o.project_id = p.id) roots,
         (SELECT COALESCE(jsonb_agg(to_jsonb(s) - 'project_id' ORDER BY s.id), '[]') FROM site s WHERE s.project_id = p.id) sites,
@@ -99,37 +106,43 @@ async fn state(_: User, State(app): State<App>, Path(project): Path<i64>) -> Api
 
 /// The same stamp for each [`BLOCK`] ids: `[[block, stamp], …]`. A copy only asks again for the blocks that
 /// changed: `/recordings` with `after` = block × 1000 − 1 and `before` = (block + 1) × 1000.
-async fn blocks(_: User, State(app): State<App>, Path(project): Path<i64>) -> ApiResult<Json<Vec<(i64, String)>>> {
+async fn blocks(User(who): User, State(app): State<App>, Path(project): Path<i64>) -> ApiResult<Json<Vec<(i64, String)>>> {
     let c = app.pool.get().await?;
-    must_exist(&c, "project", project).await?;
+    allow(&c, &who, "project", project).await?;
     Ok(Json(c.query(&format!("SELECT r.id / {BLOCK} b, {RECORDINGS_STAMP} FROM recording r JOIN asset a ON a.id = r.asset_id WHERE r.project_id = $1 GROUP BY b ORDER BY b"), &[&project]).await?
         .iter().map(|r| (r.get(0), r.get(1))).collect()))
 }
 
 // ── Projects, folders, sites ──────────────────────────────────────────
 
-const PROJECT: &str = r#"SELECT id, uid, name, created_at "createdAt" FROM project"#;
+/// For the caller $1, who is an administrator or not ($2). `role`: what they are in it.
+const PROJECT: &str = r#"SELECT p.id, p.uid, p.name, p.created_at "createdAt", CASE WHEN $2 THEN 'admin' ELSE m.role END role,
+    (SELECT COUNT(*) FROM recording r JOIN asset a ON a.id = r.asset_id WHERE r.project_id = p.id AND a.status = 'ok') recordings,
+    (SELECT COUNT(*) FROM project_member x WHERE x.project_id = p.id) members,
+    (SELECT COUNT(*) FROM job j WHERE j.project_id = p.id AND j.status IN ('queued', 'running')) "openJobs"
+    FROM project p LEFT JOIN project_member m ON m.project_id = p.id AND m.token_id = $1 WHERE ($2 OR m.role IS NOT NULL)"#;
 
-async fn projects(_: User, State(app): State<App>) -> ApiResult<Json<Vec<Value>>> {
-    list(&app.pool.get().await?, &format!("{PROJECT} ORDER BY name"), &[]).await
+async fn projects(User(who): User, State(app): State<App>) -> ApiResult<Json<Vec<Value>>> {
+    list(&app.pool.get().await?, &format!("{PROJECT} ORDER BY p.name"), &[&who.id, &(who.role == Role::Admin)]).await
 }
 
 #[derive(Deserialize)]
 struct NewProject { name: String }
 
-async fn create_project(_: Admin, State(app): State<App>, Json(p): Json<NewProject>) -> ApiResult<(StatusCode, Json<Value>)> {
+async fn create_project(Admin(who): Admin, State(app): State<App>, Json(p): Json<NewProject>) -> ApiResult<(StatusCode, Json<Value>)> {
     let c = app.pool.get().await?;
     let id: i64 = c.query_one("INSERT INTO project(uid, name, created_at) VALUES ($1, $2, $3) RETURNING id", &[&new_uid(), &text(&p.name, "name")?, &now_ms()]).await
         .map_err(|e| unique(e, "a project of this name exists"))?.get(0);
-    Ok((StatusCode::CREATED, one(&c, "project", &format!("{PROJECT} WHERE id = $1"), id).await?))
+    let row = list(&c, &format!("{PROJECT} AND p.id = $3"), &[&who.id, &true, &id]).await?.0.pop().ok_or(ApiError::NotFound("project"))?;
+    Ok((StatusCode::CREATED, Json(row)))
 }
 
 const ROOT: &str = r#"SELECT o.id, o.uid, o.name, o.path, o.profile,
     (SELECT COUNT(*) FROM asset a WHERE a.root_id = o.id AND a.status = 'ok') recordings FROM root o"#;
 
-async fn roots(_: User, State(app): State<App>, Path(project): Path<i64>) -> ApiResult<Json<Vec<Value>>> {
+async fn roots(User(who): User, State(app): State<App>, Path(project): Path<i64>) -> ApiResult<Json<Vec<Value>>> {
     let c = app.pool.get().await?;
-    must_exist(&c, "project", project).await?;
+    allow(&c, &who, "project", project).await?;
     list(&c, &format!("{ROOT} WHERE o.project_id = $1 ORDER BY o.name"), &[&project]).await
 }
 
@@ -143,12 +156,12 @@ struct NewRoot {
     profile: ProfileSpec,
 }
 
-async fn create_root(_: Admin, State(app): State<App>, Path(project): Path<i64>, Json(r): Json<NewRoot>) -> ApiResult<(StatusCode, Json<Value>)> {
+async fn create_root(Admin(who): Admin, State(app): State<App>, Path(project): Path<i64>, Json(r): Json<NewRoot>) -> ApiResult<(StatusCode, Json<Value>)> {
     let path = data::normalize(&r.path).ok_or_else(|| ApiError::BadRequest("path: a folder below the data folder, without “..”".into()))?;
     if !data::resolve(&app.data_dir, &path).await?.is_dir() { return Err(ApiError::BadRequest("path: not a folder".into())); }
     r.profile.build().and_then(|_| r.profile.scan_options()).map_err(|e| ApiError::BadRequest(format!("profile: {e}")))?;
     let c = app.pool.get().await?;
-    must_exist(&c, "project", project).await?;
+    allow(&c, &who, "project", project).await?;
     let id: i64 = c.query_one("INSERT INTO root(uid, project_id, name, path, profile, created_at) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
         &[&new_uid(), &project, &text(&r.name, "name")?, &path, &serde_json::to_value(&r.profile)?, &now_ms()]).await
         .map_err(|e| unique(e, "a folder of this name exists in the project"))?.get(0);
@@ -158,10 +171,11 @@ async fn create_root(_: Admin, State(app): State<App>, Path(project): Path<i64>,
 /// Queue a scan; if one is waiting or running, that one.
 async fn scan(User(who): User, State(app): State<App>, Path(root): Path<i64>) -> ApiResult<(StatusCode, Json<Value>)> {
     let c = app.pool.get().await?;
+    allow(&c, &who, "root", root).await?;
     let r = c.query_opt("SELECT project_id, name FROM root WHERE id = $1", &[&root]).await?.ok_or(ApiError::NotFound("root"))?;
     let (project, name): (i64, String) = (r.get(0), r.get(1));
     c.execute("INSERT INTO job(uid, project_id, kind, label, root_id, params, created_by, created_at) VALUES ($1, $2, 'scan', $3, $4, '{}', $5, $6) ON CONFLICT DO NOTHING",
-        &[&new_uid(), &project, &name, &root, &who, &now_ms()]).await?;
+        &[&new_uid(), &project, &name, &root, &who.name, &now_ms()]).await?;
     app.scan_queued.notify_one();
     let id: i64 = c.query_one("SELECT MAX(id) FROM job WHERE kind = 'scan' AND root_id = $1", &[&root]).await?.get(0);
     Ok((StatusCode::ACCEPTED, one(&c, "job", &format!("{JOB} WHERE j.id = $1"), id).await?))
@@ -170,15 +184,15 @@ async fn scan(User(who): User, State(app): State<App>, Path(root): Path<i64>) ->
 const SITE: &str = r#"SELECT s.id, s.uid, s.name, s.lat, s.lon, s.elevation, s.notes,
     (SELECT COUNT(*) FROM recording r WHERE r.site_id = s.id) recordings FROM site s"#;
 
-async fn sites(_: User, State(app): State<App>, Path(project): Path<i64>) -> ApiResult<Json<Vec<Value>>> {
+async fn sites(User(who): User, State(app): State<App>, Path(project): Path<i64>) -> ApiResult<Json<Vec<Value>>> {
     let c = app.pool.get().await?;
-    must_exist(&c, "project", project).await?;
+    allow(&c, &who, "project", project).await?;
     list(&c, &format!("{SITE} WHERE s.project_id = $1 ORDER BY s.name"), &[&project]).await
 }
 
-async fn devices(_: User, State(app): State<App>, Path(project): Path<i64>) -> ApiResult<Json<Vec<Value>>> {
+async fn devices(User(who): User, State(app): State<App>, Path(project): Path<i64>) -> ApiResult<Json<Vec<Value>>> {
     let c = app.pool.get().await?;
-    must_exist(&c, "project", project).await?;
+    allow(&c, &who, "project", project).await?;
     list(&c, "SELECT d.id, d.uid, d.name, d.model, d.serial, d.notes, (SELECT COUNT(*) FROM recording r WHERE r.device_id = d.id) recordings
               FROM device d WHERE d.project_id = $1 ORDER BY d.name", &[&project]).await
 }
@@ -209,10 +223,11 @@ impl SiteUpdate {
     }
 }
 
-async fn update_site(_: User, State(app): State<App>, Path(id): Path<i64>, Json(s): Json<SiteUpdate>) -> ApiResult<Json<Value>> {
+async fn update_site(User(who): User, State(app): State<App>, Path(id): Path<i64>, Json(s): Json<SiteUpdate>) -> ApiResult<Json<Value>> {
     let position = s.position()?;
     if s.notes.iter().flatten().any(|n| n.contains('\0')) || s.elevation.flatten().is_some_and(|e| !e.is_finite()) { return Err(ApiError::BadRequest("elevation: a number, notes: text".into())); }
     let mut c = app.pool.get().await?;
+    allow(&c, &who, "site", id).await?;
     let tx = c.transaction().await?;
     // No task is handed out until this is done: none may carry the old position away unseen.
     tx.execute("LOCK TABLE task IN EXCLUSIVE MODE", &[]).await?;
@@ -257,9 +272,9 @@ struct RecordingQuery { root: Option<i64>, site: Option<i64>, device: Option<i64
 /// Pages: `after` = id of the last row seen. `before`, where offered: only ids below it.
 fn page(after: Option<i64>, limit: Option<i64>) -> (i64, i64) { (after.unwrap_or(0), limit.unwrap_or(200).clamp(1, MAX_PAGE)) }
 
-async fn recordings(_: User, State(app): State<App>, Path(project): Path<i64>, Query(q): Query<RecordingQuery>) -> ApiResult<Json<Vec<Value>>> {
+async fn recordings(User(who): User, State(app): State<App>, Path(project): Path<i64>, Query(q): Query<RecordingQuery>) -> ApiResult<Json<Vec<Value>>> {
     let c = app.pool.get().await?;
-    must_exist(&c, "project", project).await?;
+    allow(&c, &who, "project", project).await?;
     let v = |x: Option<i64>| x.map(|x| vec![x]);
     let (after, limit) = page(q.after, q.limit);
     let meta = if q.meta { r#", COALESCE((SELECT jsonb_agg(jsonb_build_array(m.key, m.value, m.origin) ORDER BY m.key) FROM meta m WHERE m.recording_id = r.id), '[]') meta"# } else { "" };
@@ -270,10 +285,13 @@ async fn recordings(_: User, State(app): State<App>, Path(project): Path<i64>, Q
         &[&project, &None::<Vec<i64>>, &v(q.root), &v(q.site), &v(q.device), &q.from_ms, &q.to_ms, &after, &limit, &q.before]).await
 }
 
-/// Where the file of a recording is.
-async fn file_of(app: &App, id: i64) -> ApiResult<std::path::PathBuf> {
-    let row = app.pool.get().await?.query_opt("SELECT o.path, a.rel_path FROM recording r JOIN asset a ON a.id = r.asset_id JOIN root o ON o.id = a.root_id WHERE r.id = $1", &[&id]).await?
+/// Where the file of a recording is, if the caller may have it.
+async fn file_of(app: &App, who: &Caller, id: i64) -> ApiResult<std::path::PathBuf> {
+    let c = app.pool.get().await?;
+    allow(&c, who, "recording", id).await?;
+    let row = c.query_opt("SELECT o.path, a.rel_path FROM recording r JOIN asset a ON a.id = r.asset_id JOIN root o ON o.id = a.root_id WHERE r.id = $1", &[&id]).await?
         .ok_or(ApiError::NotFound("recording"))?;
+    drop(c);   // a slow network drive must not hold a connection
     let root: String = row.get(0);
     // The whole folder gone or empty is a mount problem, not a missing recording.
     let away = || ApiError::Unavailable(format!("folder “{root}” is not there or empty: is it mounted?"));
@@ -285,14 +303,14 @@ async fn file_of(app: &App, id: i64) -> ApiResult<std::path::PathBuf> {
 }
 
 /// The file itself; answers Range requests.
-async fn audio(_: Anyone, State(app): State<App>, Path(id): Path<i64>, req: Request) -> ApiResult<Response> {
-    let res = tower_http::services::ServeFile::new(file_of(&app, id).await?).oneshot(req).await?;
+async fn audio(Anyone(who): Anyone, State(app): State<App>, Path(id): Path<i64>, req: Request) -> ApiResult<Response> {
+    let res = tower_http::services::ServeFile::new(file_of(&app, &who, id).await?).oneshot(req).await?;
     Ok(res.map(axum::body::Body::new))
 }
 
 /// Decode a piece of a recording, a few requests at a time: clients ask for whole pages of pictures at once.
-async fn decode<T: Send + 'static>(app: &App, id: i64, f: impl FnOnce(&std::path::Path) -> std::io::Result<T> + Send + 'static) -> ApiResult<T> {
-    let path = file_of(app, id).await?;
+async fn decode<T: Send + 'static>(app: &App, who: &Caller, id: i64, f: impl FnOnce(&std::path::Path) -> std::io::Result<T> + Send + 'static) -> ApiResult<T> {
+    let path = file_of(app, who, id).await?;
     let permit = app.decoding.clone().acquire_owned().await?;
     let done = tokio::task::spawn_blocking(move || { let _permit = permit; f(&path) }).await?;
     done.map_err(|e| ApiError::Unreadable(e.to_string()))
@@ -302,9 +320,9 @@ async fn decode<T: Send + 'static>(app: &App, id: i64, f: impl FnOnce(&std::path
 struct ClipQuery { t0: f64, t1: f64 }
 
 /// A passage as WAV (mono, 16 bit, at most a minute), for listening without the whole file.
-async fn audio_clip(_: User, State(app): State<App>, Path(id): Path<i64>, Query(q): Query<ClipQuery>) -> ApiResult<Response> {
+async fn audio_clip(User(who): User, State(app): State<App>, Path(id): Path<i64>, Query(q): Query<ClipQuery>) -> ApiResult<Response> {
     if !(q.t0.is_finite() && q.t1.is_finite() && q.t1 > q.t0) { return Err(ApiError::BadRequest("t0 and t1: a time range in seconds".into())); }
-    let wav = decode(&app, id, move |p| clip::wav(p, q.t0, q.t1)).await?;
+    let wav = decode(&app, &who, id, move |p| clip::wav(p, q.t0, q.t1)).await?;
     Ok(([(header::CONTENT_TYPE, "audio/wav")], wav).into_response())
 }
 
@@ -313,14 +331,14 @@ async fn audio_clip(_: User, State(app): State<App>, Path(id): Path<i64>, Query(
 struct PictureQuery { w: u32, h: u32, max_hz: f64, t0: Option<f64>, t1: Option<f64> }
 
 /// Spectrogram as the clients draw it: w × h bytes, highest frequency first. The whole recording, or t0 to t1.
-async fn picture(_: User, State(app): State<App>, Path(id): Path<i64>, Query(q): Query<PictureQuery>) -> ApiResult<Response> {
+async fn picture(User(who): User, State(app): State<App>, Path(id): Path<i64>, Query(q): Query<PictureQuery>) -> ApiResult<Response> {
     let range = match (q.t0, q.t1) {
         (None, None) => None,
         (Some(a), Some(b)) if a.is_finite() && b > a && b - a <= clip::MAX_S * 2.0 => Some((a, b)),
         _ => return Err(ApiError::BadRequest("t0 and t1: a time range of at most two minutes".into())),
     };
     let spec = ThumbSpec { w: q.w, h: q.h, max_hz: q.max_hz }.clamp();
-    let (data, max_hz) = decode(&app, id, move |p| match range {
+    let (data, max_hz) = decode(&app, &who, id, move |p| match range {
         Some((a, b)) => thumb::render_window(p, a, b, spec),
         None => thumb::render(p, spec),
     }).await?;
@@ -335,14 +353,30 @@ const JOB: &str = r#"SELECT j.id, j.uid, j.project_id project, j.kind, j.label, 
     j.report, j.last_error "lastError", j.created_by "createdBy", j.created_at "createdAt", j.started_at "startedAt", j.finished_at "finishedAt"
     FROM job j LEFT JOIN LATERAL (SELECT SUM(n_done) done, COUNT(*) FILTER (WHERE status = 'leased') workers FROM task WHERE job_id = j.id) t ON true"#;
 
-async fn jobs(_: User, State(app): State<App>, Path(project): Path<i64>) -> ApiResult<Json<Vec<Value>>> {
+async fn jobs(User(who): User, State(app): State<App>, Path(project): Path<i64>) -> ApiResult<Json<Vec<Value>>> {
     let c = app.pool.get().await?;
-    must_exist(&c, "project", project).await?;
+    allow(&c, &who, "project", project).await?;
     list(&c, &format!("{JOB} WHERE j.project_id = $1 ORDER BY j.id DESC LIMIT 200"), &[&project]).await
 }
 
-async fn job(_: User, State(app): State<App>, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
-    one(&app.pool.get().await?, "job", &format!("{JOB} WHERE j.id = $1"), id).await
+async fn job(User(who): User, State(app): State<App>, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
+    let c = app.pool.get().await?;
+    allow(&c, &who, "job", id).await?;
+    one(&c, "job", &format!("{JOB} WHERE j.id = $1"), id).await
+}
+
+#[derive(Deserialize)]
+struct JobUpdate { priority: i32 }
+
+const ORDER: &str = "all projects share the workers: only an administrator can put a job before others";
+
+/// Before or after the other jobs: the next task a worker asks for comes from the highest priority.
+async fn update_job(User(who): User, State(app): State<App>, Path(id): Path<i64>, Json(u): Json<JobUpdate>) -> ApiResult<Json<Value>> {
+    let c = app.pool.get().await?;
+    allow(&c, &who, "job", id).await?;
+    if who.role != Role::Admin { return Err(ApiError::Forbidden(ORDER)); }
+    if c.execute("UPDATE job SET priority = $2 WHERE id = $1 AND status IN ('queued', 'running')", &[&id, &u.priority]).await? == 0 { return Err(ApiError::Conflict("this job has already ended".into())); }
+    one(&c, "job", &format!("{JOB} WHERE j.id = $1"), id).await
 }
 
 #[derive(Deserialize)]
@@ -358,6 +392,7 @@ struct NewJobBody {
 }
 
 async fn create_job(User(who): User, State(app): State<App>, Path(project): Path<i64>, Json(b): Json<NewJobBody>) -> ApiResult<(StatusCode, Json<Value>)> {
+    if b.priority > 0 && who.role != Role::Admin { return Err(ApiError::Forbidden(ORDER)); }
     if b.kind != "birdnet" { return Err(ApiError::BadRequest(format!("unknown kind “{}”", b.kind))); }
     let given = if b.params.is_null() { json!({}) } else { b.params };
     let params: BirdnetParams = serde_json::from_value(given).map_err(|e| ApiError::BadRequest(format!("params: {e}")))?;
@@ -369,18 +404,22 @@ async fn create_job(User(who): User, State(app): State<App>, Path(project): Path
     let stored: Value = serde_json::from_str(&serde_json::to_string(&params)?)?;
     let label = b.label.map(|l| text(&l, "label")).transpose()?.unwrap_or_else(|| "BirdNET".into());
     let mut c = app.pool.get().await?;
-    must_exist(&c, "project", project).await?;
+    allow(&c, &who, "project", project).await?;
     let f = &b.filter;
     let recs: Vec<(i64, Option<f64>)> = c.query(&format!("SELECT r.id, r.duration_s {RECORDINGS} ORDER BY a.root_id, a.rel_path"),
         &[&project, &f.ids, &f.roots, &f.sites, &f.devices, &f.from_ms, &f.to_ms]).await?.iter().map(|r| (r.get(0), r.get(1))).collect();
     if recs.is_empty() { return Err(ApiError::BadRequest("no recordings match".into())); }
     let id = queue::create_job(&mut c, NewJob { project_id: project, kind: &b.kind, label: &label, params: &stored,
-        priority: b.priority, created_by: &who }, &recs).await?;
+        priority: b.priority, created_by: &who.name }, &recs).await?;
     Ok((StatusCode::CREATED, one(&c, "job", &format!("{JOB} WHERE j.id = $1"), id).await?))
 }
 
-async fn cancel(_: User, State(app): State<App>, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
+async fn cancel(User(who): User, State(app): State<App>, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
     let mut c = app.pool.get().await?;
+    if allow(&c, &who, "job", id).await? < Level::Manager {
+        let own = c.query_opt("SELECT 1 FROM job WHERE id = $1 AND created_by = $2", &[&id, &who.name]).await?.is_some();
+        if !own { return Err(ApiError::Forbidden("someone else started this job: only they or a manager of the project can cancel it")); }
+    }
     queue::cancel(&mut c, id).await?;
     one(&c, "job", &format!("{JOB} WHERE j.id = $1"), id).await
 }
@@ -388,9 +427,9 @@ async fn cancel(_: User, State(app): State<App>, Path(id): Path<i64>) -> ApiResu
 #[derive(Deserialize)]
 struct PageQuery { after: Option<i64>, limit: Option<i64> }
 
-async fn job_errors(_: User, State(app): State<App>, Path(id): Path<i64>, Query(q): Query<PageQuery>) -> ApiResult<Json<Vec<Value>>> {
+async fn job_errors(User(who): User, State(app): State<App>, Path(id): Path<i64>, Query(q): Query<PageQuery>) -> ApiResult<Json<Vec<Value>>> {
     let c = app.pool.get().await?;
-    must_exist(&c, "job", id).await?;
+    allow(&c, &who, "job", id).await?;
     let (after, limit) = page(q.after, q.limit);
     list(&c, r#"SELECT e.recording_id recording, a.rel_path path, e.message, e.created_at "createdAt" FROM job_error e JOIN recording r ON r.id = e.recording_id
                 JOIN asset a ON a.id = r.asset_id WHERE e.job_id = $1 AND e.recording_id > $2 ORDER BY e.recording_id LIMIT $3"#, &[&id, &after, &limit]).await
@@ -398,18 +437,18 @@ async fn job_errors(_: User, State(app): State<App>, Path(id): Path<i64>, Query(
 
 // ── Runs ──────────────────────────────────────────────────────────────
 
-async fn runs(_: User, State(app): State<App>, Path(project): Path<i64>) -> ApiResult<Json<Vec<Value>>> {
+async fn runs(User(who): User, State(app): State<App>, Path(project): Path<i64>) -> ApiResult<Json<Vec<Value>>> {
     let c = app.pool.get().await?;
-    must_exist(&c, "project", project).await?;
+    allow(&c, &who, "project", project).await?;
     list(&c, r#"SELECT u.id, u.uid, u.kind, u.model, u.params_json::jsonb params, u.created_at "createdAt",
                   (SELECT COUNT(*) FROM run_coverage v WHERE v.run_id = u.id) recordings, (SELECT COUNT(*) FROM detection d WHERE d.run_id = u.id) detections
                 FROM run u WHERE u.project_id = $1 ORDER BY u.id DESC"#, &[&project]).await
 }
 
 /// Detections per class, most first.
-async fn run_classes(_: User, State(app): State<App>, Path(id): Path<i64>) -> ApiResult<Json<Vec<Value>>> {
+async fn run_classes(User(who): User, State(app): State<App>, Path(id): Path<i64>) -> ApiResult<Json<Vec<Value>>> {
     let c = app.pool.get().await?;
-    must_exist(&c, "run", id).await?;
+    allow(&c, &who, "run", id).await?;
     list(&c, r#"SELECT class, COUNT(*) detections, COUNT(DISTINCT recording_id) recordings, MAX(score) "maxScore" FROM detection WHERE run_id = $1
                 GROUP BY class ORDER BY COUNT(*) DESC, class"#, &[&id]).await
 }
@@ -418,9 +457,9 @@ async fn run_classes(_: User, State(app): State<App>, Path(id): Path<i64>) -> Ap
 #[serde(rename_all = "camelCase")]
 struct DetectionQuery { class: Option<String>, recording: Option<i64>, min_score: Option<f64>, after: Option<i64>, limit: Option<i64> }
 
-async fn detections(_: User, State(app): State<App>, Path(id): Path<i64>, Query(q): Query<DetectionQuery>) -> ApiResult<Json<Vec<Value>>> {
+async fn detections(User(who): User, State(app): State<App>, Path(id): Path<i64>, Query(q): Query<DetectionQuery>) -> ApiResult<Json<Vec<Value>>> {
     let c = app.pool.get().await?;
-    must_exist(&c, "run", id).await?;
+    allow(&c, &who, "run", id).await?;
     let (after, limit) = page(q.after, q.limit);
     list(&c, "SELECT id, recording_id recording, t0, t1, f0, f1, class, score, review FROM detection
               WHERE run_id = $1 AND ($2::text IS NULL OR class = $2) AND ($3::bigint IS NULL OR recording_id = $3) AND ($4::float8 IS NULL OR score >= $4)
@@ -428,9 +467,9 @@ async fn detections(_: User, State(app): State<App>, Path(id): Path<i64>, Query(
 }
 
 /// Which recordings a run has computed, and when: `[recording, done at]`. Computed again means a new time.
-async fn coverage(_: User, State(app): State<App>, Path(id): Path<i64>, Query(q): Query<PageQuery>) -> ApiResult<Json<Vec<(i64, i64)>>> {
+async fn coverage(User(who): User, State(app): State<App>, Path(id): Path<i64>, Query(q): Query<PageQuery>) -> ApiResult<Json<Vec<(i64, i64)>>> {
     let c = app.pool.get().await?;
-    must_exist(&c, "run", id).await?;
+    allow(&c, &who, "run", id).await?;
     let limit = q.limit.unwrap_or(MAX_COVERAGE_PAGE).clamp(1, MAX_COVERAGE_PAGE);
     Ok(Json(c.query("SELECT recording_id, done_at FROM run_coverage WHERE run_id = $1 AND recording_id > $2 ORDER BY recording_id LIMIT $3", &[&id, &q.after.unwrap_or(0), &limit]).await?
         .iter().map(|r| (r.get(0), r.get(1))).collect()))
@@ -440,10 +479,10 @@ async fn coverage(_: User, State(app): State<App>, Path(id): Path<i64>, Query(q)
 struct ResultsBody { recordings: Vec<i64> }
 
 /// Everything a run found in these recordings; those it has not computed are left out.
-async fn results(_: User, State(app): State<App>, Path(id): Path<i64>, Json(b): Json<ResultsBody>) -> ApiResult<Json<Vec<Value>>> {
+async fn results(User(who): User, State(app): State<App>, Path(id): Path<i64>, Json(b): Json<ResultsBody>) -> ApiResult<Json<Vec<Value>>> {
     if b.recordings.len() > MAX_RESULTS { return Err(ApiError::BadRequest(format!("recordings: at most {MAX_RESULTS}"))); }
     let c = app.pool.get().await?;
-    must_exist(&c, "run", id).await?;
+    allow(&c, &who, "run", id).await?;
     // Position and time are what they were computed with: a change drops the results that depend on it.
     list(&c, r#"SELECT v.recording_id recording, v.done_at "doneAt", COALESCE(r.lat, s.lat) lat, COALESCE(r.lon, s.lon) lon, r.start_ms "startMs", r.local_offset_min "localOffsetMin",
                   (SELECT COALESCE(jsonb_agg(jsonb_build_object('t0', d.t0, 't1', d.t1, 'f0', d.f0, 'f1', d.f1, 'class', d.class, 'score', d.score) ORDER BY d.id), '[]')
@@ -454,9 +493,9 @@ async fn results(_: User, State(app): State<App>, Path(id): Path<i64>, Json(b): 
 // ── Labels ────────────────────────────────────────────────────────────
 
 /// Labels that people of the project share, by change: `after` = last `rev` seen. Without `label`: deleted.
-async fn labels(_: User, State(app): State<App>, Path(project): Path<i64>, Query(q): Query<PageQuery>) -> ApiResult<Json<Vec<Row>>> {
+async fn labels(User(who): User, State(app): State<App>, Path(project): Path<i64>, Query(q): Query<PageQuery>) -> ApiResult<Json<Vec<Row>>> {
     let c = app.pool.get().await?;
-    must_exist(&c, "project", project).await?;
+    allow(&c, &who, "project", project).await?;
     let (after, limit) = page(q.after, q.limit);
     Ok(Json(shared::since(&c, project, after, limit).await?))
 }
@@ -466,16 +505,22 @@ struct Changes { changes: Vec<Change> }
 
 /// Add, change and delete labels, at most 1000 at a time; one answer each (see `labels.rs`).
 async fn change_labels(User(who): User, State(app): State<App>, Path(project): Path<i64>, Json(b): Json<Changes>) -> ApiResult<Json<Vec<Answer>>> {
-    Ok(Json(shared::change(&mut app.pool.get().await?, project, &who, &b.changes).await?))
+    let mut c = app.pool.get().await?;
+    allow(&c, &who, "project", project).await?;
+    Ok(Json(shared::change(&mut c, project, &who.name, &b.changes).await?))
 }
 
 // ── Workers ───────────────────────────────────────────────────────────
 
-async fn workers(_: User, State(app): State<App>) -> ApiResult<Json<Vec<Value>>> {
+/// Everyone sees who computes and whether they are busy, but tasks only of their own projects.
+async fn workers(User(who): User, State(app): State<App>) -> ApiResult<Json<Vec<Value>>> {
     let c = app.pool.get().await?;
     list(&c, r#"SELECT w.id, w.name, w.version, w.capabilities, (EXTRACT(EPOCH FROM w.last_seen) * 1000)::bigint "lastSeen",
                   (SELECT jsonb_agg(jsonb_build_object('task', t.id, 'job', t.job_id, 'recording', t.current_id, 'done', t.n_done, 'total', cardinality(t.recording_ids)))
-                   FROM task t WHERE t.worker_id = w.id AND t.status = 'leased') tasks FROM worker w ORDER BY w.name"#, &[]).await
+                   FROM task t JOIN job j ON j.id = t.job_id WHERE t.worker_id = w.id AND t.status = 'leased'
+                     AND ($2 OR EXISTS (SELECT 1 FROM project_member m WHERE m.project_id = j.project_id AND m.token_id = $1))) tasks,
+                  EXISTS (SELECT 1 FROM task t WHERE t.worker_id = w.id AND t.status = 'leased') busy
+                FROM worker w ORDER BY w.name"#, &[&who.id, &(who.role == Role::Admin)]).await
 }
 
 async fn claim(_: Worker, State(app): State<App>, Json(r): Json<ClaimRequest>) -> ApiResult<Json<Option<Task>>> {
