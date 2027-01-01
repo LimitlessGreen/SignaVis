@@ -956,6 +956,12 @@ export class PlayerState {
         if (this.d.totalTimeDisplay) this.d.totalTimeDisplay.textContent = formatTime(0);
         if (this.d.currentTimeDisplay) this.d.currentTimeDisplay.textContent = formatTime(0);
         if (this.d.sampleRateInfo) this.d.sampleRateInfo.textContent = '';
+        if (this.d.channelSelect) this.d.channelSelect.hidden = true;
+        // an error stays to be read
+        if (this.d.fileInfo && this.transportState !== 'error') {
+            this.d.fileInfo.innerHTML = '<span class="statusbar-label">No file</span>';
+            this.d.fileInfo.classList.remove('loading');
+        }
         this._setTransportEnabled(false);
         this._setTransportState('idle', 'unload');
     }
