@@ -269,6 +269,9 @@ CREATE TABLE IF NOT EXISTS call_measure (
     v           INTEGER NOT NULL,
     values_json TEXT                 -- NULL: nothing to measure (outside the file, silent)
 );
+-- SQLite gives the ids of deleted detections out again: their values must not wait for the next one.
+CREATE TRIGGER IF NOT EXISTS detection_measure_gone AFTER DELETE ON detection
+BEGIN DELETE FROM call_measure WHERE item = 'd:' || OLD.id; END;
 -- Soundscape indices per piece of `segment_s` seconds of a recording.
 CREATE TABLE IF NOT EXISTS soundscape (
     recording_id  INTEGER NOT NULL REFERENCES recording(id) ON DELETE CASCADE,

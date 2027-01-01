@@ -268,7 +268,10 @@ pub(crate) struct Source {
     decoder: Box<dyn symphonia::core::codecs::Decoder>,
     track_id: u32,
     pub(crate) sample_rate: u32,
+    pub(crate) channels: Option<usize>,
     pub(crate) frames: Option<u64>,
+    /// Timestamps of the container per audio frame: 1 in WAV or FLAC, often not in MP4.
+    ticks: f64,
 }
 
 impl Source {
@@ -284,12 +287,15 @@ impl Source {
         let track = format.default_track().ok_or_else(|| std::io::Error::other("no audio track"))?;
         let p = track.codec_params.clone();
         let decoder = symphonia::default::get_codecs().make(&p, &DecoderOptions::default()).map_err(e)?;
-        Ok(Self { track_id: track.id, sample_rate: p.sample_rate.unwrap_or(48_000), frames: p.n_frames, format, decoder })
+        let sample_rate = p.sample_rate.unwrap_or(48_000);
+        let ticks = p.time_base.map_or(1.0, |t| t.denom as f64 / t.numer as f64 / sample_rate as f64);
+        let ticks = if ticks.is_finite() && ticks > 0.0 { ticks } else { 1.0 };
+        Ok(Self { track_id: track.id, sample_rate, channels: p.channels.map(|c| c.count()), frames: p.n_frames.map(|n| (n as f64 / ticks).round() as u64), ticks, format, decoder })
     }
 
     fn seek(&mut self, frame: u64) -> std::io::Result<()> {
         use symphonia::core::formats::{SeekMode, SeekTo};
-        self.format.seek(SeekMode::Coarse, SeekTo::TimeStamp { ts: frame, track_id: self.track_id })
+        self.format.seek(SeekMode::Coarse, SeekTo::TimeStamp { ts: (frame as f64 * self.ticks) as u64, track_id: self.track_id })
             .map_err(|x| std::io::Error::other(x.to_string()))?;
         self.decoder.reset();
         Ok(())
@@ -299,10 +305,10 @@ impl Source {
     pub(crate) fn seek_accurate(&mut self, frame: u64) -> std::io::Result<u64> {
         use symphonia::core::formats::{SeekMode, SeekTo};
         if frame == 0 { return Ok(0); }
-        let to = self.format.seek(SeekMode::Accurate, SeekTo::TimeStamp { ts: frame, track_id: self.track_id })
+        let to = self.format.seek(SeekMode::Accurate, SeekTo::TimeStamp { ts: (frame as f64 * self.ticks) as u64, track_id: self.track_id })
             .map_err(|x| std::io::Error::other(x.to_string()))?;
         self.decoder.reset();
-        Ok(to.actual_ts)
+        Ok((to.actual_ts as f64 / self.ticks).round() as u64)
     }
 
     /// Next decoded packet mixed to mono; `None` at the end of the stream.

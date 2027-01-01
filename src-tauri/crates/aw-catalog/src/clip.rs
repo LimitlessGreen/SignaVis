@@ -12,7 +12,7 @@ pub fn wav(path: &Path, start_s: f64, end_s: f64) -> std::io::Result<Vec<u8>> {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "empty time range"));
     }
     let start = start_s.max(0.0);
-    let (samples, rate) = crate::thumb::read_window(path, start, end_s.min(start + MAX_S))?;
+    let (samples, rate) = crate::audio::read_mono(path, start, end_s.min(start + MAX_S))?;
     let bytes = samples.len() as u32 * 2;
     let mut b = Vec::with_capacity(44 + bytes as usize);
     b.extend(b"RIFF"); b.extend((36 + bytes).to_le_bytes()); b.extend(b"WAVEfmt ");
@@ -45,6 +45,7 @@ mod tests {
         assert!(loud(&wav(&p, 2.9, 3.9).unwrap()) < 500.0, "silence before it");
         // the file ends inside the window: what is there
         assert_eq!(wav(&p, 9.5, 12.0).unwrap().len(), 44 + 12_000 * 2);
+        assert_eq!(wav(&p, 4.0, 4.01).unwrap().len(), 44 + 240 * 2, "a short call stays short");
         assert!(wav(&p, 5.0, 5.0).is_err());
         assert!(wav(&p, f64::NAN, 5.0).is_err());
     }
