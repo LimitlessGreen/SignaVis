@@ -74,6 +74,8 @@ const TIME_PRESETS: { label: string; from: number | null; to: number | null }[] 
 
 /** Projects whose unread files were started on by themselves in this session. */
 const autoRead = new Set<string>();
+/** Projects where reading was stopped: it starts again with an import by hand or the button. */
+const readStopped = new Set<string>();
 
 export interface LibraryViewOptions {
     projectRoot: string;
@@ -394,6 +396,7 @@ export class LibraryView {
         // Unread files (import interrupted, drive was away): read them without being asked, once per project
         // and session, so "Stop" is respected and unreadable files are not tried over and over.
         this.#headersPending = !!it?.noHeader;
+        if (readStopped.has(this.#o.projectRoot)) return;
         if (!it || this.#disposed || it.hashing || !(it.noHeader || it.unhashed) || autoRead.has(this.#o.projectRoot)) return;
         autoRead.add(this.#o.projectRoot);
         await catalogApi.hashStart(this.#o.projectRoot).catch(() => {});
@@ -424,6 +427,7 @@ export class LibraryView {
     }
 
     #startHash(full: boolean) {
+        readStopped.delete(this.#o.projectRoot);
         const it = this.#integrity;
         this.#hash = {
             projectRoot: this.#o.projectRoot, kind: full && !it?.unhashed ? 'full' : it?.noHeader ? 'header' : 'quick',
@@ -1211,7 +1215,7 @@ export class LibraryView {
         else if (act === 'open-map') { if (this.parts) this.#o.revealPart?.('map'); else this.#showMap(); }
         else if (act === 'clear-area') { this.#v.filter.bbox = null; void this.reload(); }
         else if (act === 'hash-start' || act === 'hash-full') this.#startHash(act === 'hash-full');
-        else if (act === 'hash-stop') void catalogApi.hashCancel();
+        else if (act === 'hash-stop') { if (this.#hash?.kind !== 'full') readStopped.add(this.#o.projectRoot); void catalogApi.hashCancel(); }
         else if (act === 'show-dups') this.#showDuplicates();
         else if (act === 'clocks') void this.#showClocks();
         else if (act && ['period-add', 'period-del', 'device-clock-apply', 'shift-apply', 'shifts-apply-all'].includes(act)) {
@@ -1288,6 +1292,9 @@ export class LibraryView {
             });
         }, 300);
     }
+
+    /** Another space is shown: nothing of this one goes on or starts sounding. */
+    quiet() { this.#expand.quiet(); }
 
     /** Shortcuts while nothing in the space has the focus. */
     onSpaceKey(e: KeyboardEvent) { if (e.key !== 'Escape' || this.#expand.isOpen) this.#onKey(e); }
@@ -1375,7 +1382,11 @@ export class LibraryView {
         this.#v.catalogChanged();
         void this.reload(opts);
         // Headers + fingerprints of new files in the background (renames are recognised on the next import).
-        void catalogApi.hashStart(this.#o.projectRoot).catch(() => {}).finally(() => void this.#loadIntegrity());
+        // What arrives by itself (phones, online folder) does not start again what was stopped.
+        const root = this.#o.projectRoot;
+        if (!opts.keepPicks) readStopped.delete(root);
+        if (readStopped.has(root)) { void this.#loadIntegrity(); return; }
+        void catalogApi.hashStart(root).catch(() => {}).finally(() => void this.#loadIntegrity());
     }
 
     /** "Phones": receive BirdNET Live uploads, invite phones (mockup S5). */
@@ -1472,7 +1483,7 @@ export class LibraryView {
             if (!this.#mapPart) {
                 this.#mapPart = new MapDialog({
                     projectRoot: this.#o.projectRoot, filter: { ...f, bbox: null }, area: f.bbox ?? null,
-                    devices: this.#v.facets?.devices ?? [], panel: true, className: this.#o.className, onSites: () => this.#showEntities(), ...this.#mapActions(() => {}),
+                    devices: this.#v.facets?.devices ?? [], panel: true, className: this.#o.className, onSites: () => { this.#o.revealPart?.('recordings'); this.#showEntities(); }, ...this.#mapActions(() => {}),
                 });
                 this.parts.map.replaceChildren(this.#mapPart.el);
             } else if (this.#partStale.map) this.#mapPart.setFilter({ ...f, bbox: null }, f.bbox ?? null, this.#v.facets?.devices ?? []);

@@ -82,3 +82,43 @@ test('preloaded clips are fetched once; the same id in another project is anothe
     await p.play(clip(9, 12), { onEnd: (w) => ends.push(w.error) });
     assert.equal(ends.length, 1, 'plays once the drive is back');
 });
+
+test('an hour is fetched as it is heard, and what was heard is let go', async () => {
+    const ctx = fakeContext();
+    let loaded = 0, ended = null;
+    const times = [];
+    const p = new ClipPlayer({ context: () => ctx, load: async (c) => { loaded++; return { dur: c.t1 - c.t0 }; } });
+    await p.play(clip(0, 3600), { onEnd: (w) => { ended = w; }, onTime: (t) => times.push(t) });
+    await settle();
+    assert.equal(loaded, 2, 'one sounds, one waits');
+    for (let i = 0; i < 179; i++) {
+        ctx.currentTime = (i + 1) * 20;
+        ctx.started[i].onended();
+        await settle();
+        assert.ok(ctx.started.length <= i + 3, `after ${i + 1}: ${ctx.started.length}`);
+    }
+    assert.equal(ctx.started.length, 180);
+    assert.ok(ctx.started.every((n, i) => n.at === i * 20), 'without gaps');
+    assert.ok(times.at(-1) >= 3580, `playhead at ${times.at(-1)}`);
+    assert.equal(ended, null);
+    ctx.started[179].onended();
+    assert.deepEqual(ended, { finished: true });
+});
+
+test('an excerpt that comes late is played late, and the one after it follows', async () => {
+    const ctx = fakeContext();
+    const waiting = [];
+    const p = new ClipPlayer({ context: () => ctx, load: (c) => new Promise((r) => waiting.push(() => r({ dur: c.t1 - c.t0 }))) });
+    const playing = p.play(clip(0, 60));
+    waiting.shift()();
+    await playing;
+    await settle();
+    ctx.currentTime = 25;
+    ctx.started[0].onended();
+    waiting.shift()();
+    await settle();
+    waiting.shift()();
+    await settle();
+    assert.deepEqual(ctx.started.map((n) => n.at), [0, 25, 45]);
+    p.stop();
+});

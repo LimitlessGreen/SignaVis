@@ -243,6 +243,11 @@ export function firstFolderAsSite(p: ProfileSpec): ProfileSpec | null {
     return { ...p, patterns, mappings: syncMappings(patterns, p.mappings) };
 }
 
+/** Takes `firstFolderAsSite` back: the paths as in `before`, everything else as it is now (clock, name, roles). */
+export function withoutFolderSite(p: ProfileSpec, before: ProfileSpec): ProfileSpec {
+    return { ...p, patterns: before.patterns, mappings: syncMappings(before.patterns, p.mappings) };
+}
+
 /** Default role from the field name (German and English hints). */
 export function guessRole(name: string, isTime: boolean): FieldRole {
     const n = name.toLowerCase();

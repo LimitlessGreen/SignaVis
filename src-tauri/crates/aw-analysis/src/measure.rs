@@ -155,7 +155,11 @@ impl Measurer {
             at = s0;
             while at + FFT <= s1 { v.push(self.spectra.frame(x, at as i64)[k0..=k1].iter().map(|c| c.norm_sqr() as f64).sum::<f64>() * self.norm); at += FFT; }
         }
-        if v.is_empty() { return 0.0; }
+        if v.is_empty() {
+            // less than a frame on either side and in the call: the frame around the call, as it is measured itself
+            let at = ((s0 + s1) as f64 / 2.0 - FFT as f64 / 2.0 + 0.5).floor() as i64;
+            return self.spectra.frame(x, at)[k0..=k1].iter().map(|c| c.norm_sqr() as f64).sum::<f64>() * self.norm;
+        }
         crate::percentile(&mut v, 0.2)
     }
 }
@@ -179,6 +183,16 @@ mod tests {
         assert!(m.peak_power_db.abs() < 0.05 && m.avg_power_db.abs() < 0.1, "{m:?}");
         assert!((m.dur90 - 0.9).abs() < 0.02 && (m.center_time - 1.0).abs() < 0.02);
         assert!(m.snr_db > 100.0);
+    }
+
+    /// Bats at 384 kHz: a file or a call can be shorter than one frame. Nothing to compare with is not silence.
+    #[test]
+    fn a_file_without_room_for_background_has_no_invented_distance() {
+        let x = tone(48_000, 0.01, |_| Some((5000.0, 0.5)));
+        for (start, end) in [(0.0, 0.01), (0.004, 0.006)] {
+            let m = Measurer::default().measure(&x, 48_000, &Selection { start, end, freq_min: None, freq_max: None }).unwrap();
+            assert!(m.snr_db.abs() < 0.01, "{m:?}");
+        }
     }
 
     #[test]

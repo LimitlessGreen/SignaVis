@@ -279,6 +279,22 @@ mod tests {
     }
 
     #[test]
+    fn values_of_a_deleted_detection_do_not_wait_for_the_next_one() {
+        let mut cat = crate::entities::tests::fixture();
+        let run = ensure_run(&cat, &RunSpec { kind: "detector".into(), model: "m".into(), model_version: None, params_json: "{}".into() }).unwrap();
+        let det = Det { t0: 1.0, t1: 2.0, f0: None, f1: None, class: "A".into(), score: 1.0 };
+        store_results(&mut cat, run, 1, std::slice::from_ref(&det)).unwrap();
+        let src = Source::Run { run_id: run, min_score: 0.0 };
+        let first = calls(&cat, &Filter::default(), &src, 1, 0.0, 9).unwrap().0.remove(0);
+        put_measures(&mut cat, 1, &[(first.item.clone(), box_key(1.0, 2.0, None, None), Some("{}".into()))]).unwrap();
+        cat.conn.execute("DELETE FROM detection", []).unwrap();
+        store_results(&mut cat, run, 2, &[det]).unwrap();
+        let next = calls(&cat, &Filter::default(), &src, 1, 0.0, 9).unwrap().0.remove(0);
+        assert_eq!(next.item, first.item, "the id comes again");
+        assert!(!next.measured);
+    }
+
+    #[test]
     fn detections_from_a_score_on_without_rejected_ones() {
         let mut cat = crate::entities::tests::fixture();
         let run = ensure_run(&cat, &RunSpec { kind: "inference".into(), model: "m".into(), model_version: None, params_json: "{}".into() }).unwrap();

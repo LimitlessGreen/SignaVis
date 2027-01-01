@@ -242,7 +242,7 @@ export function showContextMenu({ x, y, items, className = '', owner = null, foc
     const lvl = levels[levels.length - 1];
     const cur = lvl.focusable[lvl.activeIdx] as any;
     // Menu keys stay in the menu (the label table would move its cursor or start an edit)
-    if (['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Enter', 'Escape'].includes(e.key)) e.stopPropagation();
+    if (['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Enter', ' ', 'Escape'].includes(e.key)) e.stopPropagation();
     if (e.key === 'Escape') {
       e.stopPropagation();
       if (levels.length > 1) { closeFrom(levels.length - 1); levels[levels.length - 1].focusable[levels[levels.length - 1].activeIdx]?.focus({ preventScroll: true }); }
@@ -259,7 +259,7 @@ export function showContextMenu({ x, y, items, className = '', owner = null, foc
       closeFrom(levels.length - 1);
       const up = levels[levels.length - 1];
       up.focusable[up.activeIdx]?.focus({ preventScroll: true });
-    } else if (e.key === 'Enter' && lvl.activeIdx >= 0) {
+    } else if ((e.key === 'Enter' || e.key === ' ') && lvl.activeIdx >= 0) {
       e.preventDefault();
       if (cur?._openSub) {
         cur._openSub();

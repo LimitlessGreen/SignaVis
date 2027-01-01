@@ -149,6 +149,12 @@ export function closedPanels(def: SpaceDef, placed: ReadonlySet<string>, before:
     return def.panels.filter((id) => !placed.has(id) && (!onDemand.has(id) || before.includes(id)));
 }
 
+/** A stored layout holds exactly these panels. */
+export function samePanels(layout: unknown, placed: readonly string[]): boolean {
+    const stored = Object.keys((layout as any)?.panels ?? {});
+    return stored.length === placed.length && placed.every((id) => stored.includes(id));
+}
+
 /** Panels a restored layout lacks although the user did not close them: added by an update, they get their standard place. */
 export function missingPanels(def: SpaceDef, placed: ReadonlySet<string>, closed: readonly string[] = []): string[] {
     return closedPanels(def, placed).filter((id) => !closed.includes(id));

@@ -11,7 +11,7 @@ export type HomeAction = 'open-folder' | 'add-file' | 'add-xc' | 'setup' | 'tips
 export interface HomeOptions {
     version: string;
     recent(): RecentItem[];
-    openRecent(index: number): void;
+    openRecent(item: RecentItem): void;
     act(id: HomeAction): void;
     /** Closed by the user (only possible with something to return to). */
     onClose(): void;
@@ -81,14 +81,14 @@ export class HomeScreen {
         const recent = h('div', 'home-recent');
         recent.appendChild(h('h2', '', 'Recent'));
         const items = this.#o.recent();
-        items.forEach((item, i) => {
+        items.forEach((item) => {
             const r = recentRow(item);
             const b = h('button', 'home-item');
             b.type = 'button';
             b.innerHTML = item.kind === 'folder' ? FolderOpen : AudioLines;
             b.append(h('b', '', r.name), h('small', '', r.place));
             b.title = item.path;
-            b.addEventListener('click', () => this.#o.openRecent(i));
+            b.addEventListener('click', () => this.#o.openRecent(item));
             recent.appendChild(b);
         });
         if (!items.length) recent.appendChild(h('p', 'home-none', 'Projects and recordings you open are listed here.'));

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { dockviewCss, vendoredFile, VENDORED_CSS } from '../scripts/vendor-dockview-css.mjs';
 
-import { LAYOUT_REV, closedPanels, isVisible, layoutPanelIds, layoutUsable, missingPanels, parseLayouts, parseSpacesState, putLayout, sideWidths, stringifyLayouts, stringifySpacesState, withGaps } from '../src/app/lite/spaces-state.ts';
+import { LAYOUT_REV, closedPanels, isVisible, layoutPanelIds, layoutUsable, missingPanels, parseLayouts, parseSpacesState, putLayout, samePanels, sideWidths, stringifyLayouts, stringifySpacesState, withGaps } from '../src/app/lite/spaces-state.ts';
 
 const DEFS = [
     { id: 'browse', title: 'Browse', icon: '', panels: ['library'] },
@@ -147,4 +147,10 @@ test('saved layouts: per page and name, replaced and sorted, damaged ones droppe
     assert.deepEqual(parseLayouts(stringifyLayouts(l)), l);
     assert.deepEqual(parseLayouts('{"layoutRev":2,"layouts":[{"name":"x","space":"browse","state":{}}]}'), []);
     assert.deepEqual(parseLayouts('nonsense'), []);
+});
+
+test('a panel closed while another fills the space is a change of the layout', () => {
+    const layout = { panels: { a: {}, b: {} } };
+    assert.ok(samePanels(layout, ['b', 'a']));
+    assert.ok(!samePanels(layout, ['a']) && !samePanels(layout, ['a', 'c']) && !samePanels(null, ['a']));
 });

@@ -97,7 +97,7 @@ export class AppMenu {
         try {
             if (kind === 'project') return void h.projectActions[arg]?.(h.menuAt());
             if (kind === 'settings') return void h.settingsActions[arg]?.(h.menuAt());
-            if (kind === 'space') return void h.shell.show(arg);
+            if (kind === 'space') return void h.shell.go(arg);
             if (kind === 'panel') return void h.shell.reveal(arg);
             if (kind === 'toggle-panel') return h.shell.togglePanel(arg);
             if (kind === 'side') return void h.shell.toggleSide(arg as 'left' | 'right');
@@ -192,7 +192,7 @@ export class AppMenu {
             const s = this.#h.shell.contents().spaces[n - 1];
             if (!s) return;
             e.preventDefault();
-            void this.#h.shell.show(s.id);
+            void this.#h.shell.go(s.id);
         } else if (e.shiftKey && e.key.toLowerCase() === 'm') {
             e.preventDefault();
             this.#h.shell.toggleMaximize();

@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
-use crate::analysis::each;
+use crate::analysis::{each, room};
 use crate::jobs::Progress;
 
 /// Calls that found no group / no name.
@@ -87,7 +87,9 @@ fn looks_of(cat: &Arc<Mutex<Catalog>>, by: &ByRecording, scale: &Scale, floor: f
     let mut out: HashMap<i64, Vec<(Call, Look)>> = HashMap::new();
     let finished = each(cat, &ids, p, |id, path, cancel| {
         let mut l = Looker::default();
-        let whole = audio::duration(path).map_err(err)?.is_none_or(|d| d <= WHOLE_S);
+        let info = audio::info(path).map_err(err)?;
+        let whole = info.seconds.is_none_or(|d| d <= WHOLE_S);
+        let _room = whole.then(|| room(&info, info.seconds.unwrap_or(f64::INFINITY)));
         let all = if whole { Some(audio::read_mono(path, 0.0, f64::INFINITY).map_err(err)?) } else { None };
         let mut out = Vec::new();
         for c in &by[&id] {

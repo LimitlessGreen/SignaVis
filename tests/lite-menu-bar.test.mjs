@@ -66,3 +66,10 @@ test('key hints as macOS writes them', () => {
     assert.equal(keyHint('Shift + drag', true), '⇧+ drag');
     assert.equal(keyHint('Ctrl Shift O', false), 'Ctrl Shift O');
 });
+
+test('entries of a submenu that is off are off too (Ctrl K search offers what can be used)', () => {
+    for (const id of ['preset:bird', 'speed:1', 'follow:free']) {
+        assert.ok(!find(ctx(), id).disabled, id);
+        assert.ok(find(ctx({ activeSpace: 'browse' }), id).disabled, `${id} in Browse`);
+    }
+});

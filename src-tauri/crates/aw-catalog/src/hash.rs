@@ -279,6 +279,11 @@ pub fn reconcile(cat: &mut Catalog, root_id: i64, base: &Path, scanned: &[Scanne
                 tx.execute("UPDATE recording SET sample_rate = NULL, channels = NULL, duration_s = NULL WHERE asset_id = ?1", [k.id])?;
                 tx.execute("DELETE FROM meta WHERE origin = 'header' AND recording_id IN (SELECT id FROM recording WHERE asset_id = ?1)", [k.id])?;
                 tx.execute("DELETE FROM thumb WHERE recording_id IN (SELECT id FROM recording WHERE asset_id = ?1)", [k.id])?;
+                // values computed from the old audio
+                tx.execute("DELETE FROM soundscape WHERE recording_id IN (SELECT id FROM recording WHERE asset_id = ?1)", [k.id])?;
+                tx.execute("DELETE FROM call_measure WHERE item IN (
+                    SELECT 'l:' || l.uid FROM label l JOIN recording r ON r.id = l.recording_id WHERE r.asset_id = ?1
+                    UNION ALL SELECT 'd:' || d.id FROM detection d JOIN recording r ON r.id = d.recording_id WHERE r.asset_id = ?1)", [k.id])?;
                 // What the old header gave is gone too: its position, and its clock offset.
                 tx.execute("UPDATE recording SET lat = NULL, lon = NULL, alt = NULL, pos_accuracy_m = NULL, pos_origin = NULL
                             WHERE asset_id = ?1 AND pos_origin = 'header'", [k.id])?;
@@ -596,6 +601,12 @@ mod tests {
         assert_eq!(cat.conn.query_row("SELECT start_ms FROM recording", [], |r| r.get::<_, i64>(0)).unwrap(), start0 - 3_600_000);
         cat.conn.execute("INSERT INTO meta(recording_id, key, value, origin) VALUES (?1, 'habitat', 'reed', 'manual')", [id]).unwrap();
         cat.conn.execute("INSERT INTO thumb(recording_id, w, h, max_hz, data, created_ms) VALUES (?1, 1, 1, 1, x'00', 0)", [id]).unwrap();
+        cat.conn.execute("INSERT INTO soundscape(recording_id, segment_s, v, sample_rate, segments_json) VALUES (?1, 60, 1, 48000, '[]')", [id]).unwrap();
+        cat.conn.execute_batch(&format!("INSERT INTO run(id, uid, kind, model, status, created_at) VALUES (1, 'r', 'detector', 'm', 'done', 0);
+            INSERT INTO detection(id, run_id, recording_id, t0, t1, class, score) VALUES (7, 1, {id}, 0, 1, 'A', 1);
+            INSERT INTO label_set(id, uid, name, created_at, updated_at) VALUES (1, 's', 'Own', 0, 0);
+            INSERT INTO label(uid, label_set_id, recording_id, t0, t1, class, polarity, created_at, updated_at) VALUES ('a', 1, {id}, 0, 1, 'A', 'present', 0, 0);
+            INSERT INTO call_measure(item, box, v, values_json) VALUES ('d:7', '', 1, '{{}}'), ('l:a', '', 1, '{{}}'), ('l:other', '', 1, '{{}}');")).unwrap();
         write(&dir, "S1/R1_20240501_120000.wav", &noise(2, 2000));   // replaced: no header offset, no GPS
         let rep = reconcile(&mut cat, root, &dir, &scan(&dir, &ScanOptions::default()).audio, Some(&profile)).unwrap();
         assert_eq!(rep.changed.len(), 1);
@@ -603,6 +614,8 @@ mod tests {
             "SELECT start_ms, lat, header_offset_min FROM recording", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
         assert_eq!((start, lat, hdr), (start0, None, None), "back to the import clock, no header position");
         assert_eq!(cat.conn.query_row("SELECT COUNT(*) FROM thumb", [], |r| r.get::<_, i64>(0)).unwrap(), 0, "old preview gone");
+        assert_eq!(cat.conn.query_row("SELECT COUNT(*) FROM soundscape", [], |r| r.get::<_, i64>(0)).unwrap(), 0, "indices of the old audio gone");
+        assert_eq!(cat.conn.query_row("SELECT group_concat(item) FROM call_measure", [], |r| r.get::<_, String>(0)).unwrap(), "l:other", "its measurements too");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

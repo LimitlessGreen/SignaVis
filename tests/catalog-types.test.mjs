@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { templateFields, syncMappings, firstFolderAsSite, guessRole, localTime, formatBytes } from '../src/domain/catalog/catalog-types.ts';
+import { templateFields, syncMappings, firstFolderAsSite, withoutFolderSite, guessRole, localTime, formatBytes } from '../src/domain/catalog/catalog-types.ts';
 
 test('templateFields: names in order, time fields flagged, {*} and repeats skipped', () => {
     const f = templateFields([
@@ -162,4 +162,12 @@ test('firstFolderAsSite: the first folder becomes the site, unless one is read a
     assert.equal(firstFolderAsSite(q), null);
     assert.equal(firstFolderAsSite({ ...p, patterns: ['A_{start:%Y%m%d}.wav'] }), null);
     assert.equal(firstFolderAsSite({ ...p, patterns: ['**/A_{start:%Y%m%d}.wav'] }), null);
+});
+
+test('withoutFolderSite: only the folder goes back, what was set meanwhile stays', () => {
+    const before = { name: 'p', utcOffsetMin: 0, patterns: ['Garden/{box}_{start:%Y%m%d}.wav'], mappings: [{ field: 'box', role: 'meta:box' }, { field: 'start', role: 'start' }] };
+    const on = firstFolderAsSite(before);
+    const edited = { ...on, name: 'q', utcOffsetMin: 120, mappings: on.mappings.map((m) => (m.field === 'box' ? { ...m, role: 'device' } : m)) };
+    const p = withoutFolderSite(edited, before);
+    assert.deepEqual(p, { name: 'q', utcOffsetMin: 120, patterns: before.patterns, mappings: [{ field: 'box', role: 'device' }, { field: 'start', role: 'start' }] });
 });

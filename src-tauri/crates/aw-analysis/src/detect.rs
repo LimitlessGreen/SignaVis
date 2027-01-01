@@ -117,6 +117,8 @@ pub fn detect(x: &[f32], rate: u32, p: &Params) -> Vec<Signal> {
             f0 = ((k0 + at(0.05)) as f64 - 1.0).max(k0 as f64) * hz;
             f1 = ((k0 + at(0.95)) as f64 + 1.0).min(k1 as f64) * hz;
         }
+        // a band of one bin reaches half a bin to both sides
+        if f1 <= f0 { (f0, f1) = ((f0 - hz / 2.0).max(0.0), (f0 + hz / 2.0).min(nyquist)); }
         Some(Signal { t0, t1, f0, f1, snr_db: snr, score: score(snr) })
     }).collect()
 }
@@ -188,6 +190,17 @@ mod tests {
         assert_eq!(d.iter().map(|s| s.t0.round()).collect::<Vec<_>>(), [5.0, 50.0], "{d:?}");
         let level = detect(&x, SR, &Params { level_db: Some(-20.0), ..p });
         assert_eq!(level.iter().map(|s| s.t0.round()).collect::<Vec<_>>(), [50.0], "{level:?}");
+    }
+
+    /// Half a second at 192 kHz has bins of 93.75 Hz: a narrow band is a single one.
+    #[test]
+    fn a_band_of_one_bin_still_has_a_width() {
+        let x = scene(5, |_| 0.02, &[(2.0, 2.5, 4000.0, 0.2)]);
+        for tighten in [true, false] {
+            let d = detect(&x, SR, &Params { freq_min: 3980.0, freq_max: 4020.0, tighten, ..Default::default() });
+            assert!(d.iter().any(|s| s.t0 < 2.5 && s.t1 > 2.0), "{d:?}");
+            assert!(d.iter().all(|s| s.f0 < 4000.0 && s.f1 > 4000.0), "{d:?}");   // noise in one bin may be found too
+        }
     }
 
     #[test]

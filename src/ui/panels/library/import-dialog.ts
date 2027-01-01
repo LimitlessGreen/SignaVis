@@ -10,7 +10,7 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import {
-    emptyProfile, firstFolderAsSite, fixedClockLabel, formatBytes, profileFromFile, profileFromSuggestions, profileToFile, syncMappings,
+    emptyProfile, firstFolderAsSite, withoutFolderSite, fixedClockLabel, formatBytes, profileFromFile, profileFromSuggestions, profileToFile, syncMappings,
     type BnlDavInput, type BnlDavProbe, type BnlImportReport, type BnlScan, type FieldRole, type ImportResult, type OnlineSource, type Preview, type ProfileSpec, type Suggestion,
 } from '../../../domain/catalog/catalog-types.ts';
 import { catalogApi, pickFolder } from '../../../infrastructure/tauri/catalogApi.ts';
@@ -98,13 +98,16 @@ export class ImportDialog {
         this.el.addEventListener('change', (e) => this.#onInput(e));
         void catalogApi.profiles(o.projectRoot).then((p) => {
             this.#saved = p;
-            if (p[0] && !this.#touched) this.#profile = structuredClone(p[0]);
+            if (p[0] && !this.#touched) this.#useProfile(structuredClone(p[0]));
             this.#render();
         }).catch(() => {});
         if (o.start === 'webdav') this.#dav = { ...loadDavSource(o.projectRoot), password: '' };
         void this.#loadOnline();
         this.#render();
     }
+
+    /** Another profile: what the folder names were before belongs to the old one. */
+    #useProfile(p: ProfileSpec) { this.#profile = p; this.#beforeSite = null; }
 
     async #loadOnline(polling = false) {
         const seq = ++this.#onlineSeq;
@@ -171,7 +174,7 @@ export class ImportDialog {
         }
         // No profile yet: start from the suggestions (they are only a proposal, all editable).
         if (!this.#profile.patterns.length && this.#suggestions.length) {
-            this.#profile = profileFromSuggestions(this.#profile, this.#suggestions);
+            this.#useProfile(profileFromSuggestions(this.#profile, this.#suggestions));
         }
         this.#render();
         await this.#runPreview(false);
@@ -274,13 +277,13 @@ export class ImportDialog {
             const sug = await catalogApi.suggest(this.#source, true).catch(() => []);
             if (scan !== this.#scanSeq) return;   // another folder was chosen meanwhile
             this.#suggestions = sug;
-            if (!this.#profile.patterns.length && this.#suggestions.length) this.#profile = profileFromSuggestions(this.#profile, this.#suggestions);
+            if (!this.#profile.patterns.length && this.#suggestions.length) this.#useProfile(profileFromSuggestions(this.#profile, this.#suggestions));
             this.#status = '';
             this.#render();
             await this.#runPreview(false);
         } else if (act === 'use-suggestions') {
             this.#touched = true;
-            this.#profile = profileFromSuggestions(this.#profile, this.#suggestions);
+            this.#useProfile(profileFromSuggestions(this.#profile, this.#suggestions));
             this.#render();
             await this.#runPreview(false);
         } else if (act === 'profile-export') {
@@ -301,7 +304,7 @@ export class ImportDialog {
                 if (!f) return;
                 try {
                     this.#touched = true;
-                    this.#profile = profileFromFile(await f.text());
+                    this.#useProfile(profileFromFile(await f.text()));
                     this.#status = `Loaded profile “${this.#profile.name}”.`;
                     this.#render();
                     await this.#runPreview(false);
@@ -388,14 +391,14 @@ export class ImportDialog {
             case 'tables': this.#importTables = (t as HTMLInputElement).checked; return;
             case 'folderSite': {
                 const on = (t as HTMLInputElement).checked;
-                const next = on ? firstFolderAsSite(p) : this.#beforeSite;
-                this.#beforeSite = on ? p : null;
+                const next = on ? firstFolderAsSite(p) : this.#beforeSite && withoutFolderSite(p, this.#beforeSite);
+                this.#beforeSite = on && next ? p : null;
                 if (next) { this.#profile = next; this.#render(); }
                 break;
             }
             case 'saved': {
                 const s = this.#saved.find((x) => x.name === t.value);
-                if (s) { this.#profile = structuredClone(s); this.#render(); }
+                if (s) { this.#useProfile(structuredClone(s)); this.#render(); }
                 break;
             }
             default: return;
