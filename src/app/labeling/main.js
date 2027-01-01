@@ -6375,16 +6375,20 @@ function reviewSpace() {
     const root = () => catalogView.projectRoot;
     const f = () => catalogView.filter || {};
     const name = (cls) => localizeSpeciesName(cls, cls) || cls;
+    const queries = (root, filter) => ({
+      tiles: (runId, cls, band, offset, limit) => invoke('review_tiles', { projectRoot: root(), filter: filter(), runId, class: cls, band, offset, limit }),
+      openIds: (runId, cls, band) => invoke('review_open_ids', { projectRoot: root(), filter: filter(), runId, class: cls, band }),
+    });
     _reviewView = new ReviewView({
       root,
       runs: () => invoke('review_runs', { projectRoot: root(), filter: f() }),
       run: () => void runBirdnetOnView?.(),
       running: () => _birdnetProgress,
       species: (runId, minScore) => invoke('review_species', { projectRoot: root(), filter: f(), runId, minScore }),
-      tiles: (runId, cls, band, offset, limit) => invoke('review_tiles', { projectRoot: root(), filter: f(), runId, class: cls, band, offset, limit }),
+      ...queries(root, f),
+      frozen: () => { const [r, filter] = [root(), structuredClone(f())]; return queries(() => r, () => filter); },
       histogram: (runId, cls, bins) => invoke('review_histogram', { projectRoot: root(), filter: f(), runId, class: cls, bins }),
       sample: (runId, cls, band, n, seed) => invoke('review_sample', { projectRoot: root(), filter: f(), runId, class: cls, band, n, seed }),
-      openIds: (runId, cls, band) => invoke('review_open_ids', { projectRoot: root(), filter: f(), runId, class: cls, band }),
       images: (ids) => invoke('review_tile_images', { projectRoot: root(), ids, padS: 0, spec: { w: 240, h: 80, maxHz: 12_000 } }),
       decide: (dets, d, note) => decideInReview(logic, invoke, dets, d, note),
       undo: () => reviewUndo.undo(),

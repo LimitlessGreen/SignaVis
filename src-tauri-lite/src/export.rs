@@ -221,7 +221,8 @@ fn blocks(path: &Path, t0: f64, t1: f64, j: &ExportJob, cancel: &AtomicBool, mut
     let mut src = audio::Stream::open(path, t0 - lead as f64, t1 + ROOM_S as f64).map_err(err)?;
     let sr = src.rate() as usize;
     let rate = if j.sample_rate == 0 { sr } else { j.sample_rate as usize };
-    let mut left = if t1.is_finite() { ((t1 - t0) * sr as f64).round() as usize } else { usize::MAX };
+    // both ends rounded as the stream does: what ends one piece begins the next
+    let mut left = if t1.is_finite() { ((t1 * sr as f64).round() - (t0 * sr as f64).round()).max(0.0) as usize } else { usize::MAX };
     let (mut buf, mut skip) = (Vec::<Vec<f32>>::new(), lead * sr);
     while left > 0 {
         if cancel.load(Ordering::SeqCst) { return Err("cancelled".into()); }
@@ -315,7 +316,7 @@ pub(crate) fn run(j: ExportJob, cat: &Arc<Mutex<Catalog>>, ids: &[i64], p: &mut 
     let mut rows: Vec<Row> = Vec::new();
     // files that could not be written, by recording; the others of the recording are written all the same
     let mut failed: Vec<(i64, String)> = Vec::new();
-    let finished = crate::analysis::each(cat, &todo, p, |id, path, cancel| {
+    let finished = crate::analysis::each_of(cat, &todo, p, true, |id, path, cancel| {
         let r = &recs[&id];
         let mut list = by_rec[&id].clone();
         let mut pad = 0.0;
@@ -395,7 +396,9 @@ fn write_table(dir: &Path, rows: &[Row]) -> Result<(), String> {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ExportPreview { files: usize, seconds: f64, recordings: usize, examples: Vec<String>, classes: Vec<(String, usize)> }
+pub struct ExportPreview { files: usize, seconds: f64,
+    /// Recordings whose length is not known yet (their files were not read so far): they count with one file and no seconds.
+    unread: usize, recordings: usize, examples: Vec<String>, classes: Vec<(String, usize)> }
 
 /// How many files an export makes and what they are called.
 fn preview(c: &Catalog, filter: &Filter, what: &What, name: &str) -> Result<ExportPreview, String> {
@@ -407,7 +410,7 @@ fn preview(c: &Catalog, filter: &Filter, what: &What, name: &str) -> Result<Expo
     let mut classes: Vec<(String, usize)> = classes.into_iter().collect();
     classes.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     let by_rec = items(c, what, &ids)?;
-    let mut out = ExportPreview { files: 0, seconds: 0.0, recordings: by_rec.len(), examples: vec![], classes };
+    let mut out = ExportPreview { files: 0, seconds: 0.0, unread: 0, recordings: by_rec.len(), examples: vec![], classes };
     let secs: HashMap<i64, f64> = {
         let mut st = c.conn.prepare("SELECT id, COALESCE(duration_s, 0) FROM recording").map_err(err)?;
         let v = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?.collect::<Result<_, _>>().map_err(err)?;
@@ -416,9 +419,12 @@ fn preview(c: &Catalog, filter: &Filter, what: &What, name: &str) -> Result<Expo
     for id in ids.iter().filter(|i| by_rec.contains_key(i)) {
         let r = if out.examples.len() < 5 { Some(rec(c, *id)?) } else { None };
         let len = secs.get(id).copied().unwrap_or(0.0);
+        if len <= 0.0 { out.unread += 1; }
         for it in &by_rec[id] {
             let (n, s) = match what {
-                What::Clips { pad_s, .. } => (1, it.t1 - it.t0 + 2.0 * pad_s),
+                // a call behind the end gives no file, and there is no room before the start or after the end
+                What::Clips { .. } if len > 0.0 && it.t0 >= len => (0, 0.0),
+                What::Clips { pad_s, .. } => (1, (it.t1 + pad_s).min(if len > 0.0 { len } else { f64::INFINITY }) - (it.t0 - pad_s).max(0.0)),
                 What::Recordings { split_s } => (if *split_s > 0.0 { pieces(len, *split_s) } else { 1 }, len),
             };
             let Some(r) = r.as_ref().filter(|_| out.examples.len() < 5) else { out.files += n; out.seconds += s; continue };
@@ -586,6 +592,40 @@ mod tests {
             let first = files.len() / 2;
             assert!(p.examples.iter().take(first).all(|e| files.contains(e.as_str())), "{:?} {files:?}", p.examples);
         }
+    }
+
+    /// Pieces whose borders lie between two samples: none is missing, none is there twice.
+    #[test]
+    fn pieces_join_without_a_seam() {
+        let dir = Tmp::new("seam");
+        let (cat, ids) = project(&dir.0);
+        let p = dir.0.join("A_20240501_040000.wav");
+        std::fs::remove_file(&p).unwrap();
+        let x: Vec<f32> = (0..8000 * 12).map(|i| (i % 30_000) as f32 / 32_768.0).collect();
+        audio::write_wav(&p, &[x.clone()], 8000, audio::SampleFormat::Float32, None).unwrap();
+        let (out, jid) = (dir.0.join("out"), aw_catalog::runs::create_job(&cat.lock().unwrap(), "export", "{}", "{}").unwrap());
+        std::fs::create_dir_all(&out).unwrap();
+        let j = ExportJob { name: "{n}".into(), format: audio::SampleFormat::Float32, ..job(&out, What::Recordings { split_s: 1.000_062_5 }) };
+        run(j, &cat, &ids[..1], &mut Progress::silent(jid, 1)).unwrap();
+        let got: Vec<f32> = (1..=12).flat_map(|n| audio::read(&out.join(format!("{n:04}.wav")), 0.0, f64::INFINITY).unwrap().0.remove(0)).collect();
+        assert_eq!(got.len(), x.len());
+        assert!(got == x);
+    }
+
+    #[test]
+    fn the_preview_knows_the_ends_of_a_recording() {
+        let dir = Tmp::new("ends");
+        let (cat, ids) = project(&dir.0);
+        let c = &mut *cat.lock().unwrap();
+        let run_id = aw_catalog::runs::ensure_run(c, &aw_catalog::runs::RunSpec { kind: "imported".into(), model: "t".into(), model_version: None, params_json: "{}".into() }).unwrap();
+        let det = |t0: f64| aw_catalog::runs::Det { t0, t1: t0 + 1.0, f0: None, f1: None, class: "x".into(), score: 1.0 };
+        aw_catalog::runs::store_results(c, run_id, ids[0], &[det(0.0), det(10.0), det(19.0), det(50.0)]).unwrap();
+        let what = What::Clips { source: Source::Run { run_id, min_score: 0.0 }, classes: vec![], pad_s: 0.5 };
+        let p = preview(c, &Filter::default(), &what, "{recording}").unwrap();
+        assert_eq!((p.files, p.seconds, p.unread), (3, 1.5 + 2.0 + 1.5, 0));
+        c.conn.execute("UPDATE recording SET duration_s = NULL WHERE id = ?1", [ids[1]]).unwrap();
+        let p = preview(c, &Filter::default(), &What::Recordings { split_s: 8.0 }, "{recording}").unwrap();
+        assert_eq!((p.files, p.seconds, p.unread), (3 + 1 + 3, 40.0, 1));
     }
 
     /// A file stands where a folder is needed: that clip is reported, the others are written.

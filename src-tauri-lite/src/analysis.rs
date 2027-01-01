@@ -70,7 +70,7 @@ pub async fn analysis_start(
     match kind.as_str() {
         "measure" => { serde_json::from_str::<MeasureJob>(&json).map_err(bad)?; }
         "soundscape" => { serde_json::from_str::<SoundscapeJob>(&json).map_err(bad)?; }
-        "detect" => { serde_json::from_str::<DetectJob>(&json).map_err(bad)?; }
+        "detect" => check_detect(&serde_json::from_str(&json).map_err(bad)?)?,
         "template" => { serde_json::from_str::<TemplateJob>(&json).map_err(bad)?; }
         "export" => { crate::export::check(serde_json::from_str(&json).map_err(bad)?)?; }
         other => return Err(format!("unknown task {other}")),
@@ -99,36 +99,53 @@ fn workers() -> usize { std::thread::available_parallelism().map_or(4, |n| n.get
 pub(crate) fn each<T: Send>(
     cat: &Arc<Mutex<Catalog>>, ids: &[i64], p: &mut Progress,
     work: impl Fn(i64, &Path, &AtomicBool) -> Result<T, String> + Sync,
+    keep: impl FnMut(&mut Catalog, i64, T) -> Result<usize, String>,
+) -> Result<bool, String> { each_of(cat, ids, p, false, work, keep) }
+
+/// Which audio a recording stands for: another one after an import found the file changed.
+fn audio_mark(c: &Catalog, id: i64) -> Result<(Option<i64>, Option<i64>), String> {
+    c.conn.query_row("SELECT a.size, a.mtime FROM recording r LEFT JOIN asset a ON a.id = r.asset_id WHERE r.id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)
+}
+
+/// As `each`; `outdated`: also keep what was made from audio that has been replaced meanwhile (files that are written already).
+pub(crate) fn each_of<T: Send>(
+    cat: &Arc<Mutex<Catalog>>, ids: &[i64], p: &mut Progress, outdated: bool,
+    work: impl Fn(i64, &Path, &AtomicBool) -> Result<T, String> + Sync,
     mut keep: impl FnMut(&mut Catalog, i64, T) -> Result<usize, String>,
 ) -> Result<bool, String> {
     let machine = machine_name();
     let cancel = p.cancel.clone();
     let next = std::sync::atomic::AtomicUsize::new(0);
-    let (tx, rx) = std::sync::mpsc::sync_channel::<(i64, Option<String>, Result<T, String>)>(workers());
+    let (tx, rx) = std::sync::mpsc::sync_channel::<(i64, Option<String>, (Option<i64>, Option<i64>), Result<T, String>)>(workers());
     std::thread::scope(|s| {
         for _ in 0..workers().min(ids.len().max(1)) {
             let (tx, next, work, cancel, machine, cat) = (tx.clone(), &next, &work, &cancel, &machine, cat.clone());
             s.spawn(move || {
                 while !cancel.load(Ordering::SeqCst) {
                     let Some(&id) = ids.get(next.fetch_add(1, Ordering::SeqCst)) else { break };
-                    let path = cat.lock().map_err(err).and_then(|c| aw_catalog::recording_path(&c, id, machine).map_err(err));
+                    let (path, mark) = match cat.lock().map_err(err).and_then(|c| Ok((aw_catalog::recording_path(&c, id, machine).map_err(err)?, audio_mark(&c, id)?))) {
+                        Ok((p, m)) => (Ok(p), m),
+                        Err(e) => (Err(e), (None, None)),
+                    };
                     let name = path.as_ref().ok().and_then(|p| p.as_ref()?.file_name().map(|n| n.to_string_lossy().into_owned()));
                     let r = path.and_then(|p| p.ok_or("file not located on this computer".to_string())).and_then(|p| {
                         // a broken file must not take the whole task down
                         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(id, &p, cancel))).unwrap_or_else(|_| Err("analysis failed on this file".into()))
                     });
-                    if tx.send((id, name, r)).is_err() { break; }
+                    if tx.send((id, name, mark, r)).is_err() { break; }
                 }
             });
         }
         drop(tx);
         let mut failed = None;
-        for (id, name, r) in rx {
+        for (id, name, mark, r) in rx {
             // work given up on cancel says so as an error: that is none of the recording
             if failed.is_some() || (r.is_err() && cancel.load(Ordering::SeqCst)) { continue; }
             let kept = (|| -> Result<(), String> {
                 let mut c = cat.lock().map_err(err)?;
                 match r {
+                    // an import took in a new file and cleared the old values: these would come back for good
+                    Ok(_) if !outdated && audio_mark(&c, id)? != mark => p.error(&c, id, "the file was replaced while it was analysed; start the task again")?,
                     Ok(v) => { let n = keep(&mut c, id, v)?; p.found(n); }
                     Err(e) => p.error(&c, id, &e)?,
                 }
@@ -347,9 +364,18 @@ fn join_passages<T>(out: &mut Vec<T>, found: Vec<T>, a: f64, b: f64, span: impl 
     }
 }
 
+/// Longest signal a detector may be set to (s): that much more is read around every passage.
+const LONGEST_S: f64 = 600.0;
+
+fn check_detect(j: &DetectJob) -> Result<(), String> {
+    if j.params.max_duration.is_nan() || j.params.max_duration > LONGEST_S { return Err(format!("the longest signal can be at most {LONGEST_S:.0} s")); }
+    Ok(())
+}
+
 /// Signals of a whole recording; passages overlap so that a signal on a border is found once and whole.
 fn detect_file(path: &Path, params: &detect::Params, passage: f64, cancel: &AtomicBool) -> Result<Vec<detect::Signal>, String> {
-    let margin = params.max_duration.clamp(1.0, 60.0) + params.noise_block.min(60.0);
+    // a signal that starts before the border is seen to its end
+    let margin = params.max_duration.clamp(1.0, LONGEST_S) + params.noise_block.min(60.0);
     let mut out = Vec::new();
     passages(path, passage, margin, cancel, |a, b, x, sr| {
         let from = if a > 0.0 { (a - margin).max(0.0) } else { 0.0 };
@@ -379,6 +405,7 @@ fn detector_run(cat: &Arc<Mutex<Catalog>>, ids: &[i64], model: String, params: s
 }
 
 fn run_detect(j: DetectJob, cat: &Arc<Mutex<Catalog>>, ids: &[i64], p: &mut Progress) -> Result<bool, String> {
+    check_detect(&j)?;
     let name = j.name.trim().to_string();
     let model = if j.params.level_db.is_some() { "Amplitude detector" } else { "Energy detector" };
     let (run, todo) = detector_run(cat, ids, format!("{model}: {name}"), serde_json::json!({ "name": name, "params": j.params }))?;
@@ -586,6 +613,38 @@ pub(crate) mod tests {
         let (x, sr) = audio::read_mono(&p, 10.0, 20.0).unwrap();
         let t = template::make(&x, sr, 3.95, 4.45, 3000.0, 5000.0).unwrap();
         for passage in [7.0, 7.01, 6.993] { assert_eq!(match_file(&p, &t, 0.6, passage, &go).unwrap().len(), calls.len(), "{passage}"); }
+    }
+
+    /// A signal of almost two minutes that starts just before a border has its whole length.
+    #[test]
+    fn long_signals_over_a_border_are_whole() {
+        let dir = Tmp::new("long");
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let p = dir.0.join("a.wav");
+        sound(&p, 260.0, &[(95.0, 204.0)]);
+        let params = detect::Params { freq_min: 3000.0, freq_max: 5000.0, max_duration: 120.0, level_db: Some(-40.0), ..Default::default() };
+        let go = AtomicBool::new(false);
+        let (whole, parts) = (detect_file(&p, &params, 1000.0, &go).unwrap(), detect_file(&p, &params, 100.0, &go).unwrap());
+        assert_eq!((whole.len(), parts.len()), (1, 1), "{parts:?}");
+        assert!((whole[0].t1 - 204.0).abs() < 0.2 && (whole[0].t1 - parts[0].t1).abs() < 0.05, "{whole:?} {parts:?}");
+        assert!(check_detect(&DetectJob { name: "x".into(), params: detect::Params { max_duration: 1e4, ..params } }).is_err());
+    }
+
+    /// An import finds the file replaced while the old one is being analysed.
+    #[test]
+    fn results_of_replaced_audio_are_dropped() {
+        let dir = Tmp::new("replaced");
+        let (cat, ids) = project(&dir.0);
+        let job = runs::create_job(&cat.lock().unwrap(), "soundscape", "{}", "{}").unwrap();
+        for (outdated, kept, errors) in [(false, 1, 1), (true, 2, 0)] {
+            let mut p = Progress::silent(job, 2);
+            let mut got = 0;
+            each_of(&cat, &ids[..2], &mut p, outdated, |id, _, _| {
+                if id == ids[0] { cat.lock().unwrap().conn.execute("UPDATE asset SET mtime = mtime + 5 WHERE id = (SELECT asset_id FROM recording WHERE id = ?1)", [id]).unwrap(); }
+                Ok(())
+            }, |_, _, _| { got += 1; Ok(1) }).unwrap();
+            assert_eq!((got, p.event().errors), (kept, errors));
+        }
     }
 
     #[test]

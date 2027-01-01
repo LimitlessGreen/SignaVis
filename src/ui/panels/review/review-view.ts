@@ -32,6 +32,8 @@ export interface ReviewApi {
     histogram(runId: number, cls: string, bins: number): Promise<number[][]>;
     sample(runId: number, cls: string, band: Band, n: number, seed: number): Promise<Tile[]>;
     openIds(runId: number, cls: string, band: Band): Promise<number[]>;
+    /** The same questions, always about the recordings shown now: for work that waits its turn while the filter may change. */
+    frozen(): Pick<ReviewApi, 'tiles' | 'openIds'>;
     images(ids: number[]): Promise<TileImage[]>;
     /** Store a decision for detections; returns how many changed. Undo is offered by the caller. */
     decide(dets: ReviewDet[], d: Decision, note?: string): Promise<number>;
@@ -742,14 +744,14 @@ export class ReviewView {
     }
 
     /** Go to the next tile from `from` on, an open one if there is one. */
-    #goOn(from: number, openOnly: boolean) {
+    #goOn(from: number, openOnly: boolean, play = true) {
         const open = openOnly ? this.#tiles.findIndex((t, i) => i >= from && t.state === 'open') : -1;
         const j = open >= 0 ? open : from, next = this.#tiles[j];
         if (!next) { this.#clearSel(); this.#renderSelection(); return false; }   // or the same tile would be decided again
         this.#sel = new Set([next.id]); this.#focus = next.id; this.#anchor = j;
         this.#renderSelection();
         this.#reveal(j);
-        this.#playSelected();
+        if (play) this.#playSelected();
         return true;
     }
 
@@ -762,7 +764,8 @@ export class ReviewView {
         if (!w) return;
         if (!this.#sel.size && w.from >= this.#tiles.length && !this.#done) { void this.#loadTiles(false); return; }
         this.#waiting = null;
-        if (!this.#sel.size) this.#goOn(w.from, w.openOnly);
+        // the page may be left by now: no sound out of nowhere
+        if (!this.#sel.size) this.#goOn(w.from, w.openOnly, this.gridEl.getClientRects().length > 0);
     }
 
     /** Decide the selection and go on at once; storing follows in order, so keys can be pressed faster than the catalog writes. */
@@ -800,20 +803,20 @@ export class ReviewView {
     }
 
     async #acceptBand(band: Band, note: string) {
-        const run = this.#run, cls = this.#cls;   // what the button said, also if another species is chosen meanwhile
+        const run = this.#run, cls = this.#cls, view = this.#api.frozen();   // what the button said, also if another species or filter is chosen meanwhile
         if (!run || !cls) return;
         // what is open is asked after the decisions before this one are stored
-        await this.serial(() => this.#storeBand(run, cls, band, note))
+        await this.serial(() => this.#storeBand(view, run, cls, band, note))
             .catch((e) => { console.warn('[review] band', e); this.#note(`Not stored: ${String(e?.message ?? e)}`); });
     }
 
-    async #storeBand(run: ViewRun, cls: string, band: Band, note: string) {
-        const ids = await this.#api.openIds(run.id, cls, band);
+    async #storeBand(view: Pick<ReviewApi, 'tiles' | 'openIds'>, run: ViewRun, cls: string, band: Band, note: string) {
+        const ids = await view.openIds(run.id, cls, band);
         if (!ids.length) return;
         // detections in pages (the band may hold thousands)
         const tiles: Tile[] = [];
         for (let off = 0; ; off += 1000) {
-            const page = await this.#api.tiles(run.id, cls, band, off, 1000);
+            const page = await view.tiles(run.id, cls, band, off, 1000);
             tiles.push(...page.filter((t) => t.state === 'open'));
             if (page.length < 1000) break;
         }
