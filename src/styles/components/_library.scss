@@ -100,7 +100,7 @@ $lib-cols: minmax(240px, 3fr) 150px minmax(90px, 1fr) minmax(90px, 1fr) 70px 54p
 }
 .lib-facets .lib-facet {
     position: relative; border-radius: 4px; padding: 2px 4px; margin: 0 -4px;
-    input { accent-color: var(--pill); }
+    input:checked { accent-color: var(--pill); }   // WebKitGTK paints an unchecked box dark for light accent colours, as if checked
     // count bar behind the row (share of the largest value)
     &::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: var(--share, 0); border-radius: 4px;
         background: color-mix(in srgb, var(--pill, var(--color-accent)) 10%, transparent); pointer-events: none; }
@@ -169,7 +169,7 @@ $lib-cols: minmax(240px, 3fr) 150px minmax(90px, 1fr) minmax(90px, 1fr) 70px 54p
     &[hidden] { display: none; }
 }
 .lib-expand-box {
-    width: min(1500px, 96vw); max-height: 92vh; display: flex; flex-direction: column; overflow: hidden;
+    width: min(1500px, 96vw); max-height: min(92vh, 100%); display: flex; flex-direction: column; overflow: hidden;
     background: var(--color-bg-primary); border-radius: 12px; box-shadow: 0 20px 60px rgba(0, 0, 0, .5), 0 0 0 1px var(--color-border);
     > header { display: flex; align-items: center; gap: 12px; padding: 8px 10px 8px 16px; border-bottom: 1px solid var(--color-border); font-size: 13px; }
 }
@@ -177,7 +177,7 @@ $lib-cols: minmax(240px, 3fr) 150px minmax(90px, 1fr) minmax(90px, 1fr) 70px 54p
 .lib-expand-body { display: grid; grid-template-columns: 36px minmax(0, 1fr) 36px 300px; align-items: center; min-height: 0; }
 .lib-expand-body figure {
     margin: 16px 6px; min-width: 0;
-    canvas { display: block; width: 100%; height: auto; aspect-ratio: 4 / 1; border-radius: 8px; background: #08081a;
+    canvas { display: block; width: 100%; height: clamp(180px, 40vh, 460px); border-radius: 8px; background: #08081a;
         &.is-empty { background: linear-gradient(100deg, #0c0c22 30%, #17173a 50%, #0c0c22 70%) 0 0 / 300% 100%; animation: lib-shimmer 1.4s linear infinite; }
         &.is-failed { background: repeating-linear-gradient(135deg, #14101e 0 6px, #1b1428 6px 12px); } }
     figcaption { display: flex; justify-content: space-between; padding-top: 6px; font-size: 11px; color: var(--color-text-secondary); font-variant-numeric: tabular-nums; }
@@ -215,6 +215,10 @@ $lib-cols: minmax(240px, 3fr) 150px minmax(90px, 1fr) minmax(90px, 1fr) 70px 54p
 .lib-period .input[type="datetime-local"] { max-width: 200px; }
 .lib-period .lib-from-path { max-width: 220px; }
 .lib-help { font-size: 11px; color: var(--color-text-secondary); ul { margin: 4px 0 0 16px; padding: 0; } }
+.lib-import-how { margin-top: 8px; border-top: 1px solid var(--color-border); padding-top: 10px;
+    > summary { cursor: pointer; color: var(--color-text-secondary); &:hover { color: var(--color-text-primary); } }
+    &[open] { display: flex; flex-direction: column; gap: 10px; } }
+.lib-check[hidden] { display: none; }
 .lib-check { display: flex; gap: 6px; align-items: flex-start; }
 .lib-import-status { color: var(--color-text-secondary); }
 .lib-import-preview {
@@ -233,7 +237,8 @@ $lib-cols: minmax(240px, 3fr) 150px minmax(90px, 1fr) minmax(90px, 1fr) 70px 54p
     width: 100%; border-collapse: collapse;
     th, td { text-align: left; padding: 3px 6px; border-bottom: 1px solid var(--color-border); vertical-align: middle; }
     th { color: var(--color-text-secondary); font-weight: 500; }
-    .num { text-align: right; font-variant-numeric: tabular-nums; }
+    .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .time { white-space: nowrap; font-variant-numeric: tabular-nums; }
     code { font-size: 11px; word-break: break-all; }
     .is-unmatched td { color: var(--color-danger); }
     .input, .field-select { width: 100%; }
@@ -289,7 +294,8 @@ $lib-cols: minmax(240px, 3fr) 150px minmax(90px, 1fr) minmax(90px, 1fr) 70px 54p
 }
 
 // Map of the library.
-.lib-map { flex: 1; display: flex; min-height: 0; }
+// isolated: Leaflet stacks its layers up to 1000, they must not come out above dialogs
+.lib-map { flex: 1; display: flex; min-height: 0; isolation: isolate; }
 .lib-map-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .lib-map-stage { flex: 1; min-height: 0; position: relative; display: flex; }
 .lib-map-canvas { flex: 1; min-width: 0; min-height: 0; }
@@ -379,6 +385,7 @@ $lib-cols: minmax(240px, 3fr) 150px minmax(90px, 1fr) minmax(90px, 1fr) 70px 54p
 
 // ── Time ranges in the large view ────────────────────────────────────────
 .lib-x-spec { position: relative; cursor: crosshair; user-select: none; touch-action: none; }
+.lib-x-playhead { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: #fff; box-shadow: 0 0 4px rgba(0, 0, 0, .8); pointer-events: none; }
 .lib-x-bands { position: absolute; inset: 0; pointer-events: none; }
 .lib-x-band { position: absolute; top: 0; bottom: 0; --pill: var(--color-accent);
     background: color-mix(in srgb, var(--pill) 18%, transparent);
@@ -443,14 +450,9 @@ $lib-cols: minmax(240px, 3fr) 150px minmax(90px, 1fr) minmax(90px, 1fr) 70px 54p
 .vl-state {
     grid-row: 1 / span 2; grid-column: 2; align-self: center; padding: 1px 7px; border-radius: 4px; font-size: 10.5px; font-weight: 600;
     color: var(--color-text-secondary); background: color-mix(in srgb, var(--color-text-secondary) 14%, transparent);
-    &--done { color: #15803d; background: color-mix(in srgb, #22c55e 18%, transparent); }
-    &--open { color: #b45309; background: color-mix(in srgb, #f59e0b 20%, transparent); }
+    &--done { color: light-dark(#15803d, #6ee7a0); background: color-mix(in srgb, #22c55e 18%, transparent); }
+    &--open { color: light-dark(#0369a1, #7dd3fc); background: color-mix(in srgb, var(--color-accent) 16%, transparent); }   // begun: information, not a warning
 }
-.vl-foot {
-    display: flex; gap: 6px; padding: 8px 10px; border-top: 1px solid var(--color-border);
-    .vl-done { margin-left: auto; &.is-done { color: #15803d; } }
-}
-
 // Receive from phones (BirdNET Live uploads)
 .lib-qr svg { display: block; width: 100%; max-width: 240px; height: auto; aspect-ratio: 1; background: #fff; border-radius: 6px; }
 .lib-invite-link { font-family: var(--font-mono, monospace); font-size: 11px; resize: none; word-break: break-all; }
@@ -461,6 +463,14 @@ $lib-cols: minmax(240px, 3fr) 150px minmax(90px, 1fr) minmax(90px, 1fr) 70px 54p
 
 // ── Add recordings (S2) ──────────────────────────────────────────────────
 .lib-add { flex: 1; overflow: auto; padding: 18px 24px; display: flex; flex-direction: column; gap: 16px; max-width: 980px; }
+.lib-empty { flex: 1; min-height: 0; overflow: auto; &[hidden] { display: none; }
+    h2 { margin: 0; padding: 22px 24px 0; font-size: 20px; font-weight: 650; } }
+.lib--empty { .lib-grid, .lib-grid-head, .lib-viewswitch, .lib-seg, .lib-zoom, .lib-more, .lib-head { display: none !important; } }
+.lib-add-here { display: flex; align-items: center; gap: 16px; padding: 16px 18px; text-align: left; font: inherit; color: var(--color-text-secondary); cursor: pointer;
+    border: 1px solid var(--color-accent); border-radius: 10px; background: color-mix(in srgb, var(--color-accent) 8%, var(--color-bg-secondary));
+    > span:first-child { flex: 1; display: grid; gap: 4px; }
+    b { color: var(--color-text-primary); font-size: 15px; }
+    &:hover { background: color-mix(in srgb, var(--color-accent) 14%, var(--color-bg-secondary)); } }
 .lib-add-ways { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
 .lib-add-card {
     display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 16px; text-align: left;
@@ -482,6 +492,19 @@ $lib-cols: minmax(240px, 3fr) 150px minmax(90px, 1fr) minmax(90px, 1fr) 70px 54p
 // ── Phones (S5) + invite (S6) ────────────────────────────────────────────
 .lib-phones { position: relative; flex: 1; min-height: 0; overflow: auto; padding: 14px 18px;
     display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, 300px); gap: 14px; align-items: start; }
+@container lib-host (max-width: 800px) {   // no room side by side: the preview goes below the form
+    .lib-import { display: block; overflow: auto; }
+    .lib-import-form, .lib-import-preview { overflow: visible; border-right: 0; }
+    .lib-import-preview { border-top: 1px solid var(--color-border); }
+}
+// Large view in a narrow panel: the spectrogram over the whole width, its details in two columns below.
+@container (max-width: 860px) {
+    .lib-expand-body { grid-template-columns: 30px minmax(0, 1fr) 30px; overflow-y: auto;
+        figure { margin: 14px 2px 10px; } }
+    .lib-expand-fields { grid-column: 1 / -1; border-left: 0; border-top: 1px solid var(--color-border); overflow: visible;
+        display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 24px; align-items: start; align-content: start;
+        .lib-x-ds { grid-column: 2; grid-row: 1 / span 2; border-bottom: 0; } }
+}
 // Narrow panel: "Arriving" goes on top, one column.
 @container lib-host (max-width: 620px) {
     .lib-phones { grid-template-columns: minmax(0, 1fr); }
@@ -539,3 +562,17 @@ $lib-cols: minmax(240px, 3fr) 150px minmax(90px, 1fr) minmax(90px, 1fr) 70px 54p
 .lib-online-item { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border: 1px solid var(--color-border); border-radius: 8px;
     background: var(--color-bg-secondary); small { display: block; } }
 .lib-online-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+
+// Map without a single position: say so instead of showing an unrelated region.
+.lib-map-empty { position: absolute; z-index: 500; left: 50%; top: 40%; transform: translate(-50%, -50%); margin: 0; padding: 10px 14px; width: max-content; max-width: min(320px, 80%);
+    border-radius: 8px; text-align: center; font-size: 12.5px; line-height: 1.45; color: var(--color-text-primary); background: var(--color-bg-primary); border: 1px solid var(--color-border);
+    display: grid; gap: 6px; justify-items: center;
+    span { color: var(--color-text-secondary); }
+    &[hidden] { display: none; } }
+// Dark theme: the light map tiles are turned dark (colours of water and forest stay recognisable).
+html[data-theme="dark"] body.lite-top-menus .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(.92) contrast(.85) saturate(.7); }
+html[data-theme="dark"] body.lite-top-menus .leaflet-container { background: #15171a; }
+html[data-theme="dark"] body.lite-top-menus .leaflet-bar { border-color: var(--color-border);
+    a { background: var(--color-bg-secondary); color: var(--color-text-primary); border-color: var(--color-border); }
+    a:hover { background: var(--color-bg-tertiary, #2a2d31); } }
+html[data-theme="dark"] body.lite-top-menus .leaflet-control-attribution { background: rgba(21, 23, 26, .75); color: var(--color-text-secondary); }

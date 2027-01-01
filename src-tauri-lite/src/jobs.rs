@@ -1,6 +1,8 @@
 // ═══════════════════════════════════════════════════════════════════════
 // jobs.rs — task queue of a catalog project (Lite 2.0, phase 4 step 2)
 //
+// Kinds: "birdnet" (here); measurements, soundscape, detectors and export
+// are in analysis.rs and export.rs.
 // "Run BirdNET on view": a job holds the recording ids of the view at the
 // time it was queued; the runner computes BirdNET natively (aw-birdnet) for
 // those the run has not covered yet and writes run / detection / coverage per
@@ -123,15 +125,62 @@ struct Target { label: String, ids: Vec<i64> }
 pub struct JobEvent {
     project_root: String,
     job_id: i64,
+    kind: String,
     /// running / done / failed / cancelled / queued
     status: String,
-    done: usize,
+    pub(crate) done: usize,
     total: usize,
-    skipped: usize,
-    detections: usize,
-    errors: usize,
+    pub(crate) skipped: usize,
+    /// What the task made: detections, measured calls, files.
+    pub(crate) detections: usize,
+    pub(crate) errors: usize,
     current: Option<String>,
     error: Option<String>,
+}
+
+/// Progress of the running task: events for the page, state in the catalog, cancel.
+pub struct Progress { app: Option<tauri::AppHandle>, ev: JobEvent, last: Instant, pub(crate) cancel: Arc<AtomicBool> }
+
+impl Progress {
+    fn new(app: &tauri::AppHandle, project_root: &str, job: &runs::JobInfo, total: usize, cancel: &Arc<AtomicBool>) -> Self {
+        let p = Self { app: Some(app.clone()), last: Instant::now(), cancel: cancel.clone(), ev: JobEvent { project_root: project_root.into(), job_id: job.id,
+            kind: job.kind.clone(), status: "running".into(), total, ..Default::default() } };
+        p.emit();
+        p
+    }
+    #[cfg(test)]
+    pub(crate) fn silent(job: i64, total: usize) -> Self {
+        Self { app: None, last: Instant::now(), cancel: Default::default(), ev: JobEvent { job_id: job, total, ..Default::default() } }
+    }
+    #[cfg(test)]
+    pub(crate) fn event(&self) -> &JobEvent { &self.ev }
+    fn emit(&self) { if let Some(a) = &self.app { let _ = a.emit(JOBS_EVENT, self.ev.clone()); } }
+    /// Recordings that need nothing (already done with the same settings).
+    pub(crate) fn skip(&mut self, n: usize) { self.ev.skipped += n; self.ev.done += n; self.emit(); }
+    pub(crate) fn found(&mut self, n: usize) { self.ev.detections += n; }
+    pub(crate) fn error(&mut self, c: &Catalog, recording: i64, e: &str) -> Result<(), String> {
+        self.ev.errors += 1;
+        runs::job_error(c, self.ev.job_id, Some(recording), e).map_err(err)
+    }
+    /// One more recording is done; page and catalog hear of it twice a second.
+    pub(crate) fn step(&mut self, c: &Catalog, name: Option<String>) -> Result<(), String> {
+        self.ev.done += 1;
+        self.ev.current = name;
+        if self.last.elapsed() > Duration::from_millis(500) {
+            self.last = Instant::now();
+            runs::set_job(c, self.ev.job_id, "running", self.ev.done as f64 / self.ev.total.max(1) as f64).map_err(err)?;
+            self.emit();
+        }
+        Ok(())
+    }
+    fn end(mut self, c: &Catalog, finished: bool) -> Result<(), String> {
+        let part = if finished { 1.0 } else { self.ev.done as f64 / self.ev.total.max(1) as f64 };
+        self.ev.status = if finished { "done" } else { "cancelled" }.into();
+        self.ev.current = None;
+        runs::set_job(c, self.ev.job_id, &self.ev.status, part).map_err(err)?;
+        self.emit();
+        Ok(())
+    }
 }
 
 /// Queue "BirdNET on view": the ids matching `filter` now; `label` names the view in the list.
@@ -140,15 +189,23 @@ pub async fn jobs_birdnet_start(
     app: tauri::AppHandle, cat_state: tauri::State<'_, CatalogState>, jobs: tauri::State<'_, JobsState>,
     project_root: String, filter: Filter, label: String, params: BirdnetParams,
 ) -> Result<i64, String> {
+    let params = serde_json::to_string(&params).map_err(err)?;
+    queue(app, &cat_state, &jobs, project_root, &filter, label, "birdnet", &params)
+}
+
+/// Put a task on the recordings that match `filter` now into the queue.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn queue(app: tauri::AppHandle, cat_state: &CatalogState, jobs: &JobsState, project_root: String, filter: &Filter,
+    label: String, kind: &str, params: &str) -> Result<i64, String> {
     let cat = cat_state.get(&project_root)?;
     let id = {
         let c = cat.lock().map_err(err)?;
-        let ids = aw_catalog::query::ids(&c, &filter).map_err(err)?;
+        let ids = aw_catalog::query::ids(&c, filter).map_err(err)?;
         if ids.is_empty() { return Err("the view has no recordings".into()); }
         let target = serde_json::to_string(&Target { label, ids }).map_err(err)?;
-        runs::create_job(&c, "birdnet", &target, &serde_json::to_string(&params).map_err(err)?).map_err(err)?
+        runs::create_job(&c, kind, &target, params).map_err(err)?
     };
-    kick(app, cat, &jobs, project_root);
+    kick(app, cat, jobs, project_root);
     Ok(id)
 }
 
@@ -199,7 +256,8 @@ pub async fn jobs_cancel(app: tauri::AppHandle, cat_state: tauri::State<'_, Cata
     let c = cat.lock().map_err(err)?;
     if runs::job(&c, id).map_err(err)?.is_some_and(|j| j.status == "queued") {
         runs::set_job(&c, id, "cancelled", 0.0).map_err(err)?;
-        let _ = app.emit(JOBS_EVENT, JobEvent { project_root, job_id: id, status: "cancelled".into(), ..Default::default() });
+        let kind = runs::job(&c, id).map_err(err)?.map(|j| j.kind).unwrap_or_default();
+        let _ = app.emit(JOBS_EVENT, JobEvent { project_root, job_id: id, kind, status: "cancelled".into(), ..Default::default() });
     }
     Ok(())
 }
@@ -231,11 +289,14 @@ fn kick(app: tauri::AppHandle, cat: Arc<Mutex<Catalog>>, jobs: &JobsState, proje
     tauri::async_runtime::spawn_blocking(move || {
         let mut model: Option<aw_birdnet::BirdNet> = None;
         while let Some((project_root, cat, job)) = claim(&runner, &cancel) {
-            let r = run_birdnet_job(&app, &cat, &project_root, &job, &mut model, &cancel);
+            let r = match job.kind.as_str() {
+                "birdnet" => run_birdnet_job(&app, &cat, &project_root, &job, &mut model, &cancel),
+                kind => run_analysis_job(&app, &cat, &project_root, &job, kind, &cancel),
+            };
             if let Err(e) = r {
                 eprintln!("[jobs] job {} failed: {e}", job.id);
                 if let Ok(c) = cat.lock() { let _ = runs::set_job(&c, job.id, "failed", job.progress); }
-                let _ = app.emit(JOBS_EVENT, JobEvent { project_root: project_root.clone(), job_id: job.id,
+                let _ = app.emit(JOBS_EVENT, JobEvent { project_root: project_root.clone(), job_id: job.id, kind: job.kind.clone(),
                     status: "failed".into(), error: Some(e), ..Default::default() });
             }
             if let Ok(mut r) = runner.lock() { r.current = None; }
@@ -263,11 +324,18 @@ fn claim(runner: &Mutex<Runner>, cancel: &AtomicBool) -> Option<(String, Arc<Mut
     None
 }
 
+fn run_analysis_job(app: &tauri::AppHandle, cat: &Arc<Mutex<Catalog>>, project_root: &str, job: &runs::JobInfo, kind: &str, cancel: &Arc<AtomicBool>) -> Result<(), String> {
+    let target: Target = serde_json::from_str(&job.target_json).map_err(err)?;
+    let mut p = Progress::new(app, project_root, job, target.ids.len(), cancel);
+    let finished = crate::analysis::run(kind, job.params_json.as_deref().unwrap_or("{}"), cat, &target.ids, &mut p)?;
+    p.end(&*cat.lock().map_err(err)?, finished)
+}
+
 fn run_birdnet_job(app: &tauri::AppHandle, cat: &Arc<Mutex<Catalog>>, project_root: &str, job: &runs::JobInfo,
     model: &mut Option<aw_birdnet::BirdNet>, cancel: &AtomicBool) -> Result<(), String> {
     let params: BirdnetParams = serde_json::from_str(job.params_json.as_deref().unwrap_or("{}")).map_err(err)?;
     let target: Target = serde_json::from_str(&job.target_json).map_err(err)?;
-    let mut ev = JobEvent { project_root: project_root.into(), job_id: job.id, status: "running".into(), total: target.ids.len(), ..Default::default() };
+    let mut ev = JobEvent { project_root: project_root.into(), job_id: job.id, kind: job.kind.clone(), status: "running".into(), total: target.ids.len(), ..Default::default() };
     if model.is_none() {
         ev.current = Some("loading BirdNET…".into());
         let _ = app.emit(JOBS_EVENT, ev.clone());

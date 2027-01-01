@@ -146,17 +146,13 @@ pub fn render(path: &Path, spec: ThumbSpec) -> std::io::Result<(Vec<u8>, f64)> {
     image(&cols, sr, spec)
 }
 
-/// Spectrogram of the window `start_s..end_s` of a file (e.g. a similarity hit): every column keeps the
-/// loudest value per bin of its time span; same scaling as the recording thumbnails. Not cached.
-pub fn render_window(path: &Path, start_s: f64, end_s: f64, spec: ThumbSpec) -> std::io::Result<(Vec<u8>, f64)> {
-    let spec = spec.clamp();
+/// Mono samples of the window `start_s..end_s` of a file (shorter at the end of the file) and its sample rate.
+pub(crate) fn read_window(path: &Path, start_s: f64, end_s: f64) -> std::io::Result<(Vec<f32>, u32)> {
     let mut src = Source::open(path)?;
     let sr = src.sample_rate as f64;
     let from = (start_s.max(0.0) * sr) as u64;
     let want = (((end_s - start_s).max(0.05)) * sr) as usize;
     let mut at = src.seek_accurate(from)?;
-    let window: Vec<f32> = (0..NFFT).map(|i| 0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / NFFT as f32).cos()).collect();
-    let mut fft = Fft::new(NFFT);
     let mut buf: Vec<f32> = Vec::with_capacity(want);
     while buf.len() < want {
         let Some(chunk) = src.next_samples()? else { break };
@@ -166,6 +162,17 @@ pub fn render_window(path: &Path, start_s: f64, end_s: f64, spec: ThumbSpec) -> 
         buf.extend_from_slice(&chunk[skip..]);
     }
     buf.truncate(want);
+    Ok((buf, src.sample_rate))
+}
+
+/// Spectrogram of the window `start_s..end_s` of a file (e.g. a similarity hit): every column keeps the
+/// loudest value per bin of its time span; same scaling as the recording thumbnails. Not cached.
+pub fn render_window(path: &Path, start_s: f64, end_s: f64, spec: ThumbSpec) -> std::io::Result<(Vec<u8>, f64)> {
+    let spec = spec.clamp();
+    let (mut buf, rate) = read_window(path, start_s, end_s)?;
+    let sr = rate as f64;
+    let window: Vec<f32> = (0..NFFT).map(|i| 0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / NFFT as f32).cos()).collect();
+    let mut fft = Fft::new(NFFT);
     // Half-overlapping frames: a 5 s window at 48 kHz gives ~940 spectra.
     let hop = NFFT / 2;
     let mut frames = Vec::new();
@@ -256,16 +263,19 @@ fn max_of(frames: &[Vec<f32>]) -> Vec<f32> {
 
 // ── Decoding (symphonia), mono f32 ───────────────────────────────────────
 
-struct Source {
+pub(crate) struct Source {
     format: Box<dyn symphonia::core::formats::FormatReader>,
     decoder: Box<dyn symphonia::core::codecs::Decoder>,
     track_id: u32,
-    sample_rate: u32,
-    frames: Option<u64>,
+    pub(crate) sample_rate: u32,
+    pub(crate) channels: Option<usize>,
+    pub(crate) frames: Option<u64>,
+    /// Timestamps of the container per audio frame: 1 in WAV or FLAC, often not in MP4.
+    ticks: f64,
 }
 
 impl Source {
-    fn open(path: &Path) -> std::io::Result<Self> {
+    pub(crate) fn open(path: &Path) -> std::io::Result<Self> {
         use symphonia::core::{codecs::DecoderOptions, formats::FormatOptions, io::MediaSourceStream, meta::MetadataOptions, probe::Hint};
         let e = |x: symphonia::core::errors::Error| std::io::Error::other(x.to_string());
         let mss = MediaSourceStream::new(Box::new(File::open(path)?), Default::default());
@@ -277,29 +287,37 @@ impl Source {
         let track = format.default_track().ok_or_else(|| std::io::Error::other("no audio track"))?;
         let p = track.codec_params.clone();
         let decoder = symphonia::default::get_codecs().make(&p, &DecoderOptions::default()).map_err(e)?;
-        Ok(Self { track_id: track.id, sample_rate: p.sample_rate.unwrap_or(48_000), frames: p.n_frames, format, decoder })
+        let sample_rate = p.sample_rate.unwrap_or(48_000);
+        let ticks = p.time_base.map_or(1.0, |t| t.denom as f64 / t.numer as f64 / sample_rate as f64);
+        let ticks = if ticks.is_finite() && ticks > 0.0 { ticks } else { 1.0 };
+        Ok(Self { track_id: track.id, sample_rate, channels: p.channels.map(|c| c.count()), frames: p.n_frames.map(|n| (n as f64 / ticks).round() as u64), ticks, format, decoder })
     }
 
     fn seek(&mut self, frame: u64) -> std::io::Result<()> {
         use symphonia::core::formats::{SeekMode, SeekTo};
-        self.format.seek(SeekMode::Coarse, SeekTo::TimeStamp { ts: frame, track_id: self.track_id })
+        self.format.seek(SeekMode::Coarse, SeekTo::TimeStamp { ts: (frame as f64 * self.ticks) as u64, track_id: self.track_id })
             .map_err(|x| std::io::Error::other(x.to_string()))?;
         self.decoder.reset();
         Ok(())
     }
 
     /// Seek to `frame` (or a little before); returns where decoding now starts.
-    fn seek_accurate(&mut self, frame: u64) -> std::io::Result<u64> {
+    pub(crate) fn seek_accurate(&mut self, frame: u64) -> std::io::Result<u64> {
         use symphonia::core::formats::{SeekMode, SeekTo};
         if frame == 0 { return Ok(0); }
-        let to = self.format.seek(SeekMode::Accurate, SeekTo::TimeStamp { ts: frame, track_id: self.track_id })
+        let to = self.format.seek(SeekMode::Accurate, SeekTo::TimeStamp { ts: (frame as f64 * self.ticks) as u64, track_id: self.track_id })
             .map_err(|x| std::io::Error::other(x.to_string()))?;
         self.decoder.reset();
-        Ok(to.actual_ts)
+        Ok((to.actual_ts as f64 / self.ticks).round() as u64)
     }
 
     /// Next decoded packet mixed to mono; `None` at the end of the stream.
     fn next_samples(&mut self) -> std::io::Result<Option<Vec<f32>>> {
+        Ok(self.next_interleaved()?.map(|(s, ch)| s.chunks_exact(ch).map(|f| f.iter().sum::<f32>() / ch as f32).collect()))
+    }
+
+    /// Next decoded packet as it is (samples of all channels in turn, number of channels).
+    pub(crate) fn next_interleaved(&mut self) -> std::io::Result<Option<(Vec<f32>, usize)>> {
         use symphonia::core::{audio::SampleBuffer, errors::Error};
         loop {
             let packet = match self.format.next_packet() {
@@ -318,8 +336,7 @@ impl Source {
             let ch = spec.channels.count().max(1);
             let mut sb = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
             sb.copy_interleaved_ref(decoded);
-            let s = sb.samples();
-            return Ok(Some(s.chunks_exact(ch).map(|f| f.iter().sum::<f32>() / ch as f32).collect()));
+            return Ok(Some((sb.samples().to_vec(), ch)));
         }
     }
 }
@@ -368,11 +385,11 @@ impl Fft {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// 16-bit mono WAV: `tone(t)` gives the frequency (Hz) at second t, or None for silence.
-    fn wav(path: &Path, sr: u32, secs: f64, tone: impl Fn(f64) -> Option<f64>) {
+    pub(crate) fn wav(path: &Path, sr: u32, secs: f64, tone: impl Fn(f64) -> Option<f64>) {
         let n = (sr as f64 * secs) as u32;
         let mut b = Vec::new();
         b.extend(b"RIFF"); b.extend((36 + n * 2).to_le_bytes()); b.extend(b"WAVEfmt ");
@@ -395,9 +412,9 @@ mod tests {
     }
 
     /// Temp folder removed when the test ends (also when an assertion fails).
-    struct TempDir(std::path::PathBuf);
+    pub(crate) struct TempDir(pub(crate) std::path::PathBuf);
     impl TempDir {
-        fn new(tag: &str) -> Self {
+        pub(crate) fn new(tag: &str) -> Self {
             let d = std::env::temp_dir().join(format!("aw-thumb-{tag}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&d);
             std::fs::create_dir_all(&d).unwrap();

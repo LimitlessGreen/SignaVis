@@ -90,3 +90,26 @@ test('acquireTabLock: owner, second tab, no Locks API', async () => {
     assert.equal(await acquireTabLock('a', locks), false);
     assert.equal(await acquireTabLock('a', null), true);
 });
+
+test('a build that reports changes itself does not leave the project unsaved', async () => {
+    const timers = fakeTimers();
+    const statuses = [];
+    let saves = 0, duringSave = () => {};
+    const saver = new ProjectAutosaver({
+        store: { saveProject: async () => { saves++; duringSave(); } },
+        build: () => { saver.schedule(); return {}; },
+        onStatus: (s) => statuses.push(s),
+        setTimer: timers.setTimer, clearTimer: timers.clearTimer,
+    });
+    saver.schedule();
+    await saver.flush();
+    assert.equal(saver.hasUnsavedChanges, false);
+    assert.equal(timers.count, 0);
+    assert.equal(statuses.at(-1), 'saved');
+    // A real edit while the project is written still needs a save.
+    duringSave = () => { duringSave = () => {}; saver.schedule(); };
+    saver.schedule();
+    await saver.flush();
+    assert.equal(saver.hasUnsavedChanges, true);
+    assert.equal(saves, 2);
+});

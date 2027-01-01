@@ -2,23 +2,62 @@
 // one dock layout (dockview-core) per space. The dockview stylesheet itself
 // is src/styles/vendor/dockview.css, loaded with the spaces chunk.
 
-// ── Tabs in the top bar ──────────────────────────────────────────────
-.spaces-tabs {
-  display: flex; align-items: stretch; align-self: stretch;
-  gap: 2px; margin: 0 6px;
-}
+// ── Pages: in the middle of the status bar, as in an editing suite ───
+.page-bar { grid-column: 2; display: flex; align-self: stretch; }
+.spaces-tabs { display: flex; align-items: stretch; gap: 2px; }
 .spaces-tab {
-  display: inline-flex; align-items: center; gap: 6px;
-  padding: 0 12px;
-  border: 0; border-bottom: 2px solid transparent;
+  display: inline-flex; align-items: center; gap: 7px;
+  padding: 0 14px;
+  border: 0; border-top: 2px solid transparent;
   background: none; color: var(--color-text-secondary);
-  font: inherit; font-size: 13px; font-weight: 600;
+  font: inherit; font-size: 12.5px; font-weight: 600;
   cursor: pointer;
-  svg { width: 15px; height: 15px; }
+  svg { width: 16px; height: 16px; }
   &:hover { color: var(--color-text-primary); background: var(--color-accent-faint); }
-  &.is-active { color: var(--color-text-primary); border-bottom-color: var(--color-accent); }
+  &.is-active { color: var(--color-text-primary); border-top-color: var(--color-accent); background: var(--color-accent-faint);
+    svg { color: var(--color-accent); } }
   &:focus-visible { outline: 2px solid var(--color-accent); outline-offset: -2px; }
   &[hidden] { display: none; }
+}
+body.lite-top-menus {
+  --statusbar-height: 38px;
+  .app-footer {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); font-size: 11.5px;
+    > .statusbar-section { border-right: 0; grid-row: 1; }
+    > .statusbar-section:has(#selectionMeta) { grid-column: 1; min-width: 0; .statusbar-label { overflow: hidden; text-overflow: ellipsis; } }
+    > .statusbar-section:has(#taxonomyMeta) { grid-column: 3; justify-self: end; }
+    > .page-bar { grid-row: 1; }
+    > .statusbar-spacer { display: none; }
+  }
+}
+@media (max-width: 1000px) { .page-bar .spaces-tab { padding: 0 9px; } }
+
+// ── Menu bar (ui/components/menu-bar) ────────────────────────────────
+.menu-bar { display: flex; align-items: stretch; align-self: stretch; margin-left: 2px; }
+.menu-bar-item {
+  display: inline-flex; align-items: center; padding: 0 9px; margin: 6px 0; border: 0; border-radius: 4px;
+  background: none; color: var(--color-text-primary); font: inherit; font-size: 12.5px; cursor: default; white-space: nowrap;
+  u { text-decoration: none; }
+  &:hover { background: var(--color-bg-tertiary); }
+  &.is-open { background: var(--color-accent); color: var(--color-bg-primary); }
+  &:focus-visible { outline: 2px solid var(--color-accent); outline-offset: -2px; }
+}
+.menu-bar.has-keys .menu-bar-item u { text-decoration: underline; text-underline-offset: 2px; }
+.ctx-menu--bar {
+  min-width: 220px; max-height: calc(100vh - 60px); overflow-y: auto;
+  .ctx-item { position: relative; padding: 5px 12px 5px 28px; font-size: 12.5px; }
+  .ctx-item:focus { outline: none; }   // the highlighted row is the focus
+  .ctx-item.ctx-item--active, .ctx-item.ctx-item--open { background: var(--color-accent-faint); }
+  .ctx-heading { padding-left: 28px; }
+  // on / off as a check mark in front, not as a switch
+  .ctx-item-switch { display: none; &.is-on { display: block; position: absolute; left: 10px; top: 50%; width: 5px; height: 9px; margin: -7px 0 0 2px;
+    border: solid var(--color-accent); border-width: 0 2px 2px 0; border-radius: 0; background: none; transform: rotate(45deg); &::after { display: none; } } }
+  .ctx-item-hint { margin-left: 28px; }
+}
+// One row: logo, menus | project | tasks, search, columns, settings. Help is a menu.
+body.lite-top-menus .topbar {
+  .brand-title, .tb-help-btn, .file-label, .topbar-left > .tb-sep { display: none; }
+  .topbar-left { gap: 4px; min-width: 0; }
 }
 
 // ── Spaces area (takes the place of #workspace in .app) ─────────────
@@ -36,6 +75,7 @@
   width: 100%; height: 100%;
   display: flex; min-height: 0; min-width: 0; overflow: hidden;
   background: var(--color-bg-primary);
+  > * { flex: 1 1 auto; min-width: 0; }   // a panel's content fills its panel
   > .workspace { flex: 1; height: 100%; }
 }
 .space-panel--missing { align-items: center; justify-content: center; color: var(--color-text-secondary); }
@@ -63,13 +103,22 @@
 .lib-part--recordings .lib-head {
   gap: 8px; padding: 4px 10px; white-space: nowrap;
   .lib-stats { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-  .lib-spacer { display: none; }
-  .lib-viewswitch button { white-space: nowrap; }
-  // Map and statistics are panels of their own here.
-  [data-act="open-map"], [data-act="open-stats"] { display: none; }
+  .lib-spacer { flex: 1; }
+  &:has(.lib-stats.is-message) .lib-spacer { display: none; }
+  .lib-viewswitch button, .lib-seg button { white-space: nowrap; padding-inline: 8px; }
+  .lib-seg-label { display: none; }
+  .lib-zoom { display: inline-flex; input { width: 76px; } }
+  // Map and statistics are panels of their own here; sites and checksums are under ⋯.
+  [data-act="open-map"], [data-act="open-stats"], [data-act="open-entities"] { display: none; }
+  .lib-more { min-width: 28px; font-size: 15px; line-height: 1; }
   // The view bar above the spaces shows the count; the line stays for messages (errors, analysis).
   .lib-stats:not(.is-message) { display: none; }
 }
+
+.lib-part--recordings { container-type: inline-size; }
+// Table | Tiles, range, size, ⋯ and Add fit one line: first a shorter button, then without the size.
+@container (max-width: 690px) { .lib-part--recordings .lib-head .lib-add-long { display: none; } }
+@container (max-width: 540px) { .lib-part--recordings .lib-head .lib-zoom { display: none; } }
 
 // ── Dock theme: dockview variables on the SignaVis tokens ───────────
 .dockview-theme-signavis {
@@ -119,8 +168,11 @@
   --dv-paneview-header-border-color: var(--color-border);
 
   .dv-tab { font-weight: 600; }
-  // Step 1: every panel is part of its space; closing one would leave it unreachable.
-  .dv-tab .dv-default-tab .dv-default-tab-action { display: none; }
+  // × on hover; View › Panels opens a closed panel again. The panel a space is about stays (is-main).
+  .dv-tab .dv-default-tab .dv-default-tab-action { width: 16px; margin-left: 4px; margin-right: -6px; padding: 2px; border-radius: 3px; opacity: 0;
+    svg { width: 9px; height: 9px; } }
+  .dv-tab:hover .dv-default-tab-action, .dv-tab:focus-within .dv-default-tab-action { opacity: .75; &:hover { opacity: 1; } }
+  .dv-tab.is-main .dv-default-tab-action { display: none; }
   .dv-groupview { border: 1px solid var(--color-border); border-radius: 6px; overflow: hidden; }
 }
 
@@ -135,6 +187,14 @@
   &.is-loading .view-bar-count { opacity: .6; }
   svg { width: 14px; height: 14px; flex: none; }
 }
+// Annotate: the room belongs to the spectrogram; the bar only shows when a filter narrows the list.
+.spaces-host[data-space="annotate"] > .view-bar:not(.is-filtered) { display: none; }
+// Columns left / right of the main panel on and off (top bar).
+.top-side-btn { padding: 4px 6px; svg { width: 16px; height: 16px; }
+  &[aria-pressed="false"] { color: var(--color-text-secondary); opacity: .7; }
+  &[hidden] { display: none; } }
+// File name, length and sample rate are in the editor head and in Properties; the row stays for the channel choice.
+body.lite-editor-chrome .daw-shell > .statusbar:not(:has(.statusbar-channel-select:not([hidden]))) { display: none; }
 .view-bar-title { display: inline-flex; align-items: center; gap: 6px; color: var(--color-text-secondary); font-weight: 600; }
 .view-bar-chips { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .view-chip-field { color: var(--color-text-secondary); margin-right: 2px; }
@@ -152,8 +212,9 @@
   button { border: 0; background: none; color: inherit; cursor: pointer; padding: 0 2px; font-size: 14px; }
 }
 .view-bar-save, .view-bar-run { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
-// The recordings panel shows no chips of its own then; in table mode its bar row would be empty.
-.lib-part--recordings:not(.lib--tiles) .lib-tilebar { display: none; }
+// The recordings panel shows no chips of its own then, and its tile settings are in the header line.
+.lib-part--recordings .lib-tilebar { display: none; }
+.lib-part--recordings:not(.lib--tiles) { .lib-seg, .lib-zoom { display: none; } }
 
 // Former sidebar tabs as Annotate panels (Labels, Analyse, Properties, …): fill the panel, scroll inside.
 .space-side { flex: 1; min-width: 0; height: 100%; }
@@ -242,10 +303,9 @@ body.lite-top-menus .topbar-settings,
 body.lite-top-menus #themeToggleBtn,
 body.lite-top-menus .topbar-right > .tb-sep { display: none; }
 .top-project-btn {
-  display: inline-flex; align-items: center; gap: 6px; align-self: center;
-  max-width: 280px; height: 28px; padding: 0 10px; margin-left: 6px;
+  display: inline-flex; align-items: center; gap: 6px; align-self: center; flex: 0 1 auto; min-width: 60px;
+  max-width: 280px; height: 28px; padding: 0 10px;
   font-size: 13px; white-space: nowrap;
-  .top-project-caption { color: var(--color-text-secondary); }
   strong { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 }
 .top-settings-btn svg { width: 15px; height: 15px; }
@@ -258,6 +318,7 @@ body.lite-top-menus .topbar-right > .tb-sep { display: none; }
 // ── Suggestions panel + review strip (Annotate v2, mockup B4/B6) ──
 $sugg-ok: #3fb26f; $sugg-no: #e0566b; $sugg-maybe: #e7a33a;
 .sugg-panel { display: flex; flex-direction: column; height: 100%; min-height: 0; font-size: 12.5px; }
+.sugg-run { align-self: flex-start; margin: 0 16px; }
 .sugg-empty { padding: 16px; color: var(--color-text-secondary); }
 .sugg-head { padding: 8px 10px; border-bottom: 1px solid var(--color-border); display: flex; flex-direction: column; gap: 6px; }
 .sugg-row { display: flex; align-items: center; gap: 10px; }
@@ -402,5 +463,27 @@ body.lite-editor-chrome .main-area { container-type: inline-size; }
   &.on { background: rgba(56,189,248,.14); border-color: rgba(56,189,248,.5); color: #7dd3fc; } }
 .rcmp-foot { display: flex; align-items: center; gap: 10px; padding: 0 12px; border-top: 1px solid var(--color-border); background: var(--color-bg-surface); }
 .rcmp-foot-r { margin-left: auto; display: flex; gap: 8px; }
-.spaces-tab-badge { font-style: normal; font-size: 10.5px; font-weight: 700; margin-left: 6px; padding: 1px 6px; border-radius: 8px;
+.spaces-tab-badge { font-style: normal; white-space: nowrap; font-size: 10.5px; font-weight: 700; margin-left: 6px; padding: 1px 6px; border-radius: 8px;
   background: rgba(245,158,11,.18); color: #e7a33a; }
+
+// Checkboxes: WebKitGTK draws an unchecked box as a white square, which reads as checked on dark panels.
+body.lite-top-menus input[type="checkbox"]:not(.switch):not([role="switch"]) {
+  appearance: none; flex: none; width: 14px; height: 14px; margin: 0; border-radius: 3px; cursor: pointer; vertical-align: -2px;
+  border: 1.5px solid var(--color-text-secondary); background: transparent center / 10px no-repeat;
+  &:checked { border-color: var(--pill, var(--color-accent)); background-color: var(--pill, var(--color-accent));
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%23062033' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m2 6.5 2.6 2.6L10 3.5'/%3E%3C/svg%3E"); }
+  &:indeterminate { border-color: var(--color-accent); background-color: var(--color-accent);
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' stroke='%23062033' stroke-width='2.4' stroke-linecap='round'%3E%3Cpath d='M2.5 6h7'/%3E%3C/svg%3E"); }
+  &:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 1px; }
+  &:disabled { opacity: .45; cursor: default; }
+}
+
+// Status bar: what concerns the work. Version and commit are on the start screen and under ? › About.
+body.lite-top-menus .app-footer { .statusbar-section:first-child, .statusbar-commit, .statusbar-updated, .statusbar-notice { display: none; } }
+
+// Notices stay clear of the bar at the bottom of the space: its buttons are what comes next.
+body:has(.spaces-host[data-space="review"]) .undo-toast { bottom: 108px; }
+body:has(.spaces-host[data-space="annotate"]) {
+  .undo-toast { bottom: 84px; }
+  .similar-review { bottom: 128px; }
+}

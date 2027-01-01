@@ -31,6 +31,9 @@ export interface ViewListOptions {
     openId: () => number | null;
 }
 
+/** Label of a review state: "started", as "open" means undecided in Review. */
+export const reviewLabel = (state: 'new' | 'open' | 'done'): string => (state === 'open' ? 'started' : state);
+
 export function reviewText(r: Pick<CatalogRow, 'review'>): 'new' | 'open' | 'done' {
     return r.review ?? 'new';
 }
@@ -60,17 +63,12 @@ export class ViewList {
             <span class="vl-pos" title="Open recording in the view"></span>
           </div>
           <div class="vl-progress" title="Recordings of the view marked done"><span class="vl-bar"><span></span></span><span class="vl-progress-text"></span></div>
-          <div class="vl-list" tabindex="0" aria-label="Recordings of the view"><div class="vl-spacer"></div><div class="vl-rows" role="list"></div></div>
-          <div class="vl-foot">
-            <button type="button" class="btn btn--sm btn--ghost" data-act="prev" title="Previous recording of the view (P)">‹ Prev</button>
-            <button type="button" class="btn btn--sm btn--ghost" data-act="next" title="Next recording of the view (N)">Next ›</button>
-            <button type="button" class="btn btn--sm vl-done" data-act="done" title="Mark the open recording done and go to the next (D)">Mark done ✓</button>
-          </div>`;
+          <div class="vl-list" tabindex="0" aria-label="Recordings of the view"><div class="vl-spacer"></div><div class="vl-rows" role="list"></div></div>`;
         this.el.addEventListener('click', (e) => this.#onClick(e));
         this.#q('.vl-list').addEventListener('scroll', () => this.#renderRows(), { passive: true });
         new ResizeObserver(() => this.#renderRows()).observe(this.el);
         this.#unsubscribe = view.subscribe((c) => this.#onView(c));
-        this.render();
+        this.#onView('rows');   // also finds the recording that is open already
     }
 
     dispose() { this.#unsubscribe(); this.el.remove(); }
@@ -104,14 +102,7 @@ export class ViewList {
         this.#q('.vl-bar > span').style.width = `${total ? Math.min(100, (done / total) * 100) : 0}%`;
         this.#q('.vl-progress-text').textContent = v.error ? v.error
             : this.#loadError ? `Could not load more: ${this.#loadError} (scroll or click to retry)`
-            : `done ${done.toLocaleString()} / ${total.toLocaleString()}${f?.reviewOpen ? ` · opened ${f.reviewOpen.toLocaleString()}` : ''}`;
-        const cur = this.#openRow();
-        const doneBtn = this.#q<HTMLButtonElement>('.vl-done');
-        doneBtn.disabled = !cur;
-        doneBtn.textContent = cur?.review === 'done' ? 'Done ✓ — undo' : 'Mark done ✓';
-        doneBtn.classList.toggle('is-done', cur?.review === 'done');
-        this.#q<HTMLButtonElement>('[data-act="prev"]').disabled = v.current <= 0;
-        this.#q<HTMLButtonElement>('[data-act="next"]').disabled = v.current >= total - 1;
+            : `done ${done.toLocaleString()} / ${total.toLocaleString()}${f?.reviewOpen ? ` · started ${f.reviewOpen.toLocaleString()}` : ''}`;
         this.#renderRows();
     }
 
@@ -135,7 +126,7 @@ export class ViewList {
             html.push(`<button type="button" class="vl-r${i === v.current ? ' is-cur' : ''}" role="listitem" data-i="${i}" ${top} title="${esc(r.path ?? '')}">
               <span class="vl-name">${esc(name)}</span>
               <span class="vl-sub">${esc(rowSub(r))}</span>
-              <span class="vl-state vl-state--${state}">${state}</span></button>`);
+              <span class="vl-state vl-state--${state}">${reviewLabel(state)}</span></button>`);
         }
         // Keyboard focus on a row survives the redraw (the rows are rebuilt).
         const focused = (document.activeElement as HTMLElement | null)?.closest?.<HTMLElement>('.vl-r[data-i]');
@@ -173,10 +164,6 @@ export class ViewList {
         }
         const row = t.closest<HTMLElement>('.vl-r[data-i]');
         if (row) { void this.#go(Number(row.dataset.i)); return; }
-        const act = t.closest<HTMLElement>('[data-act]')?.dataset.act;
-        if (act === 'next') void this.next();
-        else if (act === 'prev') void this.prev();
-        else if (act === 'done') void this.toggleDone();
     }
 
     async #go(i: number) {

@@ -120,9 +120,9 @@ export function openRunDialog(o: RunDialogOptions): Promise<BirdnetParams | null
         const dialog = el('div', 'app-modal app-dialog jobs-run');
         dialog.setAttribute('role', 'dialog');
         backdrop.append(dialog);
-        dialog.append(el('h3', 'modal-title', 'Run BirdNET on the view'));
+        dialog.append(el('h3', 'modal-title', `Run BirdNET on ${o.count.toLocaleString('en-US')} recording${o.count === 1 ? '' : 's'}`));
         dialog.append(el('p', 'app-dialog-text',
-            `${o.count.toLocaleString('en-US')} recording${o.count === 1 ? '' : 's'} (${o.label}). Runs in the background; recordings already analysed with the same settings are skipped.`));
+            `${o.label[0].toUpperCase()}${o.label.slice(1)}. It runs in the background; recordings already analysed with the same settings are skipped.`));
         const form = el('div', 'jobs-run-form');
         const mc = el('input', 'input');
         mc.type = 'number'; mc.min = '0.01'; mc.max = '1'; mc.step = '0.05'; mc.value = String(BIRDNET_DEFAULTS.minConfidence);
@@ -150,25 +150,26 @@ export function openRunDialog(o: RunDialogOptions): Promise<BirdnetParams | null
         actions.append(ok, cancel);
         dialog.append(actions);
         let done = false;
+        let busy = false;   // the model is being downloaded
         const finish = (v: BirdnetParams | null) => {
             if (done) return;
             done = true;
             manager.close(); manager.dispose(); backdrop.remove();
             resolve(v);
         };
-        const manager = new ModalManager({ backdrop, dialog, onClose: () => finish(null) } as any);
+        const manager = new ModalManager({ backdrop, dialog, onClose: () => { if (!busy) finish(null); } } as any);   // a stray click must not drop the run while the model loads
         cancel.onclick = () => finish(null);
         ok.onclick = async () => {
             const params = parseParams(mc.value, ov.value, geo.checked);
             if (!o.modelPresent) {
-                ok.disabled = true;
+                ok.disabled = busy = true;
                 try {
                     await o.download((file, frac) => {
                         status.textContent = `Downloading ${file}${frac != null ? ` · ${Math.round(frac * 100)} %` : ''}…`;
                     });
                 } catch (e) {
                     status.textContent = `Download failed: ${(e as Error)?.message || e}`;
-                    ok.disabled = false;
+                    ok.disabled = busy = false;
                     return;
                 }
             }

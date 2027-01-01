@@ -152,7 +152,7 @@ export class SelectionPanel {
           <div class="lib-row"><select class="field-select" data-k="ds-target" aria-label="Static dataset">
             ${this.#datasets.map((x) => `<option value="${x.id}"${x.id === this.#lastTarget ? ' selected' : ''}>${esc(x.name)}</option>`).join('')}</select>
             <button class="btn btn--sm btn--ghost" data-act="ds-add" title="Add ${esc(what)} to the chosen static dataset">Add</button></div>
-          ${active ? `<div class="lib-row"><button class="btn btn--sm btn--ghost" data-act="ds-remove" title="Take ${esc(what)} out of “${esc(active.name)}” (recordings stay in the library)">Remove from “${esc(active.name)}”</button></div>` : ''}`
+          ${active ? `<div class="lib-row"><button class="btn btn--sm btn--ghost" data-act="ds-remove" title="Take ${esc(what)} out of “${esc(active.name)}” (the recordings stay in the project)">Remove from “${esc(active.name)}”</button></div>` : ''}`
             : '<p class="lib-hint">No static dataset yet: “+ New” on the left starts one.</p>';
         return `<h4>Datasets</h4>${members}${controls}<p class="lib-hint${this.#dsResult?.bad ? ' lib-warn' : ''}" data-k="ds-result">${esc(this.#dsResult?.text ?? '')}</p>`;
     }

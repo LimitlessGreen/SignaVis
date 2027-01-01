@@ -3,12 +3,20 @@
 .rv5 { --rv-ok: #3fb26f; --rv-no: #e0566b; --rv-maybe: #e7a33a;
   display: flex; flex-direction: column; height: 100%; min-height: 0; font-size: 12.5px; color: var(--color-text-primary); }
 .rv5-empty { padding: 16px; color: var(--color-text-secondary); }
+.rv5-start { max-width: 460px; margin: auto; padding: 24px; display: grid; gap: 14px; justify-items: start;
+    .rv5-busy { color: var(--color-accent); font-variant-numeric: tabular-nums; }
+    h2 { margin: 0; font-size: 20px; font-weight: 650; }
+    p { margin: 0; line-height: 1.5; color: var(--color-text-secondary); }
+    ol { margin: 4px 0; padding: 0; list-style: none; display: grid; gap: 10px; }
+    li { display: grid; gap: 2px; padding-left: 12px; border-left: 2px solid var(--color-border); }
+    li b { font-size: 13px; }
+    li span { font-size: 12.5px; line-height: 1.45; color: var(--color-text-secondary); } }
 .rv5-muted { color: var(--color-text-secondary); font-size: 11px; line-height: 1.35; }
 
 // species
 .rv5-tool { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--color-border); font-size: 11px;
   color: var(--color-text-secondary); flex-wrap: wrap; }
-.rv5-viewn { padding: 2px 8px; border-radius: 4px; background: var(--color-surface-2, rgba(127,127,127,.12)); color: var(--color-text-primary); }
+.rv5-viewn { color: var(--color-text-secondary); }
 .rv5-run { flex: 1; min-width: 0; font-size: 11px; }
 .rv5-splist { flex: 1 1 0; overflow: auto; }
 .rv5-sprow { display: grid; grid-template-columns: 10px 1fr auto; gap: 8px; align-items: center; width: 100%; padding: 6px 10px;
@@ -36,7 +44,7 @@
 .rv5-th { position: absolute; top: -4px; bottom: 0; width: 2px; margin-left: -1px; background: var(--color-accent); }
 .rv5-hv { white-space: nowrap; b { color: var(--color-accent); font-family: var(--font-mono, monospace); } }
 .rv5-tiles { flex: 1 1 0; overflow: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px; padding: 8px 10px;
-  align-content: start; }
+  align-content: start; grid-auto-rows: max-content; }   // auto rows shrink to the panel height (tiles clip, so their minimum is 0)
 .rv5-tile { position: relative; border-radius: 4px; overflow: hidden; border: 2px solid transparent; background: #1d1033; cursor: pointer; user-select: none;
   canvas { display: block; width: 100%; height: 62px; }
   .tt { position: absolute; left: 3px; bottom: 2px; font: 700 9px var(--font-mono, monospace); color: #fff; background: rgba(0,0,0,.6); padding: 0 3px; border-radius: 2px;
@@ -50,6 +58,8 @@
   &.sel { border-color: var(--color-accent); opacity: 1;
     &::after { content: "✓"; position: absolute; top: 2px; left: 3px; width: 15px; height: 15px; border-radius: 3px; background: var(--color-accent);
       color: #062033; font-size: 10px; font-weight: 900; display: grid; place-items: center; } } }
+.rv5-playhead { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: #fff; box-shadow: 0 0 4px rgba(0,0,0,.8); pointer-events: none; }
+.rv5-auto[aria-pressed="true"] { color: var(--color-accent); border-color: var(--color-accent); }
 .rv5-act { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-top: 1px solid var(--color-border); flex-wrap: wrap; }
 .rv5-seln { color: var(--color-accent); font-weight: 700; }
 .rv5-hint { margin-left: auto; color: var(--color-text-secondary); font-size: 11px; }

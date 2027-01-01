@@ -39,10 +39,10 @@ export class ViewBar {
         this.el.setAttribute('role', 'toolbar');
         this.el.setAttribute('aria-label', 'Current view');
         this.el.innerHTML = `
-          <span class="view-bar-title">${Filter}<span>View</span></span>
+          <span class="view-bar-title">${Filter}<span>Filter</span></span>
           <div class="view-bar-chips"></div>
           <span class="view-bar-count" aria-live="polite"></span>
-          ${o.onRun ? `<button type="button" class="btn btn--sm view-bar-run" data-act="run" title="Run BirdNET on every recording of the view (in the background, only what is missing)">${Play}<span>Run BirdNET</span></button>` : ''}
+          ${o.onRun ? `<button type="button" class="btn btn--sm view-bar-run" data-act="run" title="Run BirdNET on every recording shown (in the background, only what is missing)">${Play}<span>Run BirdNET</span></button>` : ''}
           <button type="button" class="btn btn--sm view-bar-save" data-act="save">${Save}<span>Save as dataset</span></button>`;
         this.el.addEventListener('click', (e) => {
             const b = (e.target as HTMLElement).closest<HTMLElement>('[data-act]');
@@ -72,12 +72,13 @@ export class ViewBar {
         const chips = viewChips(v.filter, v.facets, v.datasets, valueColor, this.#o.className);
         // No catalog yet (nothing imported) and nothing filtered: no bar.
         this.el.hidden = !chips.length && (v.allTotal ?? 0) === 0 && !v.error;
+        this.el.classList.toggle('is-filtered', chips.length > 0 || !!v.error);
         this.el.querySelector('.view-bar-chips')!.innerHTML =
             chips.map((c) => `<span class="lib-chip view-chip" data-k="${c.kind}"${c.id != null ? ` data-id="${c.id}"` : ''}${c.color ? ` style="--pill:${c.color}"` : ''}>
                 <span class="view-chip-field">${esc(c.field)}</span>${esc(c.label)}
                 <button type="button" data-act="chip-clear" title="Remove this filter" aria-label="Remove ${esc(c.field)} ${esc(c.label)}">×</button></span>`).join('')
             + (chips.length > 1 ? '<span data-k="all"><button type="button" class="lib-chip lib-chip--reset" data-act="chip-clear">Reset</button></span>' : '')
-            + '<button type="button" class="view-bar-add" data-act="add" title="Filter by the fields (Browse)">+ Filter</button>';
+            + '<button type="button" class="view-bar-add" data-act="add" title="Filter by the fields (Browse)">+ Add</button>';
         const shown = v.facets?.total;
         const count = this.el.querySelector<HTMLElement>('.view-bar-count')!;
         const picked = v.pickedCount;

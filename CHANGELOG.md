@@ -9,6 +9,74 @@ All notable changes to this project will be documented in this file.
   recordings on a file server and queues BirdNET jobs, and workers on any number
   of machines that compute them with the same code and settings as SignaVis Lite.
   Used over HTTP for now; Lite cannot connect to it yet.
+- **Lite: menu bar inside the window** on Linux and Windows; panels can be closed,
+  maximised and kept as named layouts (menu View). The pages are at the bottom.
+- **Lite: hear what you decide.** Selecting a tile in Review plays it, Space plays
+  or stops, and A / X / U go straight on to the next open one, which plays too.
+  Decisions can be typed faster than they are stored; Ctrl Z takes them back one
+  by one. "Play on select" switches the automatic part off.
+- **Lite: listen in Browse.** Space opens a recording large and plays it, a click
+  on the spectrogram plays from there, a picked range plays on its own.
+
+- **Lite: start screen.** With nothing open, Lite shows the ways to begin and what
+  was open last (also under Project ▾ › Start screen, or Close project).
+- **Lite: from a folder to its recordings in three clicks.** A new project folder
+  opens in Browse with what was recognised in it and one button to import; it
+  used to end in an empty editor. An empty Browse shows the ways to add
+  recordings, the audio files lying in the project folder first.
+- **Lite: Review is there from the start**, says what it is for and starts
+  BirdNET; the finds appear when the run is done.
+- **Lite: hide the side columns** with the two buttons in the top bar, Ctrl B
+  (left) and Ctrl Alt B (right). Columns keep their width, also after a restart.
+
+### Changed
+- **Lite: the spectrogram gets the room.** Annotate opens with one column on the
+  right; analysis, similar sounds and display settings are folded away below it.
+  Saved panel layouts start over once.
+- **Lite: Annotate opens what is selected.** Pick a recording in Browse, go to
+  Annotate, and it is open; without a selection the first one is.
+- **Lite: after an analysis the Suggestions come to the front**, not the label
+  list; a recording without suggestions offers to run BirdNET right there.
+- **Lite: import form.** Result and Import button first; path patterns, profile and
+  folders to skip are folded away and open by themselves when files are not
+  recognised. "The folder names are the sites" for folders the pattern
+  recognition cannot tell. After the import, the recordings are shown.
+- **Lite: Browse starts with the spectrogram tiles**; the table is one click away
+  and stays if you chose it.
+- **Lite: large view in Browse**: the spectrogram takes the whole width, its
+  details stand below it.
+- **Lite: one toolbar in Browse** instead of two; sites & recorders and checksums
+  are under ⋯.
+- **Lite: one menu bar** on Linux and Windows: the window's own replaces the
+  system's bright strip, the shortcuts stay the same. A folder project no longer
+  offers "New session…", which deleted its labels: use Close project.
+- **Lite: map.** Dark in the dark theme; without positions it says so instead of
+  showing Central Europe.
+- **Lite: a quiet start.** No setup wizard, tip of the day, beta notice or update
+  dialog over the window any more: author details are asked for before the first
+  upload, an update shows as a button in the top bar, the rest is on the start
+  screen. Lite starts in the dark theme unless you chose one.
+- **Lite: shortcuts belong to the space shown.** In Browse and Review, Space and
+  the other editor keys no longer act on the hidden editor.
+- **Lite: files are read without being asked** when an import was interrupted;
+  durations appear as soon as they are known.
+
+- **Lite: suggestion tiles** look like those in Browse and Review (steady noise
+  removed), so the call stands out.
+- **Lite: names.** The filter bar is called Filter, the list in Annotate
+  Recordings; the status bar no longer shows version and commit (see ? › About).
+
+### Fixed
+- **Lite: side columns** lost 2 to 3 px on every start.
+- **Lite: dialogs in Browse** are no longer covered by the map.
+- **Rejected in Review, accepted in Annotate**: a rejected window next to open
+  ones of the same species was joined with them and could be accepted along with
+  them. It now stands on its own there.
+- **Lite: the Undo notice** no longer covers the buttons for the next decision.
+- **Lite: checkboxes in Browse** looked ticked when they were not.
+- **Project saved over and over**: with a recording open, every save marked the
+  project as changed again, so it was written about once a second and showed
+  "Unsaved changes…" all the time.
 
 ## [1.4.8] - 2026-12-08
 

@@ -41,6 +41,8 @@ export interface MapDialogOptions {
     onSpecies?: (cls: string, runId: number | null, minScore: number) => void;
     /** Positions changed (track import/delete). */
     onChanged: () => void;
+    /** Open "Sites & recorders" (offered while there are no positions). */
+    onSites?: () => void;
     /** Placed in a panel (Lite spaces): map only, area and tracks behind small buttons on it. */
     panel?: boolean;
     /** Area filter in force, drawn as a dashed rectangle. */
@@ -151,7 +153,7 @@ export class MapDialog {
         if (this.#disposed) return;   // closed while Leaflet was loading
         const L = (window as any).L;
         const canvas = this.el.querySelector<HTMLElement>('.lib-map-canvas')!;
-        this.#map = L.map(canvas, { zoomControl: true, preferCanvas: true }).setView([51, 10], 5);
+        this.#map = L.map(canvas, { zoomControl: true, preferCanvas: true }).setView([20, 0], 1);   // the world until there are positions to fit
         L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
             maxZoom: 19, attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
         }).addTo(this.#map);
@@ -174,6 +176,7 @@ export class MapDialog {
     /** Follow a new library filter (panel): points again, area rectangle redrawn. */
     setFilter(filter: CatalogFilter, area: [number, number, number, number] | null, devices?: FacetValue[]) {
         this.#o = { ...this.#o, filter };
+        this.#anyDets = false;
         this.#area = area;
         if (devices) this.#setDevices(devices);
         this.#drawArea();
@@ -250,6 +253,7 @@ export class MapDialog {
              <span class="lib-dot" style="background:#e4572e"></span> ${d.withOwnPosition.toLocaleString()} with own position ·
              ${d.withoutPosition.toLocaleString()} without position`;
         this.el.querySelector<HTMLElement>('[data-act="no-pos"]')!.hidden = !d.withoutPosition;
+        this.#syncHint();
         if (!this.#fitted) {
             const pts: [number, number][] = [...d.sites.map((s) => [s.lat, s.lon] as [number, number]), ...d.cells.map((c) => [c.lat, c.lon] as [number, number])];
             if (pts.length) {
@@ -259,6 +263,32 @@ export class MapDialog {
         }
     }
 
+    /** Detections of this filter with a position, at any minimum score asked for so far. */
+    #anyDets = false;
+
+    /** "No positions yet": only when neither recordings nor detections nor a track have any. */
+    #syncHint() {
+        const d = this.#data;
+        if (!d || !this.#map) return;
+        const none = !d.sites.length && !d.withOwnPosition && !this.#anyDets && !this.#tracks.length;
+        let hint = this.el.querySelector<HTMLElement>('.lib-map-empty');
+        if (none && !hint) {
+            hint = document.createElement('div');
+            hint.className = 'lib-map-empty';
+            hint.innerHTML = '<b>No positions yet</b><span>Give the sites coordinates, or add a GPS track under “Birds & tracks”.</span>';
+            if (this.#o.onSites) {
+                const b = document.createElement('button');
+                b.type = 'button';
+                b.className = 'btn btn--sm';
+                b.textContent = 'Sites & recorders…';
+                b.addEventListener('click', () => this.#o.onSites!());
+                hint.appendChild(b);
+            }
+            this.#map.getContainer().parentElement!.appendChild(hint);
+        }
+        if (hint) hint.hidden = !none;
+    }
+
     async #loadTracks() {
         const L = (window as any).L;
         const gen = ++this.#trackGen;
@@ -266,6 +296,7 @@ export class MapDialog {
         try { tracks = await catalogApi.tracks(this.#o.projectRoot); } catch { tracks = []; }
         if (gen !== this.#trackGen) return;   // a newer refresh (e.g. after a delete) owns the list
         this.#tracks = tracks;
+        this.#syncHint();
         this.#layers?.tracks.clearLayers();
         const host = this.el.querySelector<HTMLElement>('[data-k="tracks"]')!;
         host.innerHTML = this.#tracks.length ? `<table class="lib-table lib-table--compact"><tbody>${this.#tracks.map((t, i) => `
@@ -397,6 +428,8 @@ export class MapDialog {
         if (gen !== this.#detGen || this.#disposed) return;
         const first = !this.#dets;
         this.#dets = d;
+        this.#anyDets ||= d.detections.length > 0;
+        this.#syncHint();
         this.#colors = speciesColors(d.classes);
         // First load: the view also takes in where birds were heard (a walk is wider than its recordings' positions).
         const L = (window as any).L;

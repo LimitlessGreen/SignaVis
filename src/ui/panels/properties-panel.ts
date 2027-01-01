@@ -523,7 +523,7 @@ export class PropertiesPanel {
       if (label === 'Review') {
         const st = document.createElement('span');
         st.className = `vl-state vl-state--${value}`;
-        st.textContent = value;
+        st.textContent = value === 'open' ? 'started' : value;   // as in the list (reviewLabel)
         dd.appendChild(st);
       } else {
         dd.textContent = value || '—';

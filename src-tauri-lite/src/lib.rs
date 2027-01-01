@@ -10,6 +10,8 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 mod agile;
+mod analysis;
+mod export;
 mod catalog;
 mod data_cache;
 mod drop_server;
@@ -137,6 +139,7 @@ pub fn run() {
             project_fs::save_user_file,
             launch::take_launch_requests,
             menu::set_recent_items,
+            menu::menu_action,
             menu::quit_cancelled,
             data_cache::prefetch_model,
             geo_grid::geo_grid,
@@ -186,6 +189,13 @@ pub fn run() {
             jobs::jobs_cancel,
             jobs::jobs_resume,
             jobs::runs_list,
+            analysis::analysis_start,
+            analysis::analysis_calls,
+            analysis::analysis_activity,
+            analysis::soundscape_rows,
+            analysis::detect_preview,
+            analysis::template_preview,
+            export::export_preview,
             catalog::catalog_profiles,
             catalog::catalog_roots,
             catalog::catalog_exists,
@@ -193,6 +203,7 @@ pub fn run() {
             catalog::catalog_list,
             catalog::catalog_heatmap,
             catalog::catalog_recording_path,
+            catalog::catalog_clip,
             catalog::catalog_hash_start,
             catalog::catalog_hash_cancel,
             catalog::catalog_integrity,
@@ -292,8 +303,10 @@ pub fn run() {
             let initial = launch::parse_args(std::env::args().skip(1), &cwd);
             app.state::<launch::LaunchQueue>().0.lock().unwrap().extend(initial);
 
-            let app_menu = menu::build(app.handle())?;
-            app.set_menu(app_menu)?;
+            // macOS only: there the menu bar belongs to the system. On Linux and Windows it would be a
+            // bright strip over the window; the page has the same entries (Project, settings, help) and keys.
+            #[cfg(target_os = "macos")]
+            app.set_menu(menu::build(app.handle())?)?;
 
             // Receiving was on: start it again. Started at login (--background): no window, tray only.
             let background = std::env::args().any(|a| a == receiver::BACKGROUND_ARG);

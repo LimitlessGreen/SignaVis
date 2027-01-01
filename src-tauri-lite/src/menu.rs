@@ -1,5 +1,5 @@
 // ═══════════════════════════════════════════════════════════════════════
-// menu.rs — native application menu of SignaVis Lite
+// menu.rs — native application menu of SignaVis Lite (menu bar: macOS)
 //
 // Most items are handled by the page: their id is sent as the event
 // MENU_EVENT and labeling-app.html calls the matching function. Quit goes
@@ -27,6 +27,7 @@ const WEB_APP_URL: &str = "https://limitlessgreen.github.io/SignaVis/demo/labeli
 pub struct RecentMenu<R: Runtime>(pub Mutex<Option<Submenu<R>>>);
 
 #[derive(Deserialize)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub struct RecentEntry {
     id: String,
     label: String,
@@ -57,6 +58,7 @@ fn fill_recent<R: Runtime>(app: &AppHandle<R>, sub: &Submenu<R>, entries: &[Rece
     Ok(())
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let recent = SubmenuBuilder::new(app, "Open Recent").build()?;
     fill_recent(app, &recent, &[])?;
@@ -119,6 +121,10 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     menu.item(&view).item(&help).build()
 }
 
+/// Menu entries the page shows itself (Linux, Windows): same effect as in the menu bar.
+#[tauri::command]
+pub fn menu_action<R: Runtime>(app: AppHandle<R>, id: String) { on_event(&app, &id) }
+
 /// The window closes because of Quit: Lite ends with it, also while it receives or fetches in the background.
 static QUITTING: AtomicBool = AtomicBool::new(false);
 
@@ -162,7 +168,7 @@ pub fn on_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
 /// The page sends its recent list (newest first); ids come back as "recent:<id>".
 #[tauri::command]
 pub fn set_recent_items<R: Runtime>(app: AppHandle<R>, items: Vec<RecentEntry>) -> Result<(), String> {
-    let state = app.try_state::<RecentMenu<R>>().ok_or("menu not built")?;
+    let Some(state) = app.try_state::<RecentMenu<R>>() else { return Ok(()) };   // no menu bar on this system
     let guard = state.0.lock().unwrap();
     let sub = guard.as_ref().ok_or("menu not built")?;
     fill_recent(&app, sub, &items).map_err(|e| e.to_string())

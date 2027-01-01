@@ -4,10 +4,13 @@
 // Opened by a click on a tile (like the expanded sample in dataset browsers):
 // a large spectrogram of the whole recording, its fields on the right,
 // ←/→ to step through the current list, Enter opens it in the editor.
+// Space plays the recording (or the picked range), a click on the spectrogram
+// plays from there.
 // Drag over the spectrogram to pick a time range and add it to a static
 // dataset; ranges already in datasets are shown as coloured bands.
 // ═══════════════════════════════════════════════════════════════════════
 
+import type { ClipPlayer } from '../../../app/clip-player.ts';
 import {
     fmtClock, formatBytes, localTime, parseClock, rangeFromDrag,
     type CatalogRow, type DatasetInfo, type Membership, type RecordingDetail, safeColor, typedRange,
@@ -20,6 +23,7 @@ const BIG = { w: 1200, h: 300 };
 
 export interface ExpandedViewOptions {
     projectRoot: string;
+    clips?: () => Promise<ClipPlayer>;
     /** Step to another index of the list; resolves to its row (loads pages as needed) or null. */
     rowAt: (i: number) => Promise<CatalogRow | null>;
     total: () => number;
@@ -51,6 +55,8 @@ export class ExpandedView {
     #justDragged = false;
     #target: number | null = null;
     #msg: { text: string; bad: boolean } | null = null;
+    /** Sounding now: stops it; null = silent. */
+    #sound: { stop: () => void } | null = null;
 
     constructor(o: ExpandedViewOptions) {
         this.#o = o;
@@ -64,7 +70,8 @@ export class ExpandedView {
             if (act === 'x-close' || t === this.el) this.close();
             else if (act === 'x-prev') void this.step(-1);
             else if (act === 'x-next') void this.step(1);
-            else if (act === 'x-open') this.#o.open(this.#i);
+            else if (act === 'x-play') this.toggleSound();
+            else if (act === 'x-open') { this.quiet(); this.#o.open(this.#i); }
             else if (act?.startsWith('x-ds-') || act?.startsWith('x-range-')) void this.#dsAction(act, t.closest<HTMLElement>('[data-act]')!);
         });
         this.el.addEventListener('change', (e) => {
@@ -101,7 +108,7 @@ export class ExpandedView {
             const r = spec.getBoundingClientRect();
             const moved = this.#drag.moved;
             if (moved) this.#sel = rangeFromDrag(this.#drag.x0, e.clientX - r.left, r.width, this.#row!.durationS!);
-            else this.#sel = null;   // a click clears the selection
+            else { this.#sel = null; this.#play(((e.clientX - r.left) / r.width) * this.#row!.durationS!); }   // a click clears the selection and plays from there
             this.#drag = null;
             this.#justDragged = true;
             setTimeout(() => { this.#justDragged = false; }, 0);
@@ -113,7 +120,55 @@ export class ExpandedView {
 
     get isOpen() { return !this.el.hidden; }
 
+    // ── listening ─────────────────────────────────────────────────
+
+    /** The user listens: goes on with the next recording, also while that one is still being fetched. */
+    #listening = false;
+
+    toggleSound() { if (this.#listening) this.quiet(); else this.#play(); }
+
+    /** Stop, and do not start again by itself. */
+    quiet() { this.#listening = false; this.#sound?.stop(); }
+
+    /** From `from`, else the picked range, else the whole recording. */
+    #play(from?: number) {
+        const row = this.#row, clips = this.#o.clips;
+        if (!row || !clips) return;
+        this.#sound?.stop();
+        this.#listening = true;
+        const [t0, t1] = from != null ? [from, row.durationS ?? from + 60] : this.#sel ?? [0, row.durationS ?? 60];
+        let gone = false;
+        const mine = { stop: () => { gone = true; if (this.#sound === mine) this.#sound = null; this.#showSound(null); } };
+        this.#sound = mine;
+        this.#showSound(t0);
+        void clips().then((c) => {
+            if (gone) return;
+            const off = mine.stop;
+            mine.stop = () => { c.stop(); off(); };
+            void c.play({ root: this.#o.projectRoot, recordingId: row.id, t0, t1 }, {
+                onTime: (t) => { if (this.#sound === mine) this.#showSound(t); },
+                onEnd: ({ error }) => {
+                    if (this.#sound === mine) { this.#sound = null; this.#listening = false; this.#showSound(null); }
+                    if (error && this.#row === row) { this.#msg = { text: `Cannot play this recording: ${error}`, bad: true }; this.#renderDs(false, false); }
+                },
+            });
+        });
+    }
+
+    /** Play button and playhead; `t` null = silent. */
+    #showSound(t: number | null) {
+        const b = this.el.querySelector<HTMLButtonElement>('[data-act="x-play"]');
+        if (b) { b.textContent = t == null ? '▶ Play' : '■ Stop'; b.setAttribute('aria-pressed', String(t != null)); }
+        const spec = this.el.querySelector<HTMLElement>('.lib-x-spec');
+        let head = this.el.querySelector<HTMLElement>('.lib-x-playhead');
+        const d = this.#row?.durationS;
+        if (t == null || !spec || !d) { head?.remove(); return; }
+        if (!head) { head = document.createElement('i'); head.className = 'lib-x-playhead'; spec.appendChild(head); }
+        head.style.left = `${Math.min(100, (t / d) * 100)}%`;
+    }
+
     close() {
+        this.quiet();
         this.el.hidden = true;
         this.#gen++;
         this.#o.onIndex(null);
@@ -122,7 +177,7 @@ export class ExpandedView {
     async step(d: number) {
         const j = this.#i + d;
         if (j < 0 || j >= this.#o.total()) return;
-        await this.show(j);
+        await this.show(j, { play: this.#listening });   // listening goes on with the next one
     }
 
     /** Keys while open; returns true when handled. */
@@ -131,14 +186,18 @@ export class ExpandedView {
         if (e.key === 'Escape') this.close();
         else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') void this.step(-1);
         else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') void this.step(1);
-        else if (e.key === 'Enter') this.#o.open(this.#i);
+        else if ((e.key === 'Enter' || e.key === ' ') && (e.target as HTMLElement).closest?.('button, a[href], summary')) return false;   // the button's own
+        else if (e.key === 'Enter') { this.quiet(); this.#o.open(this.#i); }
+        else if (e.key === ' ' && this.#o.clips) this.toggleSound();
         else return false;
         e.preventDefault();
         return true;
     }
 
-    async show(i: number) {
+    async show(i: number, { play = false } = {}) {
         const gen = ++this.#gen;
+        this.#sound?.stop();
+        this.#listening = play;   // until stopped, also while the row is on its way
         const row = await this.#o.rowAt(i);
         if (!row || gen !== this.#gen) return;
         if (row.id !== this.#row?.id) { this.#sel = null; this.#msg = null; this.#members = []; }
@@ -156,13 +215,14 @@ export class ExpandedView {
               <span class="lib-expand-pos">${(i + 1).toLocaleString()} / ${this.#o.total().toLocaleString()}</span>
               <b title="${esc(row.path)}">${esc(name)}</b>
               <span class="lib-spacer"></span>
-              <button class="btn btn--sm" data-act="x-open" title="Open in the editor (Enter)">Open in editor</button>
+              ${this.#o.clips ? '<button class="btn btn--sm" data-act="x-play" title="Play the recording, or the picked range (Space); a click on the spectrogram plays from there">▶ Play</button>' : ''}
+              <button class="btn btn--sm" data-act="x-open" title="Open this recording in Annotate (Enter)">Annotate</button>
               <button class="lib-icon" data-act="x-close" title="Close (Esc)">✕</button>
             </header>
             <div class="lib-expand-body">
               <button class="lib-expand-nav" data-act="x-prev" title="Previous (←)"${i === 0 ? ' disabled' : ''}>‹</button>
               <figure>
-                <div class="lib-x-spec" title="${row.durationS ? 'Drag to pick a time range' : 'Duration unknown (analyse the files first); type the range on the right'}">
+                <div class="lib-x-spec" title="${row.durationS ? 'Click: play from here · drag: pick a time range' : 'Duration unknown (analyse the files first); type the range in the fields'}">
                   <canvas width="${BIG.w}" height="${BIG.h}" class="is-empty"></canvas><div class="lib-x-bands"></div></div>
                 <figcaption><span>${esc(localTime(row))}</span><span>0–${maxHz / 1000} kHz</span><span>${esc(clockDuration(row.durationS))}</span></figcaption>
               </figure>
@@ -183,6 +243,7 @@ export class ExpandedView {
             </div>
           </div>`;
         this.#renderDs(true);
+        if (this.#listening) this.#play();
         void this.#loadMembers(gen);
         const [thumb, detail] = await Promise.all([
             catalogApi.thumbs(this.#o.projectRoot, [row.id], { ...BIG, maxHz }).then((r) => r[0]).catch((e) => ({ thumb: null, error: String(e) })),
@@ -257,7 +318,7 @@ export class ExpandedView {
               ${targets.map((t) => `<option value="${t.id}"${t.id === this.#target ? ' selected' : ''}>${esc(t.name)}</option>`).join('')}</select></div>
             <div class="lib-row"><button class="btn btn--sm" data-act="x-ds-add-range"${this.#sel ? '' : ' disabled'} title="Drag over the spectrogram or type start and end">Add range</button>
               <button class="btn btn--sm btn--ghost" data-act="x-ds-add-whole">Add whole recording</button></div>
-          </div>` : '<p class="lib-hint">Ranges go into static datasets: create one with “+ New” in the library.</p>'}
+          </div>` : '<p class="lib-hint">Ranges go into static datasets: create one with “+ New” under Datasets.</p>'}
           ${msg}`;
     }
 

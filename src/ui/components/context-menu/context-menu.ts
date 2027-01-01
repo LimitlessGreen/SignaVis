@@ -51,7 +51,7 @@ interface Level {
   owner: HTMLElement | null;
 }
 
-let _current: { levels: Level[]; cleanup: () => void } | null = null;
+let _current: { levels: Level[]; cleanup: () => void; onClose?: () => void } | null = null;
 
 function buildMenu(items: any[], open: (lvl: Level, row: HTMLElement, sub: any[]) => void, closeFrom: (depth: number) => void, depth: number): Level {
   const menu = document.createElement('div');
@@ -191,9 +191,13 @@ function place(el: HTMLElement, x: number, y: number, beside?: DOMRect) {
 /**
  * Show a context menu at the given viewport coordinates.
  *
- * @param {{ x: number, y: number, items: ContextMenuItem[] }} opts
+ * For a menu bar: `className` styles the menus, a press inside `owner` does not close them (the bar
+ * decides), `onEdge(-1 | 1)` is told about ← / → where no submenu takes them, `onClose` that the menu went.
+ *
+ * @param {{ x: number, y: number, items: ContextMenuItem[], className?: string, owner?: HTMLElement,
+ *           focusFirst?: boolean, onEdge?: (dir: -1 | 1) => void, onClose?: () => void }} opts
  */
-export function showContextMenu({ x, y, items }: any) {
+export function showContextMenu({ x, y, items, className = '', owner = null, focusFirst: focusRoot = false, onEdge, onClose }: any) {
   closeContextMenu();
 
   const levels: Level[] = [];
@@ -218,6 +222,7 @@ export function showContextMenu({ x, y, items }: any) {
     if (!sub.length) return;
     const lvl = buildMenu(sub, open, closeFrom, depth);
     lvl.owner = row;
+    if (className) lvl.el.classList.add(className);
     row.classList.add('ctx-item--open');
     row.setAttribute('aria-expanded', 'true');
     levels.push(lvl);
@@ -227,14 +232,16 @@ export function showContextMenu({ x, y, items }: any) {
 
   const root = buildMenu(items, open, closeFrom, 0);
   levels.push(root);
+  if (className) root.el.classList.add(className);
   place(root.el, x, y);
+  if (focusRoot) setActive(root, 0);
 
   // ── Keyboard navigation (on the deepest open menu) ───────────────────────
   function onKey(e: any) {
     const lvl = levels[levels.length - 1];
     const cur = lvl.focusable[lvl.activeIdx] as any;
     // Menu keys stay in the menu (the label table would move its cursor or start an edit)
-    if (['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Enter', 'Escape'].includes(e.key)) e.stopPropagation();
+    if (['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Enter', ' ', 'Escape'].includes(e.key)) e.stopPropagation();
     if (e.key === 'Escape') {
       e.stopPropagation();
       if (levels.length > 1) { closeFrom(levels.length - 1); levels[levels.length - 1].focusable[levels[levels.length - 1].activeIdx]?.focus({ preventScroll: true }); }
@@ -251,19 +258,32 @@ export function showContextMenu({ x, y, items }: any) {
       closeFrom(levels.length - 1);
       const up = levels[levels.length - 1];
       up.focusable[up.activeIdx]?.focus({ preventScroll: true });
-    } else if (e.key === 'Enter' && lvl.activeIdx >= 0) {
+    } else if ((e.key === 'Enter' || e.key === ' ') && lvl.activeIdx >= 0) {
       e.preventDefault();
       if (cur?._openSub) {
         cur._openSub();
         const sub = levels[levels.length - 1];
         if (sub !== lvl) setActive(sub, 0);
       } else cur?.click();
+    } else if (onEdge && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+      e.preventDefault();
+      onEdge(e.key === 'ArrowLeft' ? -1 : 1);
+    } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      // a letter goes to the next entry that starts with it (and not to the app's shortcuts)
+      e.preventDefault();
+      e.stopPropagation();
+      const n = lvl.focusable.length;
+      for (let i = 1; i <= n; i++) {
+        const j = (Math.max(lvl.activeIdx, -1) + i) % n;
+        const label = lvl.focusable[j].querySelector('.ctx-item-label')?.textContent ?? '';
+        if (label.toLowerCase().startsWith(e.key.toLowerCase())) { setActive(lvl, j); break; }
+      }
     }
   }
 
   // ── Auto-close ───────────────────────────────────────────────────────────
   function onPointerDown(e: any) {
-    if (!levels.some((l) => l.el.contains(e.target))) closeContextMenu();
+    if (!levels.some((l) => l.el.contains(e.target)) && !owner?.contains(e.target)) closeContextMenu();
   }
 
   document.addEventListener('keydown',     onKey,        { capture: true });
@@ -273,6 +293,7 @@ export function showContextMenu({ x, y, items }: any) {
 
   _current = {
     levels,
+    onClose,
     cleanup() {
       document.removeEventListener('keydown',     onKey,        { capture: true });
       document.removeEventListener('pointerdown', onPointerDown, { capture: true });
@@ -293,8 +314,9 @@ function removeMenu(el: HTMLElement) {
 /** Close and remove the currently open context menu (and its submenus), if any. */
 export function closeContextMenu() {
   if (!_current) return;
-  const { levels, cleanup } = _current;
+  const { levels, cleanup, onClose } = _current;
   _current = null;
   cleanup();
   for (const l of levels) removeMenu(l.el);
+  onClose?.();
 }

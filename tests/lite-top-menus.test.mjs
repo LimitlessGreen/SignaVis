@@ -6,11 +6,11 @@ import { projectMenu, settingsMenu } from '../src/app/lite/top-menus.ts';
 const ids = (entries) => entries.filter((e) => e.id).map((e) => e.id);
 const base = { kind: 'folder', hasCatalog: true, canRecord: true, xcToFolder: false, recentCount: 2 };
 
-test('projectMenu: folder project with catalog has every entry of mockup B3', () => {
+test('projectMenu: folder project with catalog has every entry, and nothing that empties it', () => {
     assert.deepEqual(ids(projectMenu(base)), [
-        'add-file', 'record', 'add-xc', 'catalog-import',
-        'open-folder', 'open-recent', 'sites', 'xc-to-folder', 'rescan',
-        'import-labels', 'export-labels', 'upload', 'new-session',
+        'open-folder', 'open-recent', 'close-project', 'sites', 'rescan', 'xc-to-folder',
+        'catalog-import', 'add-file', 'record', 'add-xc',
+        'import-labels', 'export-labels', 'upload',
     ]);
     const toggle = projectMenu({ ...base, xcToFolder: true }).find((e) => e.id === 'xc-to-folder');
     assert.equal(toggle.checked, true);

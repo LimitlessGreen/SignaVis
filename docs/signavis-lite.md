@@ -3,7 +3,7 @@
 SignaVis Lite is the [labeling app](https://limitlessgreen.github.io/SignaVis/demo/labeling-app.html) as a small desktop program for Windows, macOS and Linux:
 
 - projects live in real folders, your own audio files reopen after a restart,
-- works offline (the BirdNET model can be stored via *File › Download BirdNET Model for Offline Use*),
+- works offline (the BirdNET model can be stored via *⚙ › Download BirdNET for offline use*),
 - `signavis://` links and *Open with › SignaVis Lite* for audio files,
 - updates itself (*Help › Check for Updates…*, and a quiet check once a day).
 

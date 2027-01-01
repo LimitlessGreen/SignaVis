@@ -2,7 +2,10 @@
 //! Plan: SignaVis-lab/plans/data-management-plan.md. Phase 0: schema, path templates, referenced
 //! import, BirdNET selection tables as runs.
 
+pub mod analysis;
+pub mod audio;
 pub mod birdnet_live;
+pub mod clip;
 pub mod clock;
 pub mod datasets;
 pub mod decode;

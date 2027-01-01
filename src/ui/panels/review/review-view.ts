@@ -3,12 +3,14 @@
 // Three panels (one shared state):
 // - species:  run of the view, species with counts and progress (open %)
 // - grid:     confidence histogram with a draggable threshold, tiles of the species sorted by score,
-//             selection (click / Shift / Ctrl, Ctrl A), A / X / U on the selection, double-click opens the recording
+//             selection (click / Shift / Ctrl, Ctrl A), A / X / U on the selection, double-click opens the recording;
+//             a selected tile is played (Space: again / stop), a decision goes on to the next one
 // - check:    1 · check a random sample per band → estimated hit rate; 2 · decide by band
 // Data and decisions come through `ReviewApi` (main.js: catalog commands, labels, undo).
 
 import { bands, hitRate, inBand, pct, tileTime, verdict, type Band, type ReviewDet } from '../../../app/review-logic.ts';
-import { heatLut, thumbPixels } from '../../../domain/catalog/thumb-grid.ts';
+import type { ClipPlayer } from '../../../app/clip-player.ts';
+import { heatLut, moveIndex, thumbPixels } from '../../../domain/catalog/thumb-grid.ts';
 
 export interface ViewRun { id: number; uid: string; kind: string; model: string; paramsJson: string | null; recordings: number; detections: number; open: number }
 export interface SpeciesRow { class: string; detections: number; recordings: number; open: number; accepted: number; rejected: number; unsure: number; maxScore: number }
@@ -18,23 +20,35 @@ export interface TileImage { w: number; h: number; maxHz: number; data: number[]
 export type Decision = 'accepted' | 'rejected' | 'unsure' | 'open';
 
 export interface ReviewApi {
+    /** Project folder. */
+    root(): string;
     runs(): Promise<ViewRun[]>;
+    /** Start BirdNET on the recordings shown (offered while there is no run). */
+    run?(): void;
+    /** Progress of a run that is going on ("BirdNET 34 / 160"), or null. */
+    running?(): string | null;
     species(runId: number, minScore: number): Promise<SpeciesRow[]>;
     tiles(runId: number, cls: string, band: Band, offset: number, limit: number): Promise<Tile[]>;
     histogram(runId: number, cls: string, bins: number): Promise<number[][]>;
     sample(runId: number, cls: string, band: Band, n: number, seed: number): Promise<Tile[]>;
     openIds(runId: number, cls: string, band: Band): Promise<number[]>;
+    /** The same questions, always about the recordings shown now: for work that waits its turn while the filter may change. */
+    frozen(): Pick<ReviewApi, 'tiles' | 'openIds'>;
     images(ids: number[]): Promise<TileImage[]>;
     /** Store a decision for detections; returns how many changed. Undo is offered by the caller. */
     decide(dets: ReviewDet[], d: Decision, note?: string): Promise<number>;
+    /** Take back the last decision: the ids of its detections; null = none left. */
+    undo(): Promise<number[] | null>;
     /** Display name of a species (label language). */
     name(cls: string): string;
     /** Open a detection's recording in Annotate. */
     open(t: Tile, cls: string): void;
-    /** The view changed elsewhere (count shown in the species panel). */
-    viewCount(): number;
     /** Identity of the current view (filter): the space reloads only when it changed. */
     viewKey(): string;
+    /** Sound of the tiles; absent = no listening here. */
+    clips?: Pick<ClipPlayer, 'play' | 'stop' | 'preload' | 'clip'>;
+    /** "Play on select" as stored (default on) / store it. */
+    autoplay?: { get(): boolean; set(on: boolean): void };
     /** Open count of the shown run changed (tab badge). */
     badge?(open: number): void;
 }
@@ -91,7 +105,6 @@ export class ReviewView {
     constructor(api: ReviewApi) {
         this.#api = api;
         this.gridEl.tabIndex = 0;
-        this.gridEl.addEventListener('keydown', (e) => this.#key(e));
         this.#renderEmpty('Loading…');
     }
 
@@ -100,12 +113,20 @@ export class ReviewView {
         const gen = ++this.#gen;
         this.#runs = await this.#api.runs().catch(() => []);
         if (gen !== this.#gen) return;
-        if (!this.#runs.length) { this.#renderEmpty('No BirdNET run covers recordings of this view yet. Start one with “Run BirdNET” in the view bar.'); return; }
+        if (!this.#runs.length) { this.#dropTiles(); this.#renderStart(); return; }
         const run = this.#runs.find((r) => r.id === this.#run?.id) || this.#runs[0];
         if (run.id !== this.#run?.id) this.#dropTiles();
         this.#run = run;
         this.#api.badge?.(this.#run.open);
         await this.#loadSpecies(keepSpecies);
+    }
+
+    /** A run started or went on: the empty space says so. */
+    jobChanged() {
+        if (this.#runs.length || !this.gridEl.querySelector('.rv5-start')) return;
+        const p = this.gridEl.querySelector('.rv5-busy'), busy = this.#api.running?.();
+        if (p && busy) p.textContent = `${busy} · the finds appear when it is done.`;
+        else this.#renderStart();
     }
 
     #viewKey = '';
@@ -140,7 +161,7 @@ export class ReviewView {
         await this.#loadSpeciesData();
     }
 
-    #clearSel() { this.#sel.clear(); this.#anchor = null; this.#focus = null; }
+    #clearSel() { this.#sel.clear(); this.#anchor = null; this.#focus = null; this.#waiting = null; }
 
     /** Samples and their estimates belong to one species, run, view and threshold. */
     #clearSamples() {
@@ -150,6 +171,7 @@ export class ReviewView {
 
     /** Another species or run: its tiles must not be decided as the new one's. */
     #dropTiles() {
+        this.stopSound();
         this.#ctx++;
         this.#tileGen++;
         this.#loading = false;
@@ -203,6 +225,7 @@ export class ReviewView {
         }
         this.#renderGrid();
         void this.#loadImages();
+        this.#resume();
     }
 
     async #loadImages() {
@@ -237,13 +260,42 @@ export class ReviewView {
         this.gridEl.appendChild(h('p', 'rv5-empty', text));
     }
 
+    /** No run yet for the recordings shown: what this space is for, and the way there. */
+    #renderStart() {
+        this.#renderEmpty('');
+        const box = h('div', 'rv5-start');
+        box.append(h('h2', '', 'Nothing to review yet'),
+            h('p', '', 'Let BirdNET look through the recordings shown. What it finds appears here, species by species.'));
+        const steps = h('ol', '');
+        for (const [t, d] of [
+            ['Listen', 'Every find is a tile. Select one and it plays.'],
+            ['Decide', 'A accepts, X rejects, U is for unsure. The next open tile follows.'],
+            ['Settle the rest', 'Check a random sample, then accept everything above a confidence at once.'],
+        ]) {
+            const li = h('li', '');
+            li.append(h('b', '', t), h('span', '', d));
+            steps.append(li);
+        }
+        box.append(steps);
+        const busy = this.#api.running?.();
+        if (busy) box.append(h('p', 'rv5-busy', `${busy} · the finds appear when it is done.`));
+        else if (this.#api.run) {
+            const b = h('button', 'btn btn--primary', 'Run BirdNET…') as HTMLButtonElement;
+            b.type = 'button';
+            b.addEventListener('click', () => this.#api.run!());
+            box.append(b);
+        }
+        this.gridEl.replaceChildren(box);
+    }
+
     #renderSpecies() {
         const el = this.speciesEl;
         el.replaceChildren();
         const tool = h('div', 'rv5-tool');
-        tool.appendChild(h('span', 'rv5-viewn', `View · ${fmt(this.#api.viewCount())}`));
-        const sel = h('select', 'rv5-run') as HTMLSelectElement;
+        tool.appendChild(h('span', 'rv5-viewn', 'Run'));
+        const sel = h('select', 'field-select rv5-run') as HTMLSelectElement;
         sel.title = 'Run whose detections are reviewed';
+        sel.dataset.awOwnKeys = '';   // letters and Space choose a run, they decide nothing
         for (const r of this.#runs) {
             const o = h('option', '', `${runLabel(r)} · ${fmt(r.recordings)} rec.`) as HTMLOptionElement;
             o.value = String(r.id);
@@ -293,8 +345,13 @@ export class ReviewView {
         return which === 'accept' ? b.accept : b.byHand;
     }
 
+    #gridCtx = '';
     #renderGrid() {
         const el = this.gridEl;
+        // same list drawn again (after a decision, more tiles): stay where the user is
+        const list = `${this.#ctx}|${JSON.stringify(this.#mode)}`;
+        const top = list === this.#gridCtx ? el.querySelector('.rv5-tiles')?.scrollTop ?? 0 : 0;
+        this.#gridCtx = list;
         el.replaceChildren();
         const sp = this.#species.find((s) => s.class === this.#cls);
         if (!sp) { el.appendChild(h('p', 'rv5-empty', this.#runs.length ? 'Choose a species.' : '')); return; }
@@ -355,7 +412,7 @@ export class ReviewView {
             const c = h('canvas') as HTMLCanvasElement;
             c.dataset.id = String(t.id);
             tile.appendChild(c);
-            if (MARK[t.state] && !this.#sel.has(t.id)) tile.appendChild(h('span', 'stt', MARK[t.state]));
+            this.#mark(tile, t);
             tile.appendChild(h('span', 'cf', t.score.toFixed(2)));
             const where = [t.site, tileTime(t.startMs, t.localOffsetMin, t.t0)].filter(Boolean).join(' · ') || `${t.t0.toFixed(1)} s`;
             tile.appendChild(h('span', 'tt', where));
@@ -378,14 +435,29 @@ export class ReviewView {
             b.type = 'button';
             b.innerHTML = `${label} <kbd>${key}</kbd>`;
             b.disabled = !this.#sel.size;
-            b.addEventListener('click', () => void this.#decideSel(d));
+            b.addEventListener('click', () => this.#decideSel(d));
             return b;
         };
         bar.append(btn('✓ Accept', 'ok', 'accepted', 'A'), btn('✕ Reject', 'no', 'rejected', 'X'), btn('? Unsure', 'maybe', 'unsure', 'U'),
             btn('↺ Open', '', 'open', 'O'));
-        bar.appendChild(h('span', 'rv5-hint', 'Shift-click range · Ctrl-click add · Ctrl A all · double-click opens in editor'));
+        if (this.#api.clips) {
+            const auto = h('button', 'rv5-btn rv5-auto', '') as HTMLButtonElement;
+            auto.type = 'button';
+            const show = () => {
+                const on = this.#autoplay();
+                auto.setAttribute('aria-pressed', String(on));
+                auto.textContent = on ? '♪ Play on select' : '♪ Play with Space';
+            };
+            auto.title = 'On: every tile you select is played, also the next one after a decision. Off: only Space plays.\nQuiet calls are raised by up to 20 dB.';
+            auto.addEventListener('click', () => { this.#api.autoplay?.set(!this.#autoplay()); if (!this.#autoplay()) this.stopSound(); show(); this.gridEl.focus(); });
+            show();
+            bar.appendChild(auto);
+        }
+        bar.appendChild(h('span', 'rv5-hint', this.#noteText || this.#hint()));
         el.appendChild(bar);
+        grid.scrollTop = top;
         this.#paintImages();
+        this.#showPlaying();
     }
 
     #renderCheck() {
@@ -513,6 +585,7 @@ export class ReviewView {
         this.#focus = t.id;
         this.#renderSelection();
         this.gridEl.focus();
+        if (!e.shiftKey && !e.ctrlKey && !e.metaKey && e.detail < 2) this.#playSelected();
     }
 
     #renderSelection() {
@@ -521,40 +594,133 @@ export class ReviewView {
             if (!t) continue;
             tile.classList.toggle('sel', this.#sel.has(t.id));
             tile.classList.toggle('cur', this.#focus === t.id);
+            this.#mark(tile, t);
         }
         const n = this.gridEl.querySelector('.rv5-seln');
         if (n) n.textContent = this.#sel.size ? `${this.#sel.size} selected` : 'Nothing selected';
-        for (const b of this.gridEl.querySelectorAll<HTMLButtonElement>('.rv5-act .rv5-btn')) b.disabled = !this.#sel.size;
+        for (const b of this.gridEl.querySelectorAll<HTMLButtonElement>('.rv5-act .rv5-btn:not(.rv5-auto)')) b.disabled = !this.#sel.size;
     }
 
-    #key(e: KeyboardEvent) {
-        if ((e.target as HTMLElement)?.closest?.('input, select, textarea')) return;
+    /** Decision state of a tile (class and mark). */
+    #mark(tile: HTMLElement, t: Tile) {
+        for (const s of ['open', 'accepted', 'rejected', 'unsure']) tile.classList.toggle(s, t.state === s);
+        const m = this.#sel.has(t.id) ? '' : MARK[t.state] ?? '';
+        const old = tile.querySelector('.stt');
+        if (!m) old?.remove();
+        else if (old) old.textContent = m;
+        else tile.appendChild(h('span', 'stt', m));
+    }
+
+    /** Shortcuts of the space, wherever its focus is (keymap: setKeyTarget). */
+    onKey(e: KeyboardEvent) {
         const k = e.key.toLowerCase();
         const map: Record<string, Decision> = { a: 'accepted', x: 'rejected', u: 'unsure', o: 'open' };
         if (map[k] && !e.ctrlKey && !e.metaKey && !e.altKey) {
-            e.preventDefault(); e.stopPropagation();
-            void this.#decideSel(map[k]);
+            e.preventDefault();
+            this.#decideSel(map[k]);
+        } else if (k === 'z' && (e.ctrlKey || e.metaKey) && !e.shiftKey) {
+            e.preventDefault();
+            void this.serial(async () => {
+                // back on what was taken back, as before the decision
+                const undone = await this.#api.undo();
+                if (!undone) { this.#note('Nothing to undo.'); return; }
+                this.#note('');
+                const ids = undone.filter((id) => this.#tiles.some((t) => t.id === id));
+                if (!ids.length) return;
+                this.#sel = new Set(ids); this.#focus = ids[0];
+                this.#renderSelection();
+                this.#reveal(this.#tiles.findIndex((t) => t.id === ids[0]));
+            }).catch((err) => { console.warn('[review] undo', err); this.#note(`Not undone: ${String(err?.message ?? err)}. Ctrl Z tries again.`); });
         } else if (k === 'a' && (e.ctrlKey || e.metaKey)) {
             e.preventDefault();
             for (const t of this.#tiles) this.#sel.add(t.id);
             this.#renderSelection();
         } else if (k === 'escape') {
-            this.#sel.clear(); this.#renderSelection();
-        } else if (k === 'arrowright' || k === 'arrowleft') {
+            this.#sel.clear(); this.#waiting = null; this.#renderSelection();   // the focus stays: arrows go on from there
+        } else if (k === ' ') {
             e.preventDefault();
-            const i = Math.max(0, this.#tiles.findIndex((t) => t.id === this.#focus));
-            const j = Math.min(this.#tiles.length - 1, Math.max(0, i + (k === 'arrowright' ? 1 : -1)));
+            if (this.#playing) { this.stopSound(); return; }
+            const t = this.#tiles.find((x) => x.id === this.#focus) ?? this.#tiles[0];
+            if (t && this.#focus !== t.id) { this.#focus = t.id; this.#sel = new Set([t.id]); this.#anchor = 0; this.#renderSelection(); }
+            this.#play(t);
+        } else if (k.startsWith('arrow')) {
+            e.preventDefault();
+            const j = moveIndex(this.#tiles.findIndex((t) => t.id === this.#focus), e.key, this.#columns(), this.#tiles.length);
             const t = this.#tiles[j];
             if (!t) return;
             this.#focus = t.id;
-            if (!e.shiftKey) this.#sel.clear();
-            this.#sel.add(t.id);
+            if (e.shiftKey) this.#sel.add(t.id); else { this.#sel = new Set([t.id]); this.#anchor = j; }
             this.#renderSelection();
-            this.gridEl.querySelector(`.rv5-tile[data-i="${j}"]`)?.scrollIntoView({ block: 'nearest' });
+            this.#reveal(j);
+            if (!e.shiftKey) this.#playSelected();
         } else if (k === 'enter') {
             const t = this.#tiles.find((x) => x.id === this.#focus);
             if (t) this.#api.open(t, this.#cls!);
         }
+    }
+
+    /** Tiles per row, as laid out now. */
+    #columns() {
+        const g = this.gridEl.querySelector('.rv5-tiles');
+        return g ? Math.max(1, getComputedStyle(g).gridTemplateColumns.split(' ').length) : 1;
+    }
+
+    #reveal(i: number) { this.gridEl.querySelector(`.rv5-tile[data-i="${i}"]`)?.scrollIntoView({ block: 'nearest' }); }
+
+    // ── listening ─────────────────────────────────────────────────
+
+    #playing: { id: number; t: number } | null = null;
+    #autoplay() { return this.#api.autoplay?.get() ?? true; }
+
+    /** The selected tile is heard at once (unless switched off); the one after it is fetched ahead. */
+    #playSelected() {
+        if (!this.#autoplay()) return;
+        this.#play(this.#tiles.find((t) => t.id === this.#focus));
+    }
+
+    #play(t: Tile | undefined) {
+        const clips = this.#api.clips;
+        if (!clips || !t) return;
+        const root = this.#api.root();
+        const ref = (x: Tile) => ({ root, recordingId: x.recordingId, t0: x.t0, t1: x.t1 });
+        const mine = { id: t.id, t: t.t0 };
+        void clips.play(ref(t), {
+            onTime: (at) => { mine.t = at; this.#showPlaying(); },
+            onEnd: ({ error }) => {
+                if (this.#playing === mine) this.#playing = null;
+                this.#showPlaying();
+                if (error) this.#note(`Cannot play this recording: ${error}`);
+            },
+        }, { boost: true });
+        this.#playing = mine;
+        this.#note('');
+        this.#showPlaying();
+        const next = this.#tiles[this.#tiles.indexOf(t) + 1];
+        if (next) clips.preload(ref(next));
+    }
+
+    stopSound() { if (this.#playing) this.#api.clips?.stop(); }
+
+    #noteText = '';   // stays when the grid is drawn again
+    #hint() { return `${this.#api.clips ? 'Space play / stop · ' : ''}Shift-click range · Ctrl-click add · Ctrl Z undo · Enter opens in editor`; }
+    /** Message in place of the hint; '' = the hint again. */
+    #note(text: string) {
+        this.#noteText = text;
+        const n = this.gridEl.querySelector('.rv5-hint');
+        if (n) n.textContent = text || this.#hint();
+    }
+
+    /** Playhead on the tile that sounds. */
+    #showPlaying() {
+        const p = this.#playing;
+        const i = p ? this.#tiles.findIndex((t) => t.id === p.id) : -1;
+        const tile = i < 0 ? null : this.gridEl.querySelector<HTMLElement>(`.rv5-tile[data-i="${i}"]`);
+        let head = this.gridEl.querySelector<HTMLElement>('.rv5-playhead');
+        if (!tile || !p) { head?.remove(); return; }
+        if (!head) head = h('i', 'rv5-playhead');
+        if (head.parentElement !== tile) tile.appendChild(head);
+        const t = this.#tiles[i];
+        head.style.left = `${Math.min(100, Math.max(0, ((p.t - t.t0) / (t.t1 - t.t0)) * 100))}%`;
     }
 
     #dets(tiles: Tile[], run = this.#run!, cls = this.#cls!): ReviewDet[] {
@@ -562,35 +728,100 @@ export class ReviewView {
         return tiles.map((t) => ({ id: t.id, t0: t.t0, t1: t.t1, f0: t.f0, f1: t.f1, score: t.score, cls, runUid }));
     }
 
-    async #decideSel(d: Decision) {
+    #queue: Promise<unknown> = Promise.resolve();
+    #pending = 0;
+
+    /** Run a change after all changes before it (decisions, bands, undo): each starts from what the one before left. */
+    serial<T>(change: () => Promise<T>): Promise<T> {
+        const p = this.#queue.then(change);
+        this.#queue = p.catch(() => { /* its caller reports it */ });
+        return p;
+    }
+
+    /** Everything decided so far is stored (before the page goes). */
+    async drain() {
+        for (let q: unknown = null; q !== this.#queue;) { q = this.#queue; await q; }
+    }
+
+    /** Go to the next tile from `from` on, an open one if there is one. */
+    #goOn(from: number, openOnly: boolean, play = true) {
+        const open = openOnly ? this.#tiles.findIndex((t, i) => i >= from && t.state === 'open') : -1;
+        const j = open >= 0 ? open : from, next = this.#tiles[j];
+        if (!next) { this.#clearSel(); this.#renderSelection(); return false; }   // or the same tile would be decided again
+        this.#sel = new Set([next.id]); this.#focus = next.id; this.#anchor = j;
+        this.#renderSelection();
+        this.#reveal(j);
+        if (play) this.#playSelected();
+        return true;
+    }
+
+    /** The last loaded tile was decided: go on from here as soon as the next page is there. */
+    #waiting: { from: number; openOnly: boolean } | null = null;
+
+    /** Go on with the next page, unless something was selected meanwhile. Called whenever tiles have arrived. */
+    #resume() {
+        const w = this.#waiting;
+        if (!w) return;
+        if (!this.#sel.size && w.from >= this.#tiles.length && !this.#done) { void this.#loadTiles(false); return; }
+        this.#waiting = null;
+        // the page may be left by now: no sound out of nowhere
+        if (!this.#sel.size) this.#goOn(w.from, w.openOnly, this.gridEl.getClientRects().length > 0);
+    }
+
+    /** Decide the selection and go on at once; storing follows in order, so keys can be pressed faster than the catalog writes. */
+    #decideSel(d: Decision) {
         const tiles = this.#tiles.filter((t) => this.#sel.has(t.id));
         if (!tiles.length || !this.#run) return;
-        const m = this.#mode;
+        const m = this.#mode, ctx = this.#ctx;
         const note = m.kind === 'sample' ? 'checked in sample' : 'checked in Review';
-        if (!await this.#api.decide(this.#dets(tiles), d, note)) return;   // not stored
+        const dets = this.#dets(tiles);
+        const before = tiles.map((t) => t.state);
         for (const t of tiles) t.state = d;
-        // next tile after the last decided one, as in the editor's review strip
-        if (!tiles.every((t) => this.#tiles.includes(t))) { await this.#afterDecision(); return; }   // another list by now
+        // next open tile after the last decided one, else simply the next
         const last = Math.max(...tiles.map((t) => this.#tiles.indexOf(t)));
-        const next = this.#tiles[last + 1];
-        this.#sel.clear();
-        if (next) { this.#sel.add(next.id); this.#focus = next.id; this.#anchor = last + 1; }
-        await this.#afterDecision();
+        this.#note('');
+        if (!this.#goOn(last + 1, d !== 'open')) {
+            this.stopSound();
+            if (!this.#done) { this.#waiting = { from: last + 1, openOnly: d !== 'open' }; this.#resume(); }
+        }
+        this.#pending++;
+        void this.serial(async () => {
+            let ok = false;
+            try { ok = !!await this.#api.decide(dets, d, note); }
+            catch (e) { console.warn('[review] decide', e); this.#note(`Not stored: ${String((e as any)?.message ?? e)}`); }
+            this.#pending--;
+            if (!ok) {   // back to what the catalog holds, selection included
+                tiles.forEach((t, i) => { if (t.state === d) t.state = before[i]; });
+                if (ctx === this.#ctx) {
+                    this.stopSound();
+                    this.#sel = new Set(tiles.map((t) => t.id)); this.#focus = tiles[0].id;
+                    this.#renderSelection();
+                }
+            }
+            if (!this.#pending) await this.#afterDecision();   // counts once, after the last of a quick series
+        }).catch((e) => console.warn('[review] refresh', e));
     }
 
     async #acceptBand(band: Band, note: string) {
-        const run = this.#run, cls = this.#cls;   // what the button said, also if another species is chosen meanwhile
+        const run = this.#run, cls = this.#cls, view = this.#api.frozen();   // what the button said, also if another species or filter is chosen meanwhile
         if (!run || !cls) return;
-        const ids = await this.#api.openIds(run.id, cls, band);
+        // what is open is asked after the decisions before this one are stored
+        await this.serial(() => this.#storeBand(view, run, cls, band, note))
+            .catch((e) => { console.warn('[review] band', e); this.#note(`Not stored: ${String(e?.message ?? e)}`); });
+    }
+
+    async #storeBand(view: Pick<ReviewApi, 'tiles' | 'openIds'>, run: ViewRun, cls: string, band: Band, note: string) {
+        const ids = await view.openIds(run.id, cls, band);
         if (!ids.length) return;
         // detections in pages (the band may hold thousands)
         const tiles: Tile[] = [];
         for (let off = 0; ; off += 1000) {
-            const page = await this.#api.tiles(run.id, cls, band, off, 1000);
+            const page = await view.tiles(run.id, cls, band, off, 1000);
             tiles.push(...page.filter((t) => t.state === 'open'));
             if (page.length < 1000) break;
         }
-        await this.#api.decide(this.#dets(tiles, run, cls), 'accepted', note);
+        const dets = this.#dets(tiles, run, cls);
+        await this.#api.decide(dets, 'accepted', note);
         await this.#afterDecision();
     }
 
@@ -603,7 +834,7 @@ export class ReviewView {
             this.#api.histogram(this.#run.id, this.#cls, BINS).catch(() => this.#hist),
             this.#api.runs().catch(() => this.#runs),
         ]);
-        if (ctx !== this.#ctx) return;   // another species or run loads its own
+        if (ctx !== this.#ctx || this.#pending) return;   // another species or run loads its own
         this.#species = species; this.#hist = hist; this.#runs = runs;
         this.#run = runs.find((r) => r.id === this.#run!.id) || this.#run;
         this.#api.badge?.(this.#run!.open);
@@ -611,7 +842,6 @@ export class ReviewView {
         if (this.#mode.kind === 'sample') {
             await this.#loadTiles(true);   // same seed and size: the sample with its new states
         } else {
-            const focus = this.#focus, sel = new Set(this.#sel);
             const n = Math.max(PAGE, this.#tiles.length);
             const gen = ++this.#tileGen;
             this.#loading = false;
@@ -621,15 +851,16 @@ export class ReviewView {
             while (got.length < n && !end) {   // in pages: one answer is limited to 2000 tiles
                 const want = Math.min(1000, n - got.length);
                 const page = await this.#api.tiles(run.id, cls, band, got.length, want).catch(() => []);
-                if (gen !== this.#tileGen) return;
+                if (gen !== this.#tileGen || this.#pending) return;   // decided meanwhile: the refresh after that one shows it
                 got.push(...page);
                 end = page.length < want;
             }
             this.#tiles = got; this.#done = end;
-            this.#sel = new Set([...sel].filter((id) => got.some((t) => t.id === id)));
-            this.#focus = focus;
+            const there = new Set(got.map((t) => t.id));
+            this.#sel = new Set([...this.#sel].filter((id) => there.has(id)));   // selection as it is now
             this.#renderGrid();
             void this.#loadImages();
+            this.#resume();   // a page on its way was dropped by this refresh
         }
         this.#renderCheck();
     }

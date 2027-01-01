@@ -1,0 +1,49 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { ReviewUndo } from '../src/app/review-undo.ts';
+
+const make = (o = {}) => new ReviewUndo({ ready: async () => true, refresh: async () => {}, ...o });
+
+test('newest first; what its toast took back is skipped; the ids tell what it was about', async () => {
+    const did = [], u = make();
+    u.add([1], async () => did.push(1));
+    const two = u.add([2, 3], async () => did.push(2));
+    await two.run();
+    assert.deepEqual(await u.undo(), [1]);
+    assert.equal(await u.undo(), null);
+    assert.deepEqual(did, [2, 1]);
+});
+
+test('an undo that failed can be tried again; the one before it has to wait', async () => {
+    let fail = true;
+    const did = [], u = make();
+    u.add([1], async () => did.push(1));
+    u.add([2], async () => { if (fail) throw new Error('disk full'); did.push(2); });
+    await assert.rejects(u.undo(), /disk full/);
+    fail = false;
+    assert.deepEqual(await u.undo(), [2]);
+    assert.deepEqual(await u.undo(), [1]);
+    assert.deepEqual(did, [2, 1]);
+});
+
+test('asked for twice at once it runs once; a refresh that fails does not run it again', async () => {
+    let n = 0;
+    const u = make({ refresh: async () => { throw new Error('gone'); } });
+    const warn = console.warn;
+    console.warn = () => {};
+    const s = u.add([1], async () => { n++; });
+    await Promise.all([s.run(), s.run(), u.undo()]);
+    await s.run();
+    console.warn = warn;
+    assert.equal(n, 1);
+});
+
+test('unsaved changes in the editor: nothing is written and the step stays', async () => {
+    let ready = false, n = 0;
+    const u = make({ ready: async () => ready });
+    u.add([1], async () => { n++; });
+    assert.deepEqual(await u.undo(), []);
+    assert.equal(n, 0);
+    ready = true;
+    assert.deepEqual(await u.undo(), [1]);
+});

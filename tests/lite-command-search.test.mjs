@@ -66,7 +66,7 @@ test('command search: actions from state, spaces except the active one, menus wi
   assert.ok(!ids.includes('project:open-recent'), 'disabled entry left out');
   assert.ok(!ids.includes('settings:language'), 'nested settings menu left out');
   assert.equal(a.find((x) => x.id === 'settings:theme').hint, 'on');
-  assert.equal(a.find((x) => x.id === 'project:add-file').label, 'Audio file');
+  assert.equal(a.find((x) => x.id === 'project:add-file').label, 'Open audio file');
   // without a recording: no recording actions
   const b = paletteActions({ spaces: [], activeSpace: '', panels: [], inView: false, hasRecording: false, canAnalyze: false, projectMenu: [], settingsMenu: [] });
   assert.deepEqual(b.map((x) => x.id), ['shortcuts']);

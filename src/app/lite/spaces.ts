@@ -1,5 +1,5 @@
 // ═══════════════════════════════════════════════════════════════════════
-// app/lite/spaces.ts — Spaces in SignaVis Lite (tabs at the top, panels below)
+// app/lite/spaces.ts — Spaces in SignaVis Lite (page bar at the bottom, panels above)
 //
 // Each space has its own dock layout (dockview-core). A panel is one DOM
 // element that lives in exactly one space: the editor (player + both
@@ -13,9 +13,8 @@
 import type { DockviewApi, IContentRenderer } from 'dockview-core';
 import '../../styles/vendor/dockview.css';
 import {
-    isVisible, layoutUsable, parseSpacesState, stringifySpacesState,
-    type SpaceDef, type SpacesState,
-} from './spaces-state.ts';
+    closedPanels, isVisible, layoutUsable, missingPanels, parseSpacesState, stringifySpacesState,
+    type SpaceDef, type SpacesState, type StoredSpace, GAP, samePanels, sideWidths, withGaps } from './spaces-state.ts';
 
 export interface PanelDef {
     id: string;
@@ -32,8 +31,8 @@ export interface SpacesStorage {
 }
 
 export interface SpacesShellOptions {
-    /** The space tabs are inserted before this element (in the top bar). */
-    tabsBefore: Element;
+    /** Element that takes the space tabs (the page bar at the bottom). */
+    tabsHost: Element;
     /** Element whose place the spaces take (it is moved into its panel by that panel's mount). */
     replace: HTMLElement;
     spaces: SpaceDef[];
@@ -46,6 +45,10 @@ export interface SpacesShellOptions {
     bar?: HTMLElement;
     /** After a space was shown (e.g. resize the player). */
     onSpaceShown?: (id: string) => void;
+    /** The user went to a space with its tab (not: something in it was brought to the front). */
+    onTab?: (id: string) => void;
+    /** Side columns were hidden or shown, a panel was closed, opened or maximised. */
+    onSidesChanged?: () => void;
 }
 
 interface SpaceRuntime {
@@ -57,8 +60,16 @@ interface SpaceRuntime {
     sizesPending?: boolean;
     /** Folded groups (by group id) and the height each had before folding. */
     folded: Map<string, number>;
+    /** Groups hidden by toggleSide (they have no place on the page to tell the side from). */
+    hiddenSides?: Map<string, 'left' | 'right'>;
+    /** Widths of the side columns before a narrow window shrank them. */
+    wanted?: Map<string, number>;
+    /** Widths of the side columns when they were last visible (group ids repeat from space to space). */
+    widths: Map<string, number>;
     /** Panels whose groups fold once the space is shown with a size. */
     foldPending?: string[];
+    /** A layout is being put in: the changes it causes are not the user's. */
+    loading?: boolean;
 }
 
 /** Height of a folded group: its tab row plus the group border. */
@@ -86,7 +97,7 @@ export class SpacesShell {
         this.#tabs.className = 'spaces-tabs';
         this.#tabs.setAttribute('role', 'tablist');
         this.#tabs.setAttribute('aria-label', 'Spaces');
-        o.tabsBefore.before(this.#tabs);
+        o.tabsHost.appendChild(this.#tabs);
         this.#tabs.addEventListener('keydown', (e) => this.#onTabKey(e));
         for (const p of o.panels) {
             const host = document.createElement('div');
@@ -112,9 +123,9 @@ export class SpacesShell {
             tab.dataset.space = def.id;
             tab.innerHTML = `${def.icon}<span></span>`;
             tab.querySelector('span')!.textContent = def.title;
-            tab.addEventListener('click', () => void this.show(def.id));
+            tab.addEventListener('click', () => void this.go(def.id));
             this.#tabs.appendChild(tab);
-            this.#spaces.set(def.id, { def, el, tab, api: null, folded: new Map() });
+            this.#spaces.set(def.id, { def, el, tab, api: null, folded: new Map(), widths: new Map() });
         }
         if (o.bar) this.el.prepend(o.bar);
         o.replace.replaceWith(this.el);
@@ -184,6 +195,13 @@ export class SpacesShell {
         this.#scheduleSave();
     }
 
+    /** The user goes to a space (tab, key, menu, search): what is selected comes along (`onTab`). */
+    async go(id: string) {
+        const from = this.#state.active;
+        await this.show(id);
+        if (from !== id && this.#state.active === id) this.#o.onTab?.(id);
+    }
+
     /** Show a space; builds its layout the first time. */
     async show(id: string) {
         const sp = this.#spaces.get(id);
@@ -194,9 +212,10 @@ export class SpacesShell {
             this.#state.active = id;
             this.#scheduleSave();
         }
+        this.el.dataset.space = id;
         this.#syncTabs();
         if (!sp.api) this.#build(sp);
-        else sp.api.layout(sp.el.clientWidth, sp.el.clientHeight, true);
+        else this.#resize(sp);
         if (sp.sizesPending && sp.el.clientWidth > 0) { sp.sizesPending = false; this.#applySizes(sp); }
         if (sp.foldPending?.length && sp.el.clientWidth > 0) this.#applyPendingFolds(sp);
         for (const p of sp.api?.panels ?? []) if (p.api.isVisible) this.#panels.get(p.id)?.def.onShow?.();
@@ -208,8 +227,11 @@ export class SpacesShell {
         const sp = [...this.#spaces.values()].find((s) => s.def.panels.includes(panelId));
         if (!sp) return;
         await this.show(sp.def.id);
+        if (sp.api?.hasMaximizedGroup()) sp.api.exitMaximizedGroup();
         if (sp.api && !sp.api.getPanel(panelId)) this.#place(sp, panelId);
         const panel = sp.api?.getPanel(panelId);
+        const hidden = panel && sp.hiddenSides?.get(panel.group.id);
+        if (hidden) this.toggleSide(hidden, true);
         panel?.api.setActive();
         if (panel && sp.folded.has(panel.group.id)) this.#unfold(sp, panel.group);
     }
@@ -238,7 +260,7 @@ export class SpacesShell {
 
     /** Forget every stored layout and fold (spaces start with their standard layout after a reload). */
     async resetLayouts() {
-        for (const st of Object.values(this.#state.spaces)) { st.layout = null; delete st.collapsed; }
+        for (const st of Object.values(this.#state.spaces)) { st.layout = null; delete st.collapsed; delete st.hidden; delete st.closed; }
         if (this.#saveTimer) { clearTimeout(this.#saveTimer); this.#saveTimer = null; }
         this.#resetting = true;   // the dock layouts still fire changes until the page goes
         await this.#save();
@@ -274,24 +296,68 @@ export class SpacesShell {
         if (j < 0) return;
         e.preventDefault();
         tabs[j].tab.focus();
-        void this.show(tabs[j].def.id);
+        void this.go(tabs[j].def.id);
     }
 
     #build(sp: SpaceRuntime) {
         const dv = this.#dv!;
         const api = dv.createDockview(sp.el, {
-            theme: { ...dv.themeAbyss, name: 'signavis', className: 'dockview-theme-signavis', gap: 4 },
+            theme: { ...dv.themeAbyss, name: 'signavis', className: 'dockview-theme-signavis', gap: GAP },
             disableFloatingGroups: true,
+            disableAutoResizing: true,   // #resize: the side columns keep their width
             createComponent: ({ id }) => this.#renderer(id),
         });
         sp.api = api;
-        const stored = this.#state.spaces[sp.def.id]?.layout;
+        this.#load(sp);
+        api.onDidLayoutChange(() => this.#syncHeaders(sp));
+        sp.el.addEventListener('pointerdown', (e) => { if ((e.target as Element).closest?.('.dv-sash')) sp.wanted = undefined; }, true);   // the user sets the width
+        new ResizeObserver(() => { if (!sp.el.hidden && sp.el.clientWidth > 0) this.#resize(sp); }).observe(sp.el);
+        this.#watchFoldClicks(sp);
+        // Double click on a tab: this panel fills the space, and back.
+        sp.el.addEventListener('dblclick', (e) => {
+            const tab = (e.target as Element).closest?.('.dv-tab');
+            const g = tab && !(e.target as Element).closest('.dv-default-tab-action') ? api.groups.find((x) => x.element.contains(tab)) : null;
+            if (g && !sp.folded.has(g.id)) this.toggleMaximize(g.activePanel?.id);
+        });
+        api.onDidLayoutChange(() => {
+            if (sp.loading) return;
+            const st = (this.#state.spaces[sp.def.id] ??= { layout: null });
+            // a maximised panel is a moment, not the layout; a panel closed (or opened) meanwhile is one
+            if (api.hasMaximizedGroup() && samePanels(st.layout, api.panels.map((p) => p.id))) return;
+            st.layout = api.toJSON();
+            const closed = closedPanels(sp.def, new Set(api.panels.map((p) => p.id)), st.closed);
+            if (closed.length) st.closed = closed; else delete st.closed;
+            this.#scheduleSave();
+        });
+        api.onDidMaximizedGroupChange(() => this.#o.onSidesChanged?.());
+        api.onDidRemovePanel(() => { if (!sp.loading) this.#o.onSidesChanged?.(); });
+        api.onDidActivePanelChange(({ panel }) => { if (panel && !sp.el.hidden) this.#panels.get(panel.id)?.def.onShow?.(); });
+    }
+
+    /** Put the stored (or the standard) layout into the dock; also after it was changed as a whole (Layouts). */
+    #load(sp: SpaceRuntime) {
+        const api = sp.api!;
+        const st = this.#state.spaces[sp.def.id];
+        sp.loading = true;
+        if (api.hasMaximizedGroup()) api.exitMaximizedGroup();
+        if (api.panels.length) api.clear();
+        sp.folded.clear();
+        sp.widths.clear();
+        sp.wanted = undefined;
+        sp.sizesPending = false;
+        const stored = st?.layout;
         // A panel belongs to the space that lists it, so restored and default layouts never share one.
         const own = new Set(sp.def.panels.filter((id) => this.#panels.has(id)));
         const onDemand = new Set(sp.def.onDemand ?? []);
         let restored = false;
-        if (stored && layoutUsable(stored, own, onDemand)) {
-            try { api.fromJSON(stored as any); restored = api.panels.length > 0; }
+        if (stored && layoutUsable(stored, own)) {
+            // Built while hidden (no size): lay it out at its stored size, else every column shrinks to its minimum.
+            const { width, height } = (stored as any).grid ?? {};
+            if (!sp.el.clientWidth && width > 0 && height > 0) api.layout(width, height, true);
+            const layout = withGaps(stored) as any;
+            // titles as they are called now, not as when the layout was stored
+            for (const [id, entry] of Object.entries<any>(layout.panels)) entry.title = this.#panels.get(id)?.title ?? entry.title;
+            try { api.fromJSON(layout); restored = api.panels.length > 0; }
             catch (e) { console.warn(`[spaces] layout of ${sp.def.id} not usable, using the default`, e); api.clear(); }
         }
         if (!restored) {
@@ -306,15 +372,103 @@ export class SpacesShell {
             // Hidden (built eagerly): dockview splits a zero-size area evenly; set the sizes once it is shown.
             if (sp.el.clientWidth === 0) sp.sizesPending = true;
         }
+        if (restored) for (const id of missingPanels(sp.def, new Set(api.panels.map((p) => p.id)), st?.closed)) {
+            const front = api.activePanel;
+            this.#place(sp, id);
+            front?.api.setActive();
+        }
+        const hidden = restored ? st?.hidden ?? {} : {};
+        sp.hiddenSides = new Map(Object.entries(hidden).filter(([id]) => api.groups.some((g) => g.id === id)));
+        for (const g of api.groups) if (g.api.isVisible === sp.hiddenSides.has(g.id)) g.api.setVisible(!sp.hiddenSides.has(g.id));
+        this.#syncHeaders(sp);
         // Folding sets sizes: a space built while hidden (size 0) folds once it is shown.
-        sp.foldPending = restored ? [...(this.#state.spaces[sp.def.id]?.collapsed ?? [])] : [...(sp.def.startCollapsed ?? [])];
+        sp.foldPending = restored ? [...(st?.collapsed ?? [])] : [...(sp.def.startCollapsed ?? [])];
         if (sp.el.clientWidth > 0) this.#applyPendingFolds(sp);
-        this.#watchFoldClicks(sp);
-        api.onDidLayoutChange(() => {
-            (this.#state.spaces[sp.def.id] ??= { layout: null }).layout = api.toJSON();
-            this.#scheduleSave();
+        sp.loading = false;
+    }
+
+    /** The panel a space is about (its first one): it gets the room, the columns beside it keep their width. */
+    #main(sp: SpaceRuntime) { return sp.api?.getPanel(sp.def.panels[0])?.group ?? null; }
+
+    /** Groups left or right of the main one. */
+    #sides(sp: SpaceRuntime): { group: any; side: 'left' | 'right' }[] {
+        const main = this.#main(sp)?.element.getBoundingClientRect();
+        if (!main) return [];
+        return sp.api!.groups.flatMap((group) => {
+            const st = sp.hiddenSides?.get(group.id);
+            if (st) return [{ group, side: st }];
+            const r = group.element.getBoundingClientRect();
+            return r.right <= main.left + 1 ? [{ group, side: 'left' as const }] : r.left >= main.right - 1 ? [{ group, side: 'right' as const }] : [];
         });
-        api.onDidActivePanelChange(({ panel }) => { if (panel && !sp.el.hidden) this.#panels.get(panel.id)?.def.onShow?.(); });
+    }
+
+    #resize(sp: SpaceRuntime) {
+        const api = sp.api!, w = sp.el.clientWidth, height = sp.el.clientHeight;
+        if (w === api.width) { api.layout(w, height, true); return; }
+        // one entry per column: groups on top of each other share their width
+        const columns = new Map<number, any>();
+        if (api.width > 0 && !sp.sizesPending) {
+            for (const { group } of this.#sides(sp)) if (group.api.isVisible) columns.set(Math.round(group.element.getBoundingClientRect().left), group);
+        }
+        const groups = [...columns.values()];
+        const before = groups.map((g) => sp.wanted?.get(g.id) ?? g.api.width);
+        api.layout(w, height, true);
+        const after = sideWidths(before, w);
+        groups.forEach((g, i) => g.api.setSize({ width: after[i] }));
+        // narrower than wanted for now: back to it when there is room again
+        sp.wanted = after.some((x, i) => x !== before[i]) ? new Map(groups.map((g, i) => [g.id, before[i]])) : undefined;
+    }
+
+    /** A main panel alone in its group needs no tab: its space already names it. */
+    #syncHeaders(sp: SpaceRuntime) {
+        const main = this.#main(sp);
+        for (const g of sp.api!.groups) {
+            const hide = g === main && g.panels.length === 1;
+            if (g.model.header.hidden !== hide) g.model.header.hidden = hide;
+            // the main panel cannot be closed: no × on its tab
+            const tabs = g.element.querySelectorAll('.dv-tab');
+            g.panels.forEach((p, i) => tabs[i]?.classList.toggle('is-main', p.id === sp.def.panels[0]));
+        }
+    }
+
+
+    /** Hide or show the columns left / right of the main panel; returns whether they are shown now. */
+    toggleSide(side: 'left' | 'right', show?: boolean): boolean {
+        const sp = this.#spaces.get(this.#state.active);
+        if (!sp?.api) return true;
+        const all = this.#sides(sp);
+        const groups = all.filter((x) => x.side === side).map((x) => x.group);
+        // hiding hands the room to the neighbours in turn; the main panel is to have it, the other column stays
+        for (const { group } of all) {
+            const w = group.api.width, was = sp.widths.get(group.id);
+            if (group.api.isVisible && !(was && Math.abs(was - w) <= 4)) sp.widths.set(group.id, w);   // rounding must not add up
+        }
+        const on = show ?? groups.some((g) => !g.api.isVisible);
+        sp.hiddenSides ??= new Map();
+        for (const g of groups) {
+            if (on) sp.hiddenSides.delete(g.id); else sp.hiddenSides.set(g.id, side);
+            g.api.setVisible(on);
+        }
+        for (const { group } of all) {
+            const w = sp.widths.get(group.id);
+            if (w && group.api.isVisible) group.api.setSize({ width: w });
+        }
+        const st = (this.#state.spaces[sp.def.id] ??= { layout: null });
+        if (sp.hiddenSides.size) st.hidden = Object.fromEntries(sp.hiddenSides); else delete st.hidden;
+        this.#scheduleSave();
+        this.#o.onSidesChanged?.();
+        return on;
+    }
+
+    /** Side columns of the shown space: exist / shown. */
+    sides(): Record<'left' | 'right', { any: boolean; shown: boolean }> {
+        const sp = this.#spaces.get(this.#state.active);
+        const all = sp?.api ? this.#sides(sp) : [];
+        const of = (side: 'left' | 'right') => {
+            const g = all.filter((x) => x.side === side);
+            return { any: g.length > 0, shown: g.some((x) => x.group.api.isVisible) };
+        };
+        return { left: of('left'), right: of('right') };
     }
 
     /** Add a panel to the layout: by its `arrange` entry if that panel is placed, else as a tab next to `fallback`. */
@@ -407,6 +561,63 @@ export class SpacesShell {
         const st = (this.#state.spaces[sp.def.id] ??= { layout: null });
         if (ids.length) st.collapsed = ids; else delete st.collapsed;
         this.#scheduleSave();
+    }
+
+    /** Panels of the shown space for the menu; the main panel is always open. */
+    panelList(): { id: string; title: string; open: boolean; fixed: boolean }[] {
+        const sp = this.#spaces.get(this.#state.active);
+        if (!sp?.api) return [];
+        return sp.def.panels.flatMap((id, i) => {
+            const p = this.#panels.get(id);
+            return p ? [{ id, title: p.def.title, open: !!sp.api!.getPanel(id), fixed: i === 0 }] : [];
+        });
+    }
+
+    /** Close an open panel of the shown space, or open (and show) a closed one. */
+    togglePanel(id: string) {
+        const sp = this.#spaces.get(this.#state.active);
+        if (!sp?.api || !sp.def.panels.includes(id)) return;
+        const panel = sp.api.getPanel(id);
+        if (!panel) { void this.reveal(id).then(() => this.#o.onSidesChanged?.()); return; }
+        if (id !== sp.def.panels[0]) panel.api.close();
+    }
+
+    get maximized(): boolean { return !!this.#spaces.get(this.#state.active)?.api?.hasMaximizedGroup(); }
+
+    /** The panel in use (or the one given) fills the space; again: back to the layout. */
+    toggleMaximize(panelId?: string) {
+        const api = this.#spaces.get(this.#state.active)?.api;
+        if (!api) return;
+        if (api.hasMaximizedGroup()) { api.exitMaximizedGroup(); return; }
+        const panel = (panelId ? api.getPanel(panelId) : null) ?? api.activePanel;
+        if (panel) api.maximizeGroup(panel);
+    }
+
+    /** The arrangement of the shown space, to keep under a name. */
+    currentLayout(): { space: string; state: Omit<StoredSpace, 'available'> } | null {
+        const sp = this.#spaces.get(this.#state.active);
+        if (!sp?.api) return null;
+        if (sp.api.hasMaximizedGroup()) sp.api.exitMaximizedGroup();
+        const { available: _a, ...st } = this.#state.spaces[sp.def.id] ?? { layout: null };
+        return { space: sp.def.id, state: structuredClone({ ...st, layout: sp.api.toJSON() }) };
+    }
+
+    /** Use a kept arrangement (or, with null, the standard one) for a space and show it. */
+    async applyLayout(space: string, state: Omit<StoredSpace, 'available'> | null) {
+        const sp = this.#spaces.get(space);
+        if (!sp) return;
+        const available = this.#state.spaces[space]?.available;
+        this.#state.spaces[space] = { ...(state ? structuredClone(state) : { layout: null }), ...(available ? { available } : {}) };
+        await this.show(space);
+        if (sp.api) {
+            this.#load(sp);
+            if (sp.sizesPending) { sp.sizesPending = false; this.#applySizes(sp); }
+            else if (!state) this.#applySizes(sp);
+            this.#resize(sp);
+            for (const p of sp.api.panels) if (p.api.isVisible) this.#panels.get(p.id)?.def.onShow?.();
+        }
+        this.#scheduleSave();
+        this.#o.onSidesChanged?.();
     }
 
     /** Standard sizes of the arranged panels (after a build without a real size). */

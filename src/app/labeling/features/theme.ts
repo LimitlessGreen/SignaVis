@@ -1,11 +1,13 @@
-// Theme toggle: light / dark, saved in prefs; without a saved choice the system setting wins.
+// Theme toggle: light / dark, saved in prefs; without a saved choice the system setting wins
+// (SignaVis Lite starts dark: spectrograms and their colours read best on neutral dark grey).
 import { Sun, Moon } from 'lucide-static';
+import { isLite } from '../../../infrastructure/tauri/runtime.ts';
 import { prefs } from '../../../infrastructure/storage/prefs.ts';
 
 const KEY = 'aw:theme';
 
-const systemTheme = (): 'light' | 'dark' =>
-    (window.matchMedia?.('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+const defaultTheme = (): 'light' | 'dark' =>
+    (!isLite() && window.matchMedia?.('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
 
 export function installThemeToggle(button: HTMLElement | null): void {
     if (!button) return;
@@ -14,9 +16,9 @@ export function installThemeToggle(button: HTMLElement | null): void {
         button.innerHTML = theme === 'light' ? Sun : Moon;
         button.setAttribute('aria-pressed', String(theme === 'light'));
     };
-    apply(prefs.get(KEY) || systemTheme());
+    apply(prefs.get(KEY) || defaultTheme());
     button.addEventListener('click', () => {
-        const current = document.documentElement.getAttribute('data-theme') || systemTheme();
+        const current = document.documentElement.getAttribute('data-theme') || defaultTheme();
         const next = current === 'light' ? 'dark' : 'light';
         apply(next);
         prefs.set(KEY, next);

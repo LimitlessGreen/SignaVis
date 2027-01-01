@@ -440,6 +440,24 @@
     outline-offset: 1px;
 }
 
+/* Lite: the labels stand out, not the empty track; the range on screen is marked as in the overview. */
+body.lite-editor-chrome {
+    .overview-label-section { position: relative; }
+    .overview-label-tracks:not([hidden])::after {
+        content: ''; position: absolute; inset: 0 auto 0 var(--view-from, 0%); width: calc(var(--view-to, 0%) - var(--view-from, 0%));
+        border: solid var(--color-accent); border-width: 0 1.5px; background: color-mix(in srgb, var(--color-accent) 7%, transparent);
+        pointer-events: none; z-index: 1;
+    }
+    .overview-label-bar, .overview-label-tab { height: 20px; }
+    .overview-label-view-tab, .overview-label-group-header { font-size: 10.5px; font-weight: 600; letter-spacing: 0; text-transform: none; }
+    .overview-label-group-header { height: 15px; line-height: 15px; color: var(--color-text-secondary); background: none; }
+    .overview-label-row { height: 17px; background: rgba(255, 255, 255, 0.025); }
+    .overview-label-row-name { line-height: 17px; font-size: 10.5px; font-weight: 600; letter-spacing: 0; }
+    .overview-label-segment { top: 2px; bottom: 2px; border-radius: 2px; background: var(--label-seg, rgba(148, 163, 184, 0.6)); }
+    .overview-label-segment:hover, .overview-label-segment.focused { background: var(--label-seg, rgba(148, 163, 184, 0.6)); outline: 1px solid var(--color-text-primary); }
+    .overview-label-segment.selected, .overview-label-segment.multi-selected { background: rgba(var(--color-accent-rgb), 0.65); }
+}
+
 /* Light theme: white-on-tint segments and names vanish, so the species colour fills the segment. */
 html[data-theme='light'] {
     .overview-label-group-header { color: var(--color-text-secondary); background: none; border-top-color: var(--color-border); }

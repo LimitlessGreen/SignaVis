@@ -48,7 +48,7 @@ import { timeIoU, templateFrom } from '../../domain/similar/ncc.ts';
 import { GroupReview } from '../../ui/components/similar-review/group-review.ts';
 import { openLabelNameEditor } from '../../domain/annotations.ts';
 import { SimilarReview } from '../../ui/components/similar-review/similar-review.ts';
-import { keyScope } from '../../shared/keymap.ts';
+import { keyScope, setKeyTarget } from '../../shared/keymap.ts';
 import { installOverlayPeekKey } from '../../ui/components/similar-review/overlay-peek.ts';
 import { isOwnSet, normalizeSet, setStatusFromValidation, adoptLabels, labelsToAdopt, adoptedSourceIds, withoutAdopted, labelsInBox, applyPlayerRestore, migrateSessionState, setDisplayName, removeSetLabels, soloHidden, isSoloSet } from '../../app/annotation-sets.ts';
 import { OWN_SOURCE_ID, DEFAULT_LAYER_ID, migrateToOwnSource, activeLayerId, asOwnLabel, isOwnLabel, ownLayers, addLayer, renameLayer, setActiveLayer, removeLayer, setLayerAnnotator } from '../../app/label-sources.ts';
@@ -73,6 +73,7 @@ import { createAboutPanel } from '../../ui/panels/about-panel.ts';
 import { ExplorePanel } from '../../ui/panels/explore-panel.ts';
 import { showContextMenu } from '../../ui/components/context-menu/context-menu.ts';
 import { showUndoToast } from '../../ui/components/toast/undo-toast.ts';
+import { ReviewUndo } from '../review-undo.ts';
 import { resolveRecordingContext, formatCoords, CONTEXT_SOURCE_TEXT } from '../../app/recording-context.ts';
 import { RecordingContextBlock } from '../../ui/panels/recording-context-block.ts';
 import {
@@ -83,7 +84,7 @@ import {
 } from '../../app/analysis-backend-config.ts';
 import { createProjectRepositoryRuntime } from '../../infrastructure/tauri/project-repository-runtime.ts';
 import { getDesktopRuntimeInfo } from '../../infrastructure/tauri/desktop-runtime-info.ts';
-import { Tags, Bird, Globe, CircleHelp, SlidersHorizontal, Info, Volume2, FolderOpen, AudioLines, ListChecks, Library, LayoutGrid, PenLine, ChartScatter } from 'lucide-static';
+import { Tags, Bird, Globe, CircleHelp, SlidersHorizontal, Info, Volume2, FolderOpen, AudioLines, ListChecks, Library, LayoutGrid, PenLine, ChartScatter, PanelLeft, PanelRight } from 'lucide-static';
 import { SpeciesListStore, speciesFilterSet } from '../../domain/species-lists.ts';
 import { SpeciesListsPanel } from '../../ui/panels/species-lists-panel.ts';
 import { SimilarPanel } from '../../ui/panels/similar-panel.ts';
@@ -106,7 +107,6 @@ import { createXcUpload } from './features/xc-upload.ts';
 import { dedupeLabels } from './dedupe-labels.ts';
 import { initSponsorCard } from './sponsor-card.ts';
 import { initCommunityHint, COMMUNITY_URL } from './community-hint.ts';
-import { initWipNotice } from './wip-notice.ts';
 import { SIGNAVIS_VERSION } from '../../version.ts';
 import { initHelpMenu, HELP_ICONS } from './help-menu.ts';
 import { formatMinSec } from '../../shared/utils.ts';
@@ -206,7 +206,8 @@ const ULTRASOUND_PROMPT_KEY = 'signavis.labeling.ultrasound-prompt.v1';
 const BIRDNET_SHOW_LABELS_KEY = 'signavis.labeling.birdnet-show-labels.v1';
 const readFlag = (key, fallback) => prefs.flag(key, fallback);
 const writeFlag = (key, on) => prefs.setFlag(key, on);
-const showMainWaveform = prefs.get(SHOW_WAVEFORM_KEY) !== '0';
+// Lite: off unless switched on, the strip below the spectrogram shows the waveform already.
+const showMainWaveform = isLite() ? prefs.get(SHOW_WAVEFORM_KEY) === '1' : prefs.get(SHOW_WAVEFORM_KEY) !== '0';
 const player = new BirdNETPlayer(document.getElementById('playerRoot'), {
   showFileOpen: false,
   enableProgressiveSpectrogram: true,
@@ -225,9 +226,9 @@ if (player._state) {
   player._state.ultrasoundPrompt = readFlag(ULTRASOUND_PROMPT_KEY, true);
 }
 
-// Initialize daily tips (shows one tip per day unless disabled) — not on first run: the onboarding comes first
+// Initialize daily tips (shows one tip per day unless disabled; Lite: only from the start screen and Help) — not on first run: the onboarding comes first
 const _onboardingAtStart = onboardingPending();
-if (!_onboardingAtStart) { try { initDailyTips({ host: player.root }); } catch (e) { /* ignore */ } }
+if (!_onboardingAtStart && !isLite()) { try { initDailyTips({ host: player.root }); } catch (e) { /* ignore */ } }
 
 /** Show the daily tips now (Help panel, help menu). */
 function showDailyTips() {
@@ -696,6 +697,10 @@ initHelpMenu({
     { group: 'Learn', icon: HELP_ICONS.Lightbulb, label: 'Daily tips', hint: 'Small things worth knowing', keywords: 'tip hint', action: () => showDailyTips() },
     { group: 'Learn', icon: HELP_ICONS.PlayCircle, label: 'Load demo recording', hint: 'Try SignaVis on a sample', keywords: 'example sample try', action: () => loadDemoRecording() },
     { group: 'Learn', icon: HELP_ICONS.RotateCcw, label: 'Run setup again', hint: 'Language, region and model', keywords: 'onboarding wizard start', action: () => runOnboarding() },
+    ...(isLite() ? [
+      { group: 'Learn', icon: HELP_ICONS.PlayCircle, label: 'Documentation', hint: 'In the browser', keywords: 'manual guide docs', action: () => void liteMenuAction('docs') },
+      { group: 'SignaVis', icon: HELP_ICONS.Info, label: 'Open the web version', keywords: 'browser online', action: () => void liteMenuAction('web-app') },
+    ] : []),
     { group: 'SignaVis', icon: HELP_ICONS.Info, label: 'About SignaVis', keywords: 'version license credits', action: () => openInfoDialog(aboutPanelEl, 'About') },
     { group: 'SignaVis', icon: HELP_ICONS.MessagesSquare, label: 'Community on Telegram', hint: 'Questions, ideas, recordings', keywords: 'chat forum telegram discuss help support', action: () => window.open(COMMUNITY_URL, '_blank', 'noopener') },
     { group: 'SignaVis', icon: HELP_ICONS.Bug, label: 'Report a problem', hint: 'Opens GitHub issues', keywords: 'bug issue feedback idea', action: () => window.open(ISSUES_URL, '_blank', 'noopener') },
@@ -707,16 +712,9 @@ initHelpMenu({
 // Telegram community: one non-modal hint from the second start on (help menu + About keep the link).
 // Started here, not after project loading, so a slow restore does not hold it back; the veto is read
 // lazily and waits while the phone viewer or the onboarding is up (or not yet initialised).
-try {
+if (!isLite()) try {
   initCommunityHint({ suppress: () => { try { return mobileApp.isActive || _onboardingOpen; } catch { return true; } } });
 } catch { /* ignore */ }
-
-// Desktop app (Lite): "work in progress" notice with feedback links, until dismissed for this version.
-if (isLite()) {
-  try {
-    initWipNotice({ version: SIGNAVIS_VERSION, suppress: () => { try { return mobileApp.isActive || _onboardingOpen || (_onboardingAtStart && !annotatorProfile.onboardingDone); } catch { return true; } } });
-  } catch { /* ignore */ }
-}
 
 // About panel simplified to a GitHub link (no extra runtime handlers)
 
@@ -801,7 +799,7 @@ keyScope('app').addEventListener('keydown', (e) => {
     birdnetPanel.analyze();
   } else if (k === 'u') {
     e.preventDefault();
-    sidebar.setActive('upload');
+    void openUpload();
   } else if (k === 'f') {
     const shown = propsPanel.displayedLabel;
     // A suggestion removed meanwhile (review closed) still leads to the label it was found from
@@ -1586,8 +1584,7 @@ async function openProject() {
     onOpenFolder: () => chooseProjectFolder(),
     onReopenRecent: () => reopenRecentFolder(),
     onUseBrowserProject: async () => {
-      await projectAutosaver?.flush();
-      await spaces?.flush();
+      await flushPage();
       lsSet(PROJECT_LOCATION_KEY, 'browser');
       window.location.reload();
     },
@@ -1680,7 +1677,7 @@ async function migrateBirdnetSets() {
     await appAlert(`Moving the BirdNET results failed: ${e?.message || e}`, { title: 'Move BirdNET results' });
     return;
   }
-  await spaces?.flush?.();
+  await flushPage();
   window.location.reload();
 }
 
@@ -1788,6 +1785,8 @@ function maybeShowProjectFolderModal() {
   setTimeout(() => document.getElementById('projectFolderChooseBtn').focus(), 60);
 }
 
+/** Lite: project folder just created around existing recordings; Browse offers them right after the reload. */
+const NEW_FOLDER_KEY = 'signavis.lite.new-folder';
 /**
  * Pick a folder; a folder without project gets one (current session or empty). Then reload into it.
  * `preset`: a known folder handle (Lite "Open Recent") instead of the picker.
@@ -1810,9 +1809,9 @@ async function chooseProjectFolder(preset = null) {
     let nFiles = 0;
     try { nFiles = (await store.listAudio()).length; } catch { /* count is only informative */ }
     const found = nFiles
-      ? `“${handle.name}” contains ${nFiles} audio file${nFiles === 1 ? '' : 's'}. They stay where they are — nothing is moved or renamed; they appear in the recordings tree.`
+      ? `“${handle.name}” contains ${nFiles} audio file${nFiles === 1 ? '' : 's'}. They stay where they are: nothing is moved or renamed.${isLite() ? '' : ' They appear in the recordings tree.'}`
       : `“${handle.name}” has no audio files yet.`;
-    const adds = 'The app only adds project.signavis.json (labels) and, for Xeno-canto downloads, an xc/ folder.';
+    const adds = `The app only adds project.signavis.json (labels)${isLite() ? ', a .signavis folder (catalog)' : ''} and, for Xeno-canto downloads, an xc/ folder.`;
     const n = recordingManager.size;
     let takeOver = false;
     if (n > 0) {
@@ -1829,9 +1828,10 @@ async function chooseProjectFolder(preset = null) {
     if (takeOver) snap.entries = await copyEntriesIntoFolder(store, snap.entries);
     try { await store.saveProject(serializeProject({ ...snap, settings: { taxonomyLang: state.taxonomyLang } }, meta)); }
     catch (e) { await appAlert(`Could not write to “${handle.name}”: ${e?.message || e}`, { title: 'Folder error' }); return; }
+    if (isLite() && nFiles && !takeOver) { try { sessionStorage.setItem(NEW_FOLDER_KEY, store.rootPath); } catch { /* the empty Browse offers it as well */ } }
   }
   await rememberFolder(handle);
-  await spaces?.flush();
+  await flushPage();
   lsSet(PROJECT_LOCATION_KEY, 'folder');
   window.location.reload();
 }
@@ -1910,12 +1910,18 @@ async function keepFileInProjectFolder(entry, file) {
   }
 }
 
+/** Before the page goes: store Review decisions still waiting, then the project and the panel layouts. */
+async function flushPage() {
+  await _reviewView?.drain();
+  await projectAutosaver?.flush();
+  await spaces?.flush();
+}
+
 async function reopenRecentFolder() {
   if (!recentFolderHandle) return;
   const perm = await ensurePermission(recentFolderHandle, { request: true });
   if (perm !== 'granted') return;
-  await projectAutosaver?.flush();
-  await spaces?.flush();
+  await flushPage();
   lsSet(PROJECT_LOCATION_KEY, 'folder');
   window.location.reload();
 }
@@ -2487,6 +2493,7 @@ setActiveSet(OWN_SOURCE_ID);
  */
 async function activateRecordingEntry(entry) {
   _activations++;
+  leaveHome();
   closeSimilarReview();
   try { groupReview.close(); } catch { /* before the overview exists */ }
   // 1. Save current labels into the leaving entry (guarded helper avoids
@@ -2724,6 +2731,7 @@ async function prepareRecordingLoad() {
 
 /** After the new recording is active: drop the one it replaces. */
 function finishRecordingLoad(prep) {
+  leaveHome();
   if (prep?.replace && recordingManager.getById(prep.replace.id)) removeRecordingWithUndo(prep.replace);
 }
 
@@ -3483,6 +3491,10 @@ birdnetBackendToggle?.addEventListener('click', () => {
   wrap.hidden = !wrap.hidden;
   birdnetBackendToggle.setAttribute('aria-expanded', String(!wrap.hidden));
 });
+/** After an analysis: Lite decides on detections in Suggestions, elsewhere they are in the label list. */
+function showDetections() {
+  if (spaces) void spaces.reveal('suggestions'); else sidebar.setActive('labels');
+}
 const birdnetPanel = new BirdNETPanel({
   modelUrlInput:      document.getElementById('birdnetModelUrl'),
   modelPresetSelect:  document.getElementById('birdnetModelPreset'),
@@ -3517,6 +3529,7 @@ const birdnetPanel = new BirdNETPanel({
     const _runFor = startedFor ?? recordingManager?.activeId ?? null;
     const run = await storeBirdnetRun(_runFor, labels, meta);
     if (run) {
+      void checkReviewAvailable().then(() => _reviewView?.refresh());   // its finds are open in Review, too
       // the editor shows the newest run of a recording (as after a reload): it replaces the run shown so far
       if (!state.labelSets.has(run.set.id)) state.labelSets.set(run.set.id, run.set);
       const fresh = (list) => [...list.filter((l) => !String(l.setId || '').startsWith('run:')), ...run.labels];
@@ -3529,7 +3542,7 @@ const birdnetPanel = new BirdNETPanel({
       }
       labelStore.replaceAll(fresh(state.labels));
       syncToPlayer();
-      if (readFlag(BIRDNET_SHOW_LABELS_KEY, true)) sidebar.setActive('labels');
+      if (readFlag(BIRDNET_SHOW_LABELS_KEY, true)) showDetections();
       return;
     }
     // Find or lazily create the shared BirdNET set
@@ -3551,7 +3564,7 @@ const birdnetPanel = new BirdNETPanel({
       return;
     }
     labelStore.add(labels.map((lbl) => ({ ...lbl, setId: birdnetSetId, recordingId: _bnRecordingId })));
-    if (readFlag(BIRDNET_SHOW_LABELS_KEY, true)) sidebar.setActive('labels');
+    if (readFlag(BIRDNET_SHOW_LABELS_KEY, true)) showDetections();
   },
 });
 // Season block in Properties follows the threshold slider and a model loaded elsewhere.
@@ -4164,12 +4177,15 @@ embedMapHost.className = 'space-fill';
 let mountLibraryPanel = () => {};
 /** Spaces: a library part's panel (map, stats) became visible. */
 let libraryPartShown = (_part) => {};
+let libraryQuiet = () => {};
 /** Spaces: the new-dataset dialog of the library (view bar "Save as dataset"). */
 let librarySaveAsDataset = () => {};
 /** Open a catalog row in Annotate (Ctrl K recordings); set where the library lives. */
 let libraryOpenRow = async (_row) => {};
 /** Spaces: the one catalog view (filter, dataset, selection) all panels and the view bar share; null without a catalog. */
 let catalogView = null;
+/** Spaces: shortcuts of Browse while nothing in it has the focus. */
+let browseKey = () => {};
 /** Spaces: the Annotate panel "View" (list of the catalog view with review state); null until built. */
 let viewList = null;
 /** Catalog recording confirmed open: { entryId (recording manager), rowId (catalog) }; set only after it loaded. */
@@ -4181,6 +4197,15 @@ function openCatalogRowId() {
 const viewListHost = document.createElement('div');
 viewListHost.className = 'space-fill';
 let mountViewList = () => {};
+let importProjectFolder = () => {};
+/** Annotate shows what is selected: set once the library exists. */
+let openSelectedRow = async () => {};
+/** Current row when Annotate was left: a different one afterwards was selected on purpose. */
+let _rowWhenLeft;
+let _spaceShown = null;
+/** Start screen of Lite, once it was shown. */
+let _home = null;
+const currentRowId = () => catalogView?.rows[catalogView.current]?.id ?? null;
 let _embedMapOpened = false;
 /** Store size the hosted map was last loaded for (null: not read yet). */
 let _embedStoreKey = null;
@@ -4317,6 +4342,7 @@ if (isLite()) {
   let libView = null;
   const closeLibrary = () => { libView?.dispose(); libView?.el.remove(); libView = null; void refreshLibraryPanel(); };
   libraryPartShown = (part) => libView?.partShown(part);
+  libraryQuiet = () => libView?.quiet();
   librarySaveAsDataset = () => libView?.saveAsDataset();
   libraryOpenRow = async (row) => {
     const root = libRoot();
@@ -4349,13 +4375,16 @@ if (isLite()) {
       projectRoot: root,
       embedded: true,
       split: true,
+      clips: clipPlayer,
       view: catalogView ?? undefined,
       revealPart: (k) => void spaces?.reveal(`lib-${k}`),
+      folderFiles: async () => (await projectStore?.listAudio?.())?.length ?? 0,
       openRecording: async (path, row) => {
         const entry = await openCatalogRecording(path, () => spaces?.reveal('editor'));
         if (entry) noteOpened(row, entry);
       },
     });
+    browseKey = (e) => libView?.onSpaceKey(e);
     for (const k of LIB_PARTS) libraryHosts[k].replaceChildren(libView.parts[k]);
     // No catalog at startup (first import now): the library's view becomes the shared one, with its bar.
     if (!catalogView) {
@@ -4366,6 +4395,7 @@ if (isLite()) {
       ensureJobs();
     }
   };
+  importProjectFolder = () => { mountLibraryPanel(); libView?.importFolder(libRoot()); };
   openCatalogRecordingById = async (id) => {
     const entry = await openCatalogRecording(catalogRowPath(libRoot(), id));
     if (entry) noteOpened({ id }, entry);
@@ -4374,7 +4404,10 @@ if (isLite()) {
   /** Opening a catalog recording marks it "open" in the review (never undoes "done"). */
   function noteOpened(row, entry) {
     const root = libRoot();
-    if (row?.id && entry) catalogOpen = { entryId: entry.id, rowId: row.id };
+    if (row?.id && entry) {
+      catalogOpen = { entryId: entry.id, rowId: row.id };
+      catalogView?.setCurrentId(row.id);   // N / P go on from this recording, wherever it was opened from
+    }
     refreshEditorPlace();
     if (!root || !row?.id || row.review) return;
     catalogApi.setReview(root, [row.id], 'open', true)
@@ -4385,20 +4418,26 @@ if (isLite()) {
   mountViewList = async () => {
     if (viewList) return;
     if (!catalogView) {
-      viewListHost.innerHTML = '<p class="lib-hint space-hint">Import recordings into the library (Browse) to go through them here one by one, with done / open state.</p>';
+      viewListHost.innerHTML = '<p class="lib-hint space-hint">No recordings yet. Add them in Browse, then go through them here one by one.</p>';
       return;
     }
     const { ViewList } = await import('../../ui/panels/library/view-list.ts');
     if (viewList || !catalogView) return;
     const view = catalogView;
+    const open = async (i) => {
+      const row = view.rows[i];
+      if (!row) return;
+      view.select(i, { keepPicks: true });
+      const entry = await openCatalogRecording(catalogRowPath(view.projectRoot, row.id));
+      if (entry) noteOpened(row, entry);
+    };
+    openSelectedRow = async () => {
+      const id = currentRowId();
+      if (!recordingManager.getActive()) await open(Math.max(0, view.current));
+      else if (id != null && _rowWhenLeft !== undefined && id !== _rowWhenLeft && id !== openCatalogRowId()) await open(view.current);
+    };
     viewList = new ViewList(view, {
-      open: async (i) => {
-        const row = view.rows[i];
-        if (!row) return;
-        view.select(i, { keepPicks: true });
-        const entry = await openCatalogRecording(catalogRowPath(view.projectRoot, row.id));
-        if (entry) noteOpened(row, entry);
-      },
+      open,
       openId: openCatalogRowId,
       setDone: async (ids, done) => {
         const review = done ? 'done' : 'open';
@@ -4434,7 +4473,7 @@ if (isLite()) {
       if (!rel) audio = { audioUrl: URL.createObjectURL(file), isBlobUrl: true };
     }
     if (seq !== _catalogOpenSeq) return;
-    liteRecentAdd({ kind: 'file', path });
+    // not into "Open recent": it belongs to its project, which is listed there itself
     // pinned false: kept in the project only once it has labels (workspaceProject.keepRecording)
     if (!entry) {
       entry = recordingManager.add(rel ? folderFileEntry(rel, { pinned: false })
@@ -4464,6 +4503,7 @@ if (isLite()) {
       className: detectionClassName,
       projectRoot: root,
       onClose: closeLibrary,
+      clips: clipPlayer,
       openRecording: (path) => openCatalogRecording(path, closeLibrary),
     });
     document.body.appendChild(libView.el);
@@ -4846,6 +4886,12 @@ async function runOnboarding() {
   }
 }
 
+/** Upload tab; Lite asks for the author details here, when they are needed, instead of at the first start. */
+async function openUpload() {
+  if (isLite() && onboardingPending()) await runOnboarding();
+  sidebar.setActive('upload');
+}
+
 // ── XC no-key modal ───────────────────────────────────────────────
 const XC_NOKEY_DISMISSED_KEY = 'audio-workbench.xc-nokey-dismissed.v1';
 const xcNokeyModal = document.getElementById('xcNokeyModal');
@@ -5174,7 +5220,7 @@ document.getElementById('newSessionBtn')?.addEventListener('click', async () => 
   if ((nRec || nLabels) && !await appConfirm(
     `This removes ${nRec} recording${nRec === 1 ? '' : 's'} and ${nLabels} label${nLabels === 1 ? '' : 's'} from ${isLite() || projectKind === 'folder' ? 'this project' : 'this browser'}. ` +
     'Export first if you want to keep them.',
-    { title: 'Start a new session?', okLabel: 'Remove and start new', danger: true })) return;
+    { title: isLite() ? 'Remove all recordings and labels?' : 'Start a new session?', okLabel: isLite() ? 'Remove all' : 'Remove and start new', danger: true })) return;
   recordingManager.setActive(null);
   recordingManager.clear();
   forgetBirdboxResults();
@@ -5947,8 +5993,9 @@ function liteRecentAdd(item) {
   saveRecent(_lsLite, addRecent(loadRecent(_lsLite), item));
   liteRecentSync();
 }
-async function openLiteRecent(index) {
-  const item = loadRecent(_lsLite)[index];
+/** `which`: an entry, or its place in the list as the menus number it. */
+async function openLiteRecent(which) {
+  const item = typeof which === 'object' ? which : loadRecent(_lsLite)[which];
   if (!item) return;
   if (item.kind === 'folder') {
     await chooseProjectFolder({ kind: 'native', name: item.name, path: item.path });
@@ -5964,8 +6011,7 @@ async function openLiteRecent(index) {
   await loadLocalAudioFile(file, { filePath: item.path });
 }
 async function useDefaultProject() {
-  await projectAutosaver?.flush();
-  await spaces?.flush();
+  await flushPage();
   lsSet(PROJECT_LOCATION_KEY, 'browser');
   window.location.reload();
 }
@@ -6015,6 +6061,11 @@ async function checkLiteUpdate({ quiet = false } = {}) {
       if (!quiet) await appAlert(`SignaVis Lite ${window.__SIGNAVIS_LITE__?.version || ''} is up to date.`, { title: 'Check for updates' });
       return;
     }
+    if (quiet) {   // no dialog over the start: a button in the top bar, and the next start looks again
+      lsSet(LITE_UPDATE_CHECK_KEY, '0');
+      showUpdateChip(info.version);
+      return;
+    }
     const notes = info.notes ? `\n\n${info.notes.slice(0, 600)}${info.notes.length > 600 ? '…' : ''}` : '';
     if (!await appConfirm(`SignaVis Lite ${info.version} is available (installed: ${info.current}). Install it now? The app saves the project and restarts.${notes}`,
       { title: 'Update available', okLabel: 'Install and restart' })) return;
@@ -6039,15 +6090,32 @@ async function checkLiteUpdate({ quiet = false } = {}) {
     _liteUpdating = false;
   }
 }
+function showUpdateChip(version) {
+  let b = document.querySelector('.top-update-btn');
+  if (!b) {
+    b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'tb-btn top-update-btn';
+    b.addEventListener('click', () => void checkLiteUpdate());
+    (document.querySelector('.top-settings-btn') || document.getElementById('helpMenuBtn'))?.before(b);
+  }
+  b.textContent = `Update ${version}`;
+  b.title = 'A new version is available: see what changed and install it';
+}
 function maybeCheckLiteUpdate() {
   if (window.__SIGNAVIS_LITE__?.store) return; // the Microsoft Store updates the app
   const last = Number(lsGet(LITE_UPDATE_CHECK_KEY) || 0);
   if (Date.now() - last < 24 * 3600 * 1000) return;
   setTimeout(() => checkLiteUpdate({ quiet: true }).catch(() => {}), 5000);
 }
+/** What only the shell can do (src-tauri-lite/src/menu.rs): quit, fullscreen, docs, web-app. */
+async function liteMenuAction(id) {
+  const { invoke } = await import('@tauri-apps/api/core');
+  await invoke('menu_action', { id }).catch((e) => console.warn('[lite] menu action', id, e));
+}
 async function installLiteMenu() {
   const { listen } = await import('@tauri-apps/api/event');
-  await listen('lite-menu', async ({ payload: id }) => {
+  const run = async (id) => {
     try {
       if (id === 'open-file') await openFile();
       else if (id === 'open-folder') await chooseProjectFolder();
@@ -6066,12 +6134,69 @@ AGPL-3.0 · github.com/LimitlessGreen/SignaVis`, { title: 'About SignaVis Lite' 
     } catch (e) {
       console.warn('[lite] menu action failed', id, e);
     }
-  });
+  };
+  await listen('lite-menu', ({ payload }) => run(payload));
+  // Linux and Windows have no menu bar (lib.rs): its keys are handled here, in every space.
+  if (!/Mac/.test(navigator.platform)) {
+    document.addEventListener('keydown', (e) => {
+      const k = e.key.toLowerCase();
+      if (e.altKey || e.metaKey) return;
+      const id = k === 'f11' && !e.ctrlKey ? 'fullscreen'
+        : !e.ctrlKey ? null
+        : k === 'o' ? (e.shiftKey ? 'open-folder' : 'open-file')
+        : k === 'e' && e.shiftKey ? 'export-labels'
+        : k === 'q' && !e.shiftKey ? 'quit' : null;
+      if (!id) return;
+      e.preventDefault();
+      if (document.querySelector('.app-modal-backdrop:not([hidden])') && id !== 'quit' && id !== 'fullscreen') return;
+      if (id === 'quit' || id === 'fullscreen') void liteMenuAction(id); else void run(id);
+    });
+  }
   if (projectKind === 'folder' && projectStore?.rootPath) {
     liteRecentAdd({ kind: 'folder', path: projectStore.rootPath, name: projectStore.label });
   } else {
     liteRecentSync();
   }
+}
+
+// ── Lite: start screen (nothing open yet, or Project ▾ › Start screen) ──
+async function openHome({ closable = false } = {}) {
+  if (!spaces) return;
+  if (!_home) {
+    const { HomeScreen } = await import('../lite/home.ts');
+    const act = {
+      'open-folder': () => void chooseProjectFolder(),
+      'add-file': () => void openFile(),
+      'add-xc': () => { closeHome(); void spaces.reveal('files').then(() => document.getElementById('xcIdInput')?.focus()); },
+      setup: () => void runOnboarding(),
+      tips: () => showDailyTips(),
+      report: () => window.open(ISSUES_URL, '_blank', 'noopener'),
+      community: () => window.open(COMMUNITY_URL, '_blank', 'noopener'),
+    };
+    _home = new HomeScreen({
+      version: window.__SIGNAVIS_LITE__?.version || SIGNAVIS_VERSION,
+      recent: () => loadRecent(_lsLite),
+      openRecent: (item) => void openLiteRecent(item),
+      act: (id) => act[id]?.(),
+      onClose: closeHome,
+    });
+    spaces.el.appendChild(_home.el);
+  }
+  document.body.classList.add('lite-home');
+  setKeyTarget(() => {});
+  _home.show({ closable });
+}
+/** A recording is open now: from the start screen to it. */
+function leaveHome() {
+  if (!_home?.isOpen) return;
+  closeHome();
+  void spaces?.show('annotate');
+}
+function closeHome() {
+  if (!_home?.isOpen) return;
+  _home.hide();
+  document.body.classList.remove('lite-home');
+  void spaces?.show(spaces.active);   // keys and size of the space below
 }
 
 // ── Lite: spaces (Browse | Annotate | Embeddings) ───────────────────
@@ -6098,12 +6223,14 @@ async function installLiteSpaces() {
     .filter((p) => p.id !== 'library')   // the library is the Browse space
     .sort((a, b) => dockRank(a.id) - dockRank(b.id));
   const sideIds = sidePanels.map((p) => DOCK_ID[p.id] || p.id);
-  const hasCatalog = !!catalogView;
+  const pageBar = document.createElement('div');   // the pages, in the middle of the status bar
+  pageBar.className = 'page-bar';
+  document.getElementById('appFooter').appendChild(pageBar);
   let shell;
   try {
     shell = await SpacesShell.create({
       bar,
-      tabsBefore: fileLabel,   // fixed place right of the logo; the file name may be long
+      tabsHost: pageBar,
       replace: workspace,
       defaultActive: 'annotate',
       eager: ['annotate'],
@@ -6120,24 +6247,25 @@ async function installLiteSpaces() {
           },
           front: ['lib-map'] },
         { id: 'annotate', title: 'Annotate', icon: PenLine, panels: ['editor', 'view-list', 'suggestions', ...withReference(sideIds)],
-          // Left: View | Files; right: Labels | Properties | Display | Audio, below them Analyse | Similar | Species | Upload.
+          // Left: View | Files; right what belongs to the calls (Suggestions | Labels | Reference | Properties),
+          // folded below them tools and settings (Analyse | Similar | Species | Display | Audio | Upload).
           arrange: {
-            'view-list': { ref: 'editor', dir: 'left', size: 290 },
+            'view-list': { ref: 'editor', dir: 'left', size: 260 },
             files: { ref: 'view-list', dir: 'within' },
-            suggestions: { ref: 'editor', dir: 'right', size: 400 },
+            suggestions: { ref: 'editor', dir: 'right', size: 360 },
             labels: { ref: 'suggestions', dir: 'within' },
             reference: { ref: 'labels', dir: 'within' },
             properties: { ref: 'labels', dir: 'within' },
-            display: { ref: 'labels', dir: 'within' },
-            audio: { ref: 'labels', dir: 'within' },
             analyse: { ref: 'labels', dir: 'below', size: 300 },
             similar: { ref: 'analyse', dir: 'within' },
             species: { ref: 'analyse', dir: 'within' },
+            display: { ref: 'analyse', dir: 'within' },
+            audio: { ref: 'analyse', dir: 'within' },
             upload: { ref: 'analyse', dir: 'within' },
           },
           // A catalog project lists its recordings in View; Upload (Xeno-canto) only when asked for.
-          front: [hasCatalog ? 'view-list' : 'files', 'suggestions', 'analyse'],
-          onDemand: hasCatalog ? ['upload'] : [],
+          front: [root ? 'view-list' : 'files', 'suggestions', 'analyse'],
+          onDemand: root ? ['upload'] : [],
         // The lower right group folds to its tabs (B6); a click on a tab opens it.
         collapsible: ['analyse'], startCollapsed: ['analyse'] },
         { id: 'embeddings', title: 'Embeddings', icon: ChartScatter, panels: ['embeddings'], optional: true },
@@ -6152,7 +6280,7 @@ async function installLiteSpaces() {
         { id: 'editor', title: 'Editor', mount: (host) => { host.appendChild(workspace); } },
         { id: 'suggestions', title: 'Suggestions', mount: (host) => { host.appendChild(suggPanel.el); labelViews.invalidate('suggestions'); } },
         { id: 'reference', title: 'Reference', mount: (host) => { host.appendChild(refPanel.el); }, onShow: () => refPanel.onShow() },
-        { id: 'view-list', title: 'View', mount: (host) => { host.appendChild(viewListHost); void mountViewList(); } },
+        { id: 'view-list', title: 'Recordings', mount: (host) => { host.appendChild(viewListHost); void mountViewList(); } },
         ...sidePanels.map((p) => ({
           id: DOCK_ID[p.id] || p.id, title: DOCK_TITLE[p.id] || p.label,
           // Inside .sidebar-body: the panels keep their sidebar look (sizes, controls).
@@ -6187,13 +6315,27 @@ async function installLiteSpaces() {
       storage: folder
         ? { load: () => folder.readText(SPACES_FILE), save: (text) => folder.writeText(SPACES_FILE, text) }
         : { load: async () => prefs.get(SPACES_PREF), save: async (text) => { prefs.set(SPACES_PREF, text); } },
-      onSpaceShown: (id) => { if (id === 'annotate') requestAnimationFrame(() => player?.resize?.()); },
+      onSpaceShown: (id) => {
+        if (_spaceShown === 'annotate' && id !== 'annotate') _rowWhenLeft = currentRowId();
+        _spaceShown = id;
+        void _clips?.then((c) => c.stop());
+        if (id !== 'browse') libraryQuiet();
+        // the hidden editor must not play, label or change recordings: the shown space has the keys
+        setKeyTarget(id === 'annotate' ? null : id === 'review' ? (e) => _reviewView?.onKey(e)
+          : id === 'browse' ? (e) => { if (e.target === document.body) browseKey(e); } : () => {});
+        if (id === 'annotate') requestAnimationFrame(() => player?.resize?.());
+        else if (player?.isPlaying) player.pause();
+        syncSideButtons();
+      },
+      onTab: (id) => { if (id === 'annotate') void openSelectedRow(); },
+      onSidesChanged: () => syncSideButtons(),
     });
   } catch (e) {
     // The page is as before (SpacesShell.create undoes itself); the sidebars come back too.
     sidebar.undock();
     rightBar.undock();
     pendingBadges.clear();
+    pageBar.remove();
     throw e;
   }
   for (const [id, text] of pendingBadges) shell.setBadge(id, text);
@@ -6202,31 +6344,58 @@ async function installLiteSpaces() {
   return shell;
 }
 
+// ── Lite: listening to catalog recordings outside the editor (Review tiles, large library view) ──
+let _clips = null;
+function clipPlayer() {
+  return (_clips ??= (async () => {
+    const [{ ClipPlayer }, { catalogApi }] = await Promise.all([
+      import('../clip-player.ts'), import('../../infrastructure/tauri/catalogApi.ts'),
+    ]);
+    const clips = new ClipPlayer({
+      load: (c) => catalogApi.clip(c.root, c.recordingId, c.t0, c.t1),
+      volume: () => (player._state?.muted ? 0 : player._state?.volume ?? 1),
+      onStart: () => { if (player.isPlaying) player.pause(); },
+    });
+    player.on('transportstatechange', (e) => { if (String(e.detail?.state).startsWith('playing')) clips.stop(); });
+    return clips;
+  })());
+}
+
 // ── Lite: space "Review" (Annotate v2 mockup B5) ──
 let _reviewView = null;
 let _reviewViewP = null;
+const REVIEW_AUTOPLAY_KEY = 'signavis.labeling.review-autoplay.v1';
 function reviewSpace() {
   if (_reviewView) return Promise.resolve(_reviewView);
   if (!catalogView) return Promise.resolve(null);
   _reviewViewP ??= (async () => {
-    const [{ ReviewView }, logic, { invoke }] = await Promise.all([
-      import('../../ui/panels/review/review-view.ts'), import('../review-logic.ts'), import('@tauri-apps/api/core'),
+    const [{ ReviewView }, logic, { invoke }, clips] = await Promise.all([
+      import('../../ui/panels/review/review-view.ts'), import('../review-logic.ts'), import('@tauri-apps/api/core'), clipPlayer(),
     ]);
     const root = () => catalogView.projectRoot;
     const f = () => catalogView.filter || {};
     const name = (cls) => localizeSpeciesName(cls, cls) || cls;
+    const queries = (root, filter) => ({
+      tiles: (runId, cls, band, offset, limit) => invoke('review_tiles', { projectRoot: root(), filter: filter(), runId, class: cls, band, offset, limit }),
+      openIds: (runId, cls, band) => invoke('review_open_ids', { projectRoot: root(), filter: filter(), runId, class: cls, band }),
+    });
     _reviewView = new ReviewView({
+      root,
       runs: () => invoke('review_runs', { projectRoot: root(), filter: f() }),
+      run: () => void runBirdnetOnView?.(),
+      running: () => _birdnetProgress,
       species: (runId, minScore) => invoke('review_species', { projectRoot: root(), filter: f(), runId, minScore }),
-      tiles: (runId, cls, band, offset, limit) => invoke('review_tiles', { projectRoot: root(), filter: f(), runId, class: cls, band, offset, limit }),
+      ...queries(root, f),
+      frozen: () => { const [r, filter] = [root(), structuredClone(f())]; return queries(() => r, () => filter); },
       histogram: (runId, cls, bins) => invoke('review_histogram', { projectRoot: root(), filter: f(), runId, class: cls, bins }),
       sample: (runId, cls, band, n, seed) => invoke('review_sample', { projectRoot: root(), filter: f(), runId, class: cls, band, n, seed }),
-      openIds: (runId, cls, band) => invoke('review_open_ids', { projectRoot: root(), filter: f(), runId, class: cls, band }),
       images: (ids) => invoke('review_tile_images', { projectRoot: root(), ids, padS: 0, spec: { w: 240, h: 80, maxHz: 12_000 } }),
       decide: (dets, d, note) => decideInReview(logic, invoke, dets, d, note),
+      undo: () => reviewUndo.undo(),
       name,
-      open: (t) => void openFromReview(t),
-      viewCount: () => catalogView.total ?? 0,
+      open: (t) => { clips.stop(); void openFromReview(t); },
+      clips,
+      autoplay: { get: () => prefs.get(REVIEW_AUTOPLAY_KEY) !== '0', set: (on) => { prefs.set(REVIEW_AUTOPLAY_KEY, on ? '1' : '0'); } },
       viewKey: () => JSON.stringify(f()),
       badge: (open) => spaces?.setSpaceBadge?.('review', open ? (open > 999 ? `${Math.round(open / 1000)} k` : String(open)) : ''),
     });
@@ -6235,29 +6404,45 @@ function reviewSpace() {
   return _reviewViewP;
 }
 
-/** The Review tab shows once a run has detections in the project (badge: open ones of the newest run in the view). */
+/** The Review tab shows once the project has recordings (badge: open ones of the newest run in the view). */
 async function checkReviewAvailable() {
   if (!catalogView || !spaces) return;
   try {
     const { invoke } = await import('@tauri-apps/api/core');
     const runs = await invoke('review_runs', { projectRoot: catalogView.projectRoot, filter: catalogView.filter || {} });
+    if (runs.length || catalogView.allTotal > 0) spaces.setAvailable('review');
     if (!runs.length) return;
-    spaces.setAvailable('review');
     const open = runs[0].open;
     spaces.setSpaceBadge?.('review', open ? (open > 999 ? `${Math.round(open / 1000)} k` : String(open)) : '');
   } catch (e) { console.warn('[review] runs', e); }
+}
+
+/** Edits in the editor are stored first: reading the catalog again would put its older labels over them. */
+async function editorStored(otherwise) {
+  await projectAutosaver?.flush();
+  if (!projectAutosaver?.hasUnsavedChanges) return true;
+  await appAlert(`Changes in the editor could not be saved, so ${otherwise}. Solve that first, then try again.`, { title: 'Review' });
+  return false;
+}
+
+/** Review decisions of this session: Ctrl+Z in Review takes them back one by one. */
+const reviewUndo = new ReviewUndo({
+  ready: () => editorStored('nothing was undone'),
+  refresh: async () => { await reloadProjectRecordings(); await _reviewView?.reload(); },
+});
+
+/** Undo from a toast: in line with the decisions still being stored. */
+function undoFromToast(step) {
+  const run = () => step.run();
+  void (_reviewView ? _reviewView.serial(run) : run())
+    .catch((e) => appAlert(`Could not undo: ${e?.message || e}`, { title: 'Review' }));
 }
 
 /** Write a Review decision to the catalog, offer Undo, bring open project recordings up to date. */
 async function decideInReview(logic, invoke, dets, d, note) {
   const root = catalogView?.projectRoot;
   if (!root || !dets.length) return 0;
-  await projectAutosaver?.flush();   // edits in the editor go first; the reload below starts from them
-  if (projectAutosaver?.hasUnsavedChanges) {
-    // the reload would put the catalog's older labels over them
-    await appAlert('Changes in the editor could not be saved, so nothing was decided. Solve that first, then try again.', { title: 'Review' });
-    return 0;
-  }
+  if (!await editorStored('nothing was decided')) return 0;
   const info = await invoke('review_detections', { projectRoot: root, ids: dets.map((x) => x.id) });
   const recOf = new Map(info.map((x) => [x.tile.id, x.tile.recordingId]));
   const reviewOf = new Map(info.map((x) => [x.tile.id, x.review ?? null]));
@@ -6275,11 +6460,8 @@ async function decideInReview(logic, invoke, dets, d, note) {
   await reloadProjectRecordings();
   const n = full.length;
   const what = { accepted: 'Accepted', rejected: 'Rejected', unsure: 'Marked unsure', open: 'Reopened' }[d];
-  showUndoToast(`${what} ${n} suggestion${n === 1 ? '' : 's'}`, async () => {
-    await apply(plan.undo);
-    await reloadProjectRecordings();
-    await _reviewView?.reload();
-  });
+  const step = reviewUndo.add(full.map((x) => x.id), () => apply(plan.undo));
+  showUndoToast(`${what} ${n} suggestion${n === 1 ? '' : 's'}`, () => undoFromToast(step));
   catalogView?.catalogChanged?.();
   return touched.length;
 }
@@ -6346,21 +6528,28 @@ function installReceiverPill(before) {
   document.addEventListener('signavis:receiver-changed', () => void update());
 }
 
+/** Top bar: hide / show the columns beside the main panel of the space. */
+const sideButtons = {};
+function syncSideButtons(shell = spaces) {
+  if (!shell) return;
+  const st = shell.sides();
+  for (const [side, b] of Object.entries(sideButtons)) {
+    b.hidden = !st[side].any;
+    b.setAttribute('aria-pressed', String(st[side].shown));
+    b.title = `${st[side].shown ? 'Hide' : 'Show'} the ${side} panels (Ctrl ${side === 'left' ? 'B' : 'Alt B'})`;
+    b.setAttribute('aria-label', b.title);
+  }
+}
 async function installTopMenus(shell) {
   const { projectMenu, settingsMenu } = await import('../lite/top-menus.ts');
-  const tabs = document.querySelector('.spaces-tabs');
-  if (!tabs) return;
   const projectBtn = document.createElement('button');
   projectBtn.type = 'button';
   projectBtn.className = 'tb-btn top-project-btn';
   projectBtn.setAttribute('aria-haspopup', 'menu');
-  projectBtn.title = 'Project: add recordings, folder, labels';
-  const renderProjectBtn = () => {
-    projectBtn.innerHTML = '<span class="top-project-caption">Project</span><strong></strong><span aria-hidden="true">▾</span>';
-    projectBtn.querySelector('strong').textContent = projectKind === 'folder' ? (projectStore?.label || 'Folder') : 'Default project';
-  };
-  renderProjectBtn();
-  tabs.before(projectBtn);
+  projectBtn.title = 'Project: switch, add recordings, labels';
+  projectBtn.innerHTML = '<strong></strong><span aria-hidden="true">▾</span>';
+  projectBtn.querySelector('strong').textContent = projectKind === 'folder' ? (projectStore?.label || 'Folder') : 'Default project';
+  document.querySelector('.topbar-right').before(projectBtn);   // centre of the top bar
   const settingsBtn = document.createElement('button');
   settingsBtn.type = 'button';
   settingsBtn.className = 'tb-btn top-settings-btn';
@@ -6370,6 +6559,22 @@ async function installTopMenus(shell) {
   settingsBtn.innerHTML = document.querySelector('.topbar-settings-btn svg')?.outerHTML || '⚙';
   document.getElementById('helpMenuBtn')?.before(settingsBtn);
   installReceiverPill(settingsBtn);
+  for (const side of ['left', 'right']) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'tb-btn top-side-btn';
+    b.dataset.side = side;
+    b.innerHTML = side === 'left' ? PanelLeft : PanelRight;
+    b.addEventListener('click', () => shell.toggleSide(side));
+    settingsBtn.before(b);
+    sideButtons[side] = b;
+  }
+  syncSideButtons(shell);
+  document.addEventListener('keydown', (e) => {   // in every space, also while a field has the focus
+    if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.key.toLowerCase() !== 'b' || _home?.isOpen) return;
+    e.preventDefault();
+    shell.toggleSide(e.altKey ? 'right' : 'left');
+  });
   document.body.classList.add('lite-top-menus');   // hides language, key and theme inline in the top bar
 
   const below = (btn) => { const r = btn.getBoundingClientRect(); return { x: r.left, y: r.bottom + 2 }; };
@@ -6407,7 +6612,9 @@ async function installTopMenus(shell) {
     rescan: () => scanProjectFolder(),
     'import-labels': () => document.getElementById('importSetBtn')?.click(),
     'export-labels': (at) => showExportMenu(at.x, at.y),
-    upload: () => sidebar.setActive('upload'),
+    upload: () => void openUpload(),
+    home: () => void openHome({ closable: true }),
+    'close-project': () => void useDefaultProject(),
     'new-session': () => document.getElementById('newSessionBtn')?.click(),
     'migrate-birdnet': () => void migrateBirdnetSets(),
   };
@@ -6420,11 +6627,15 @@ async function installTopMenus(shell) {
       (lang) => { taxonomyLangSelect.value = lang; taxonomyLangSelect.dispatchEvent(new Event('change')); }),
     'xc-key': () => xcKeyIndicator.click(),
     theme: () => themeToggleBtn.click(),
+    fullscreen: () => void liteMenuAction('fullscreen'),
+    'prefetch-model': () => void prefetchBirdnetModel(),
+    'check-updates': () => void checkLiteUpdate(),
     'ai-assistants': () => void toggleAssistants(),
     'ai-no-ask': () => setAssistantsNoAsk(!assistantsNoAsk),
     'reset-layout': async () => {
       if (!await appConfirm('Put every panel of this project back where it started? Labels and saved datasets stay; a filter that is not saved as a dataset is cleared.',
         { title: 'Reset panel layout', okLabel: 'Reset layout' })) return;
+      await _reviewView?.drain();
       await shell.resetLayouts();
       window.location.reload();
     },
@@ -6435,6 +6646,7 @@ async function installTopMenus(shell) {
     dark: (document.documentElement.getAttribute('data-theme') || 'dark') === 'dark',
     ai: assistantBridge ? assistantBridge.enabled : undefined,
     aiNoAsk: assistantsNoAsk,
+    updates: !window.__SIGNAVIS_LITE__?.store,
   });
   const projectContext = () => {
     const recordBtn = document.getElementById('recordBtn');
@@ -6446,7 +6658,43 @@ async function installTopMenus(shell) {
   });
   jobsAnchor = settingsBtn;
   ensureJobs();
-  void installCommandPalette(shell, settingsBtn, { projectMenu: () => projectMenu(projectContext()), settingsMenu: () => settingsMenu(settingsContext()),
+  const { AppMenu } = await import('../lite/app-menu.ts');
+  const runMenu = {
+    'open-file': () => openFile(), quit: () => void liteMenuAction('quit'),
+    recent: (i) => void openLiteRecent(Number(i)),
+    'recent-clear': () => { saveRecent(_lsLite, []); liteRecentSync(); },
+    'export:raven': () => ravenExport.download(), 'export:raven-all': () => void ravenExport.writeToFolder(),
+    'export:json': () => downloadLabelsJson(), 'export:copy-json': () => void copyLabelsJson(),
+    search: () => document.querySelector('.top-search-btn')?.click(),
+    'label:time-only': () => editorLabelBar.el.querySelector(`.elb-seg[data-mode="${player.getDrawTimeOnly() ? 'box' : 'time'}"]`)?.click(),
+    'mark-done': () => void viewList?.toggleDone(),
+    'next-recording': () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', bubbles: true })),
+    'prev-recording': () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', bubbles: true })),
+    'run-birdnet': () => void shell.reveal('analyse').then(() => birdnetPanel.analyze()),
+    'birdnet-view': () => void runBirdnetOnView?.(),
+    'help:shortcuts': showShortcuts, 'help:docs': () => void liteMenuAction('docs'), 'help:tips': () => showDailyTips(),
+    'help:demo': () => void shell.reveal('editor').then(() => loadDemoRecording()), 'help:setup': () => void runOnboarding(),
+    'help:web': () => void liteMenuAction('web-app'),
+    'help:community': () => window.open(COMMUNITY_URL, '_blank', 'noopener'),
+    'help:report': () => window.open(ISSUES_URL, '_blank', 'noopener'),
+    'help:privacy': () => openInfoDialog(privacyPanelEl, 'Privacy policy'),
+    'help:about': () => openInfoDialog(aboutPanelEl, 'About'),
+    'help:sponsor': () => { sponsorCard?.startSponsor(); window.open(SPONSOR_URL, '_blank', 'noopener'); },
+  };
+  const appMenu = new AppMenu({
+    shell, player, prefs, mac: /Mac/.test(navigator.platform),
+    project: projectContext, settings: settingsContext, projectActions, settingsActions,
+    recents: () => loadRecent(_lsLite).map((it) => ({ name: it.name || it.path || 'Recording', kind: it.kind })),
+    languages: () => [...taxonomyLangSelect.options].map((o) => ({ id: o.value, label: o.textContent || o.value, on: o.value === taxonomyLangSelect.value })),
+    setLanguage: (lang) => { taxonomyLangSelect.value = lang; taxonomyLangSelect.dispatchEvent(new Event('change')); },
+    state: () => ({
+      hasRecording: !!recordingManager.getActive(), inView: !!viewList?.active, canAnalyze: !!birdnetPanel?.canAnalyze,
+      viewCount: catalogView?.total ?? 0, timeOnly: player.getDrawTimeOnly(), reviewReady: shell.contents().spaces.some((s) => s.id === 'review'),
+    }),
+    actions: runMenu, menuAt: () => below(projectBtn), status: (t) => { selectionMeta.textContent = t; },
+  });
+  document.querySelector('.topbar-left .brand').after(appMenu.bar.el);
+  void installCommandPalette(shell, settingsBtn, { appMenu, projectMenu: () => projectMenu(projectContext()), settingsMenu: () => settingsMenu(settingsContext()),
     projectActions, settingsActions, menuAt: () => below(settingsBtn) })
     .then((palette) => installAssistantTools(shell, palette))
     .catch((e) => console.warn('[assistant] not available:', e));
@@ -6454,6 +6702,7 @@ async function installTopMenus(shell) {
 
 // ── Lite: task queue ("Run BirdNET on view", phase 4) ──
 let runBirdnetOnView = null;
+let _birdnetProgress = null;   // "BirdNET 34 / 160" while a run goes on
 let jobsAnchor = null;       // top-bar button the Tasks chip goes before
 let jobsInstalled = false;
 /** Install the task queue once there is a catalog: at start, or after the first import. */
@@ -6463,7 +6712,7 @@ function ensureJobs() {
   void installJobs(jobsAnchor).catch((e) => { jobsInstalled = false; console.warn('[jobs] not available:', e); });
 }
 async function installJobs(beforeEl) {
-  const [{ JobsChip, openRunDialog }, { endText }, { invoke }, { listen }] = await Promise.all([
+  const [{ JobsChip, openRunDialog }, { chipText, endText }, { invoke }, { listen }] = await Promise.all([
     import('../../ui/components/jobs/jobs-chip.ts'), import('../lite/jobs.ts'),
     import('@tauri-apps/api/core'), import('@tauri-apps/api/event'),
   ]);
@@ -6477,6 +6726,8 @@ async function installJobs(beforeEl) {
   await listen('lite-jobs', ({ payload }) => {
     if (payload.projectRoot !== root()) return;
     chip.update(payload);
+    _birdnetProgress = payload.status === 'queued' ? 'BirdNET is waiting to start' : chipText(payload);
+    _reviewView?.jobChanged();
     const msg = endText(payload);
     if (msg) {
       selectionMeta.textContent = msg;
@@ -6508,6 +6759,7 @@ async function installJobs(beforeEl) {
   // jobs a quit interrupted continue
   invoke('jobs_resume', { projectRoot: root() }).catch(() => {});
   void checkReviewAvailable();
+  catalogView?.subscribe((c) => { if (c === 'ready' && catalogView.allTotal > 0) spaces?.setAvailable('review'); });
 }
 
 // ── Lite: Ctrl K search for species, recordings, actions and panels (Annotate v2, mockup B3) ──
@@ -6579,7 +6831,7 @@ async function installCommandPalette(shell, beforeEl, menus) {
         panels: panels.filter((p) => p.id !== 'editor')
           .sort((a, b) => Number(b.space === sp.find((x) => x.id === shell.active)?.title) - Number(a.space === sp.find((x) => x.id === shell.active)?.title)),
         inView: !!viewList?.active, hasRecording: !!recordingManager.getActive(), canAnalyze: !!birdnetPanel?.canAnalyze,
-        projectMenu: menus.projectMenu(), settingsMenu: menus.settingsMenu(),
+        projectMenu: menus.projectMenu(), settingsMenu: menus.settingsMenu(), menuBar: menus.appMenu.searchEntries(),
       });
     },
     run: (id, item) => {
@@ -6609,10 +6861,11 @@ async function installCommandPalette(shell, beforeEl, menus) {
         return;
       }
       if (kind === 'cat') { void libraryOpenRow(catalogRows.get(Number(arg))); return; }
-      if (kind === 'space') { void shell.show(arg); return; }
+      if (kind === 'space') { void shell.go(arg); return; }
       if (kind === 'panel') { void shell.reveal(arg); return; }
       if (kind === 'project') { menus.projectActions[arg]?.(menus.menuAt()); return; }
       if (kind === 'settings') { menus.settingsActions[arg]?.(menus.menuAt()); return; }
+      if (kind === 'menu') { menus.appMenu.run(arg); return; }
       runs[id]?.();
     },
   };
@@ -6906,8 +7159,22 @@ function watchEditorView(view) {
   _editorViewUnsub = view ? view.subscribe(() => refreshEditorPlace()) : null;
   refreshEditorPlace();
 }
+/** A recording opened otherwise (reopened at start, Files): find its catalog row, so head and list know its place. */
+let _rowLookup = null;
+async function lookUpOpenRow() {
+  const entry = recordingManager.getActive();
+  const root = catalogView && projectKind === 'folder' ? projectStore?.rootPath : null;
+  if (!root || !entry?.path || openCatalogRowId() != null || _rowLookup === entry.id) return;
+  _rowLookup = entry.id;
+  const [id] = await catalogApi.idsForPaths(root, [`${root.replace(/[\\/]+$/, '')}/${entry.path}`]).catch(() => []);
+  if (id == null || recordingManager.getActive()?.id !== entry.id || openCatalogRowId() != null) return;
+  catalogOpen = { entryId: entry.id, rowId: id };
+  catalogView.setCurrentId(id);
+  void refreshEditorPlace();
+}
 async function refreshEditorPlace() {
   if (!editorHead) return;
+  void lookUpOpenRow();
   const { rowOfOpen } = await import('../../ui/panels/editor-chrome.ts');
   const text = fileLabel.textContent?.trim() || '';
   const name = text === 'No file loaded' ? '' : text;
@@ -6946,6 +7213,7 @@ async function installSuggestions() {
       if (s) showSuggestion(s);
       void revealReference(s ? suggTarget(s) : { sci: g.scientificName || g.species, name: g.species });
     } : undefined,
+    analyze: () => { void spaces?.reveal('analyse').then(() => birdnetPanel.analyze()); },
     patch: (s) => {
       const half = Math.min(6, (s.end - s.start) / 2);
       try { return player.computeSnapPatch?.((s.start + s.end) / 2, half) ?? null; } catch { return null; }
@@ -7278,6 +7546,8 @@ async function decideSuggestions(list, d, { advance = false } = {}) {
     // accepting after a rejection replaces its absent label
     const winIds = new Set(list.flatMap((s) => s.windows.map((w) => String(w.id))));
     for (const c of state.labels.filter((l) => l.setId === OWN_SOURCE_ID && l.polarity === 'absent' && winIds.has(String(l.adoptedFrom?.id)))) labelStore.remove(c.id);
+    // … and the marks on its windows, else the rest of the run would still say "rejected"
+    for (const s of list) for (const w of s.windows) if (w.review) labelStore.patch(w.id, { review: undefined });
     const src = adoptSources(live.map(({ review, ...l }) => l), state.labels, 'best');
     if (src.length) {
       labelStore.add(adoptLabels(src, OWN_SOURCE_ID, new Date(), activeLayerId(state.labelSets)));
@@ -7444,7 +7714,12 @@ const DOCK_TITLE = { project: 'Files' };
 const DOCK_ORDER = ['project', 'labels', 'properties', 'spectrogram', 'audio', 'analyse', 'similar', 'species', 'upload'];
 const dockRank = (id) => { const i = DOCK_ORDER.indexOf(id); return i < 0 ? DOCK_ORDER.length : i; };
 /** The Reference panel comes right after Labels (mockup R1); placed by its arrange entry once Labels is. */
-const withReference = (ids) => { const i = ids.indexOf('labels'); return i < 0 ? [...ids, 'reference'] : [...ids.slice(0, i + 1), 'reference', ...ids.slice(i + 1)]; };
+const withReference = (ids) => {
+  const i = ids.indexOf('labels');
+  const all = i < 0 ? [...ids, 'reference'] : [...ids.slice(0, i + 1), 'reference', ...ids.slice(i + 1)];
+  // settings after the tools they share a group with (placed in this order)
+  return [...all.filter((id) => id !== 'display' && id !== 'audio'), ...all.filter((id) => id === 'display' || id === 'audio')];
+};
 /** Badges set while the spaces are being built (spaces not assigned yet). */
 const pendingBadges = new Map();
 /** What a docked sidebar forwards to: its tabs are panels of the spaces now. */
@@ -7490,6 +7765,7 @@ async function installLiteWindow() {
   updateTitle();
   // Closing: save what is pending first; if that fails, ask before losing it.
   await win.onCloseRequested(async (event) => {
+    await _reviewView?.drain();
     await spaces?.flush();
     if (!projectAutosaver || projectAutosaver.readOnly) return;
     await projectAutosaver.flush({ force: true });
@@ -7547,8 +7823,15 @@ if (_restoredFromProject && !_hasXcParam && !_liteInitialLaunch.length) {
   if (_last && (_last.xcId || _last.audioUrl || _last.path || _last.filePath)) activateRecordingEntry(_last);
   else recordingManager.setActive(null);
 }
-// The phone UI is a viewer: no labeling setup wizard or project-folder prompt there.
-setTimeout(() => { if (mobileApp.isActive) return; if (_onboardingAtStart) runOnboarding(); else maybeShowProjectFolderModal(); }, 400);
+// Lite: nothing to come back to → start screen instead of an empty editor.
+if (spaces && projectKind === 'folder') {
+  let fresh = null;
+  try { fresh = sessionStorage.getItem(NEW_FOLDER_KEY); sessionStorage.removeItem(NEW_FOLDER_KEY); } catch { /* ignore */ }
+  if (fresh && fresh === projectStore?.rootPath) void spaces.show('browse').then(() => importProjectFolder());
+}
+if (spaces && projectKind !== 'folder' && !recordingManager.getActive() && !recordingManager.getAll().length && !_hasXcParam && !_liteInitialLaunch.length) void openHome();
+// Lite asks for the author details when they are first needed (upload). The phone UI is a viewer: no labeling setup wizard or project-folder prompt there.
+setTimeout(() => { if (mobileApp.isActive || isLite()) return; if (_onboardingAtStart) runOnboarding(); else maybeShowProjectFolderModal(); }, 400);
 // Start the XC download right away — the 7 MB taxonomy loads in parallel and
 // re-localizes any labels imported before it finished.
 autoLoadFromParams();
