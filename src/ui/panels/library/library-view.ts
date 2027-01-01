@@ -301,6 +301,7 @@ export class LibraryView {
             if (p.error) this.#setStats(`Reading files stopped: ${p.error} (start it again to continue)`);
             if (!p.finished) { this.#renderIntegrity(); return; }
             void this.#loadIntegrity();
+            this.forgetPictures();   // those of files with other content are gone from the catalog
             // durations and embedded metadata are there now: table, statistics and fields show them
             if (this.#headersPending) { this.#v.catalogChanged(); void this.reload({ keepPicks: true }); }
         }).then((u) => { if (this.#disposed) u(); else this.#unlisten = u; }).catch(() => {});
@@ -1137,6 +1138,12 @@ export class LibraryView {
             if (this.#thumbs.size <= THUMB_CACHE) break;
             if (!keep.has(id)) this.#thumbs.delete(id);
         }
+    }
+
+    /** The files of these recordings have other content now (without `ids`: of any). */
+    forgetPictures(ids: number[] | null = null) {
+        if (ids) for (const id of ids) this.#thumbs.delete(id); else this.#thumbs.clear();
+        this.#renderRows();
     }
 
     /** Fetch thumbnails for the visible tiles, one batch at a time (scrolling replaces the wish list). */

@@ -42,7 +42,7 @@ task back; what was finished stays.
 docker compose run --rm coordinator token create anna --role user       # one for each person
 ```
 
-In Browse: **Add › From a SignaVis server**, enter address and token, **Show projects**, choose one, **Connect**.
+In Browse: **Add recordings › From a SignaVis server**, enter address and token, **Show projects**, choose one, **Connect**.
 Lite copies recordings, sites and results into the open project and keeps them up to date while it runs (every
 five minutes, every 30 seconds while the server computes). Browse, Review and Annotate work as with a folder:
 

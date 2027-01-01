@@ -4187,6 +4187,7 @@ let mountLibraryPanel = () => {};
 /** Spaces: a library part's panel (map, stats) became visible. */
 let libraryPartShown = (_part) => {};
 let libraryQuiet = () => {};
+let libraryForgetPictures = null;
 /** Spaces: the new-dataset dialog of the library (view bar "Save as dataset"). */
 let librarySaveAsDataset = () => {};
 /** Open a catalog row in Annotate (Ctrl K recordings); set where the library lives. */
@@ -4369,6 +4370,7 @@ if (isLite()) {
   const closeLibrary = () => { libView?.dispose(); libView?.el.remove(); libView = null; void refreshLibraryPanel(); };
   libraryPartShown = (part) => libView?.partShown(part);
   libraryQuiet = () => libView?.quiet();
+  libraryForgetPictures = (ids) => libView?.forgetPictures(ids);
   librarySaveAsDataset = () => libView?.saveAsDataset();
   libraryOpenRow = async (row) => {
     const root = libRoot();
@@ -6618,12 +6620,13 @@ async function writeCatalogLabels(add, what) {
   })().catch((e) => appAlert(`Could not undo: ${e?.message || e}`, { title: 'Import' })));
 }
 
-/** A run came or went: facets, suggestions in the editor, Review and the pages that offer runs. */
-function runsChangedInCatalog(deleted = null) {
+/** A run came or went: facets, suggestions in the editor, Review and the pages that offer runs. `replaced`: recordings whose files have other content now. */
+function runsChangedInCatalog(deleted = null, replaced = []) {
+  if (replaced.length) libraryForgetPictures?.(replaced.map((r) => r.id));
   catalogView?.catalogChanged();
   void catalogView?.reload();
   if (deleted != null) reviewUndo.forgetRun(deleted);
-  void reloadProjectRecordings();   // also own labels: those made from a deleted run no longer name its finds
+  void reloadProjectRecordings().then(() => dropReplacedAudio(replaced));   // also own labels: those made from a deleted run no longer name its finds
   void checkReviewAvailable().then(() => _reviewView?.refresh());
 }
 
@@ -6651,6 +6654,22 @@ async function reloadProjectRecordings() {
   });
   syncToPlayer();
   relocalizeAllLabels();
+}
+
+/** The old audio of these recordings is not shown any more; the one that is open is opened anew. */
+async function dropReplacedAudio(replaced) {
+  if (!replaced.length) return;
+  const { outdatedAudio } = await import('../lite/server-link.ts');
+  const root = projectStore?.rootPath;
+  for (const { entry, id } of outdatedAudio(recordingManager.getAll(), replaced, (path) => (root ? projectRelativePath(root, path) : null))) {
+    const old = entry.audioUrl;
+    recordingManager.update(entry.id, { audioUrl: null, isBlobUrl: false });
+    if (recordingManager.getActive()?.id === entry.id) {
+      await openCatalogRecordingById?.(id);
+      selectionMeta.textContent = `${entry.filename}: the file was replaced on the server`;
+    }
+    URL.revokeObjectURL(old);
+  }
 }
 
 /** Double-click on a Review tile: the recording in Annotate, at the detection. */
@@ -6881,7 +6900,7 @@ function ensureJobs() {
   void installJobs(jobsAnchor).catch((e) => { jobsInstalled = false; console.warn('[jobs] not available:', e); });
 }
 async function installJobs(beforeEl) {
-  const [{ JobsChip, openRunDialog }, { chipText, endText, makesDetections }, { invoke }, { listen }, { serverApi }, { changedCatalog, reportText, ServerJobs, worthSaying }] = await Promise.all([
+  const [{ JobsChip, openRunDialog }, { chipText, endText, makesDetections }, { invoke }, { listen }, { serverApi }, { changedCatalog, outdatedAudio, reportText, ServerJobs, worthSaying }] = await Promise.all([
     import('../../ui/components/jobs/jobs-chip.ts'), import('../lite/jobs.ts'),
     import('@tauri-apps/api/core'), import('@tauri-apps/api/event'),
     import('../../infrastructure/tauri/serverApi.ts'), import('../lite/server-link.ts'),
@@ -6919,7 +6938,7 @@ async function installJobs(beforeEl) {
       if (text && (serverSaid.get(key) !== text || changedCatalog(e.report))) selectionMeta.textContent = text;
       serverSaid.set(key, text);
     }
-    if (changedCatalog(e.report)) runsChangedInCatalog();
+    if (changedCatalog(e.report)) runsChangedInCatalog(null, e.report.replaced);
     void serverJobs.refresh(root());
   });
   await serverApi.onFile((e) => {

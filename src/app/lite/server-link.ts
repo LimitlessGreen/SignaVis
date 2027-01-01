@@ -18,6 +18,8 @@ export interface ServerLink {
 export interface SyncReport {
     new: number; changed: number; missing: number; refused: number; results: number; detections: number; dropped: number;
     openJobs: number; cancelled: boolean;
+    /** Recordings whose file has other content now; `path`: where its audio is, or comes to. */
+    replaced: { id: number; path: string | null }[];
     /** Sites changed here and sent, and those changed there. */
     sitesSent: number; sitesChanged: number;
     /** Labels sent, changed here by news from others, and tied to detections that came after them. */
@@ -35,6 +37,15 @@ export interface ServerJob {
 
 const many = (x: number, one: string) => `${n(x)} ${one}${x === 1 ? '' : 's'}`;
 
+/** The recordings of the editor that hold audio of a replaced file, with their ids in the catalog. */
+export function outdatedAudio<E extends { path?: string | null; filePath?: string | null; audioUrl?: string | null }>(
+    entries: E[], replaced: SyncReport['replaced'], inProject: (path: string) => string | null): { entry: E; id: number }[] {
+    return replaced.flatMap(({ id, path }) => {
+        if (!path) return [];
+        const rel = inProject(path);
+        return entries.filter((e) => e.audioUrl?.startsWith('blob:') && (rel ? e.path === rel : !e.path && e.filePath === path)).map((entry) => ({ entry, id }));
+    });
+}
 /** Something in the catalog is different now: views have to be read again. */
 export const changedCatalog = (r: SyncReport | null) => !!r && r.new + r.changed + r.missing + r.results + r.dropped + r.sitesChanged + r.labelsReceived + r.labelsTied > 0;
 /** The user should hear of it, whether views changed or not. */

@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { changedCatalog, jobRow, reportText, ServerJobs, stepText, worthSaying } from '../src/app/lite/server-link.ts';
+import { changedCatalog, jobRow, outdatedAudio, reportText, ServerJobs, stepText, worthSaying } from '../src/app/lite/server-link.ts';
 import { jobLine } from '../src/app/lite/jobs.ts';
 
-const rep = (o = {}) => ({ new: 0, changed: 0, missing: 0, refused: 0, results: 0, detections: 0, dropped: 0, openJobs: 0, cancelled: false,
+const rep = (o = {}) => ({ new: 0, changed: 0, missing: 0, refused: 0, results: 0, detections: 0, dropped: 0, replaced: [], openJobs: 0, cancelled: false,
     sitesSent: 0, sitesChanged: 0, labelsSent: 0, labelsReceived: 0, labelsTied: 0, notes: [], ...o });
 
 test('a copy says what it brought', () => {
@@ -23,6 +23,16 @@ test('views are read again only when something changed', () => {
     assert.equal(changedCatalog(rep({ sitesSent: 1, labelsSent: 1 })), false);
     assert.deepEqual([worthSaying(null), worthSaying(rep()), worthSaying(rep({ sitesSent: 1 })), worthSaying(rep({ notes: ['x'] })), worthSaying(rep({ new: 1 }))], [false, false, true, true, true]);
     for (const k of ['new', 'changed', 'missing', 'results', 'dropped', 'sitesChanged', 'labelsReceived', 'labelsTied']) assert.equal(changedCatalog(rep({ [k]: 1 })), true, k);
+});
+
+test('a replaced file: the editor lets go of its old audio, and of no other', () => {
+    const inProject = (p) => (p.startsWith('/p/') ? p.slice(3) : null);
+    const e = (o) => ({ audioUrl: 'blob:1', ...o });
+    const fetched = e({ path: '.signavis/server/x/a.wav' }), mounted = e({ filePath: '/nas/b.wav' });
+    const all = [fetched, mounted, e({ path: 'a.wav' }), e({ path: 'nas/b.wav', filePath: '/nas/b.wav' }), { filePath: '/nas/c.wav', audioUrl: null }];
+    const replaced = [{ id: 4, path: '/p/.signavis/server/x/a.wav' }, { id: 5, path: '/nas/b.wav' }, { id: 6, path: '/nas/c.wav' }, { id: 7, path: null }];
+    assert.deepEqual(outdatedAudio(all, replaced, inProject), [{ entry: fetched, id: 4 }, { entry: mounted, id: 5 }]);
+    assert.deepEqual(outdatedAudio(all, [], inProject), []);
 });
 
 test('server jobs in the task list', () => {

@@ -234,6 +234,8 @@ pub fn cache_dirs(cat: &Catalog, link: i64, project_dir: &Path) -> Result<Vec<Pa
 pub struct Report {
     pub new: usize,
     pub changed: usize,
+    /// Those of them whose file has other content now: what is shown of the old one has to go.
+    pub replaced: Vec<Replaced>,
     /// No longer on the server's share; kept here.
     pub missing: usize,
     /// Left out: their names cannot be a file on this computer.
@@ -258,6 +260,10 @@ pub struct Report {
     /// What the user should know: changes that were not taken over.
     pub notes: Vec<String>,
 }
+/// `path`: where its audio is on this computer, or comes to once it is fetched.
+#[derive(Debug, Default, Clone, PartialEq, Serialize)]
+pub struct Replaced { pub id: i64, pub path: Option<String> }
+
 impl Report {
     pub fn is_empty(&self) -> bool { self.new + self.changed + self.missing + self.results + self.dropped + self.sites_sent + self.sites_changed + self.labels_sent + self.labels_received + self.labels_tied + self.notes.len() == 0 }
 }
@@ -444,9 +450,9 @@ impl Sync<'_> {
             done += stamp.as_deref().map_or(0, count);
             self.with(|c| {
                 let tx = c.conn.transaction()?;
-                let mut whole = true;
+                let (mut whole, mut replaced) = (true, vec![]);
                 for r in &rows {
-                    match frame.put(&tx, r)? { Put::New => rep.new += 1, Put::Changed => rep.changed += 1, Put::Refused => rep.refused += 1, Put::Same => {} Put::Later => whole = false }
+                    match frame.put(&tx, r)? { Put::New => rep.new += 1, Put::Changed => rep.changed += 1, Put::Replaced(id) => { rep.changed += 1; replaced.push(id); } Put::Refused => rep.refused += 1, Put::Same => {} Put::Later => whole = false }
                 }
                 let seen: HashSet<i64> = rows.iter().map(|r| r.id).collect();
                 let here: Vec<(i64, i64)> = tx.prepare_cached("SELECT x.remote_id, r.asset_id FROM server_recording x JOIN recording r ON r.id = x.recording_id JOIN asset a ON a.id = r.asset_id
@@ -461,6 +467,10 @@ impl Sync<'_> {
                     None => { tx.execute("DELETE FROM server_block WHERE link_id = ?1 AND block = ?2", [self.link, block])?; }
                 }
                 tx.commit()?;
+                for id in replaced {
+                    let path = match place(c, id, self.machine)? { Place::Here(p) | Place::Server { keep: Some(p), .. } => Some(p.to_string_lossy().into_owned()), _ => None };
+                    rep.replaced.push(Replaced { id, path });
+                }
                 Ok(())
             })?;
         }
@@ -555,6 +565,8 @@ fn insert_root(conn: &Connection, uid: &str, name: &str) -> Result<i64> {
 
 struct Root { id: i64, source: i64, batch: Option<i64>, cache: Option<PathBuf> }
 enum Put { New, Changed, Same, Refused,
+    /// The recording with this id, and its file has other content.
+    Replaced(i64),
     /// Its folder, site or recorder came after the state was read: the next time.
     Later }
 
@@ -674,7 +686,7 @@ impl Frame {
         conn.prepare_cached("UPDATE asset SET rel_path = rel_path || ' (before, ' || id || ')', status = 'missing' WHERE root_id = ?1 AND rel_path = ?2
                              AND id IS NOT (SELECT asset_id FROM recording WHERE uid = ?3)")?.execute(params![root.id, r.path, r.uid])?;
         let here = match &linked { Some((id, _)) => Some(*id), None => conn.query_row("SELECT id FROM recording WHERE uid = ?1", [&r.uid], |x| x.get(0)).optional()? };
-        let (id, new) = match here {
+        let (id, done) = match here {
             Some(id) => {
                 let (asset, was): (i64, (i64, i64, Option<String>)) = conn.query_row("SELECT a.id, a.size, a.mtime, a.quick_hash FROM asset a JOIN recording r ON r.asset_id = a.id WHERE r.id = ?1", [id],
                     |x| Ok((x.get(0)?, (x.get(1)?, x.get(2)?, x.get(3)?))))?;
@@ -686,7 +698,7 @@ impl Frame {
                 }
                 conn.execute("UPDATE asset SET rel_path = ?2, size = ?3, mtime = ?4, quick_hash = ?5, full_hash = CASE WHEN ?6 THEN full_hash END, status = 'ok' WHERE id = ?1",
                     params![asset, r.path, r.size, r.mtime, r.quick_hash, same])?;
-                (id, false)
+                (id, if same { Put::Changed } else { Put::Replaced(id) })
             }
             None => {
                 let batch = match root.batch {
@@ -703,7 +715,7 @@ impl Frame {
                 let id = conn.last_insert_rowid();
                 conn.prepare_cached("INSERT INTO source_recording(source_id, recording_id, import_id, first_seen_ms) VALUES (?1, ?2, ?3, ?4)")?.execute(params![root.source, id, batch, now_ms()])?;
                 conn.prepare_cached("UPDATE import_batch SET n_assets = n_assets + 1 WHERE id = ?1")?.execute([batch])?;
-                (id, true)
+                (id, Put::New)
             }
         };
         conn.prepare_cached(
@@ -722,7 +734,7 @@ impl Frame {
         conn.prepare_cached("INSERT INTO server_recording(recording_id, link_id, remote_id, stamp) VALUES (?1, ?2, ?3, ?4)
                              ON CONFLICT(recording_id) DO UPDATE SET link_id = excluded.link_id, remote_id = excluded.remote_id, stamp = excluded.stamp")?
             .execute(params![id, self.link, r.id, stamp])?;
-        Ok(if new { Put::New } else { Put::Changed })
+        Ok(done)
     }
 }
 
@@ -961,11 +973,12 @@ mod tests {
                INSERT INTO call_measure(item, box, v) SELECT 'd:' || id, '', 1 FROM detection UNION ALL SELECT 'l:' || uid, '', 1 FROM label;");
         // touched only: the same file
         c.fake.recs.borrow_mut()[0]["mtime"] = json!(2);
-        assert_eq!(c.sync().changed, 1);
+        let r = c.sync();
+        assert_eq!((r.changed, r.replaced), (1, vec![]));
         assert!(kept.exists());
         assert_eq!(c.get::<i64>("SELECT COUNT(*) FROM call_measure"), 4);
         c.fake.recs.borrow_mut()[0]["quickHash"] = json!("other");
-        c.sync();
+        assert_eq!(c.sync().replaced, [Replaced { id: r1, path: Some(kept.to_string_lossy().into_owned()) }], "pictures and audio that are shown have to go");
         assert!(!kept.exists(), "the fetched file is outdated");
         assert_eq!(c.get::<i64>("SELECT COUNT(*) FROM run_coverage v JOIN run u ON u.id = v.run_id WHERE u.uid = 'own'"), 1);
         assert_eq!(c.get::<String>("SELECT group_concat(item, ' ') FROM call_measure WHERE item LIKE 'l:%'"), "l:lr2", "nor do measurements of the old audio stay");
