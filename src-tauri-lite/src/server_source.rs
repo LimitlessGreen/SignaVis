@@ -49,6 +49,8 @@ struct Shared {
     next_labels: Mutex<HashMap<Key, Instant>>,
     /// One fetch per file at a time.
     files: Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>,
+    /// What a server last said about its jobs, for when it does not answer.
+    jobs: Mutex<HashMap<Key, Vec<Value>>>,
 }
 static SHARED: LazyLock<Shared> = LazyLock::new(Shared::default);
 static APP: OnceLock<AppHandle> = OnceLock::new();
@@ -78,19 +80,24 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Sen
 /// What was typed as the address, in the form it is stored: `https://host[:port][/path]`. Without a scheme
 /// a host in the local network is taken as http (the server speaks http itself; TLS comes from a proxy).
 pub fn normalize(input: &str) -> Result<String, String> {
+    const WHAT: &str = "Enter the address of the server, for example signavis.example.org";
     let s = input.trim();
-    let (scheme, rest) = match s.split_once("://") {
-        Some((a, b)) => (a.to_ascii_lowercase(), b),
-        None => (if crate::webdav_source::is_lan_host(s.split('/').next().unwrap_or("")) { "http".into() } else { "https".to_string() }, s),
-    };
-    let rest = rest.split(['?', '#']).next().unwrap_or("").trim_end_matches('/');
-    let rest = rest.strip_suffix("/api/v1").unwrap_or(rest);
-    let host = rest.split('/').next().unwrap_or("");
-    if host.is_empty() || host.contains(char::is_whitespace) || !matches!(scheme.as_str(), "http" | "https") { return Err("Enter the address of the server, for example signavis.example.org".into()); }
-    if host.contains('@') { return Err("The access token goes into its own field, not into the address".into()); }
-    if scheme == "http" && !crate::webdav_source::is_lan_host(host) { return Err("Plain http is only allowed for hosts in the local network; use https".into()); }
-    Ok(format!("{scheme}://{rest}"))
+    // Judged and stored is what the HTTP client makes of the text, never the text itself.
+    let parse = |s: &str| reqwest::Url::parse(s).ok().filter(|u| u.host_str().is_some_and(|h| !h.is_empty()));
+    let url = match s.split_once("://") {
+        Some(_) => parse(s),
+        None => parse(&format!("http://{s}")).and_then(|u| if in_lan(&u) { Some(u) } else { parse(&format!("https://{s}")) }),
+    }.filter(|u| matches!(u.scheme(), "http" | "https")).ok_or(WHAT)?;
+    if !url.username().is_empty() || url.password().is_some() { return Err("The access token goes into its own field, not into the address".into()); }
+    if url.scheme() == "http" && !in_lan(&url) { return Err("Plain http is only allowed for hosts in the local network; use https".into()); }
+    let path = url.path().trim_end_matches('/');
+    let port = url.port().map(|p| format!(":{p}")).unwrap_or_default();
+    Ok(format!("{}://{}{port}{}", url.scheme(), url.host_str().unwrap_or_default(), path.strip_suffix("/api/v1").unwrap_or(path)))
 }
+fn in_lan(u: &reqwest::Url) -> bool { u.host_str().is_some_and(crate::webdav_source::is_lan_host) }
+
+/// Where a server may send Lite on to: as with a typed address, http only in the local network; and never from https to http.
+fn may_follow(from: &reqwest::Url, to: &reqwest::Url) -> bool { to.scheme() == "https" || to.scheme() == "http" && from.scheme() == "http" && in_lan(to) }
 
 struct Http { client: reqwest::Client, base: String, token: String }
 
@@ -101,6 +108,9 @@ impl Http {
             .connect_timeout(Duration::from_secs(10))
             // A server that stops answering; a large file may take its time as long as data comes.
             .read_timeout(Duration::from_secs(90))
+            .redirect(reqwest::redirect::Policy::custom(|a| {
+                if a.previous().len() <= 5 && a.previous().last().is_some_and(|from| may_follow(from, a.url())) { a.follow() } else { a.error("redirect refused") }
+            }))
             .build().map_err(err));
         Ok(Self { client: CLIENT.clone()?, base: format!("{address}/api/v1"), token })
     }
@@ -112,7 +122,7 @@ impl Http {
 
     async fn send(&self, r: reqwest::RequestBuilder) -> Result<reqwest::Response, String> {
         let res = r.bearer_auth(&self.token).send().await.map_err(|e| {
-            if e.is_connect() || e.is_timeout() { unreachable(&e) } else { err(e.without_url()) }
+            if e.is_redirect() { "The server sends Lite on to an address that is not allowed: plain http outside the local network, or in a circle.".into() } else if e.is_connect() || e.is_timeout() { unreachable(&e) } else { err(e.without_url()) }
         })?;
         let status = res.status();
         if status.is_success() { return Ok(res); }
@@ -174,21 +184,36 @@ struct FileEvent<'a> { name: &'a str, bytes: u64, size: i64, finished: bool }
 
 /// The file of a recording on this computer, fetched from the server if it has to be. Waits: for threads only.
 pub fn local_file(cat: &Mutex<Catalog>, id: i64) -> Result<PathBuf, String> {
-    let (address, recording, size, target) = match place(cat, id)? {
-        Place::Here(p) => return Ok(p),
-        Place::Nowhere => return Err(NOWHERE.into()),
-        Place::Server { keep: None, .. } => return Err("The server's folder is not there: mount it, or connect again without it to fetch files over the network.".into()),
-        Place::Server { address, recording, size, keep: Some(p) } => (address, recording, size, p),
-    };
-    let lock = SHARED.files.lock().map_err(err)?.entry(target.clone()).or_default().clone();
-    let _one = lock.lock().map_err(err)?;
-    let r = if target.is_file() { Ok(()) } else { Http::stored(&address).and_then(|h| wait(fetch(&h, recording, size, &target))) };
-    // who waits for the file (two: the list and this one) has to find the same lock, or two would write one file
-    if let Ok(mut f) = SHARED.files.lock() { if Arc::strong_count(&lock) <= 2 { f.remove(&target); } }
-    r.map(|_| target)
+    for _ in 0..3 {
+        let (place, file) = {
+            let c = cat.lock().map_err(err)?;
+            (server::place(&c, id, &machine_name()).map_err(err)?, server::version(&c, id).map_err(err)?)
+        };
+        let (address, recording, size, target) = match place {
+            Place::Here(p) => return Ok(p),
+            Place::Nowhere => return Err(NOWHERE.into()),
+            Place::Server { keep: None, .. } => return Err("The server's folder is not there: mount it, or connect again without it to fetch files over the network.".into()),
+            Place::Server { address, recording, size, keep: Some(p) } => (address, recording, size, p),
+        };
+        let lock = SHARED.files.lock().map_err(err)?.entry(target.clone()).or_default().clone();
+        let _one = lock.lock().map_err(err)?;
+        // Replacing a file deletes the fetched one under the same lock: an old one cannot get there afterwards.
+        let keep = |part: Option<&Path>| {
+            let c = cat.lock().map_err(err)?;
+            if server::outdated(&c, id, &file).map_err(err)? { return Ok(false); }
+            if let Some(part) = part { std::fs::rename(part, &target).map_err(err)?; }
+            Ok(true)
+        };
+        let r = if target.is_file() { keep(None) } else { Http::stored(&address).and_then(|h| wait(fetch(&h, recording, size, &target, |part| keep(Some(part))))) };
+        // who waits for the file (two: the list and this one) has to find the same lock, or two would write one file
+        if let Ok(mut f) = SHARED.files.lock() { if Arc::strong_count(&lock) <= 2 { f.remove(&target); } }
+        if r? { return Ok(target); }
+    }
+    Err("The file is being replaced on the server. Try again in a moment.".into())
 }
 
-async fn fetch(http: &Http, recording: i64, size: i64, target: &Path) -> Result<(), String> {
+/// Fetches into a file next to `target`; `keep` puts it there, or says false if it is not wanted any more.
+async fn fetch(http: &Http, recording: i64, size: i64, target: &Path, keep: impl Fn(&Path) -> Result<bool, String>) -> Result<bool, String> {
     use tokio::io::AsyncWriteExt;
     let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let mut res = http.get(&format!("/recordings/{recording}/audio")).await?;
@@ -205,10 +230,10 @@ async fn fetch(http: &Http, recording: i64, size: i64, target: &Path) -> Result<
         f.flush().await.map_err(err)?;
         if n != size as u64 { return Err(format!("{name}: the file on the server has changed. Copy the project again.")); }
         drop(f);
-        tokio::fs::rename(&part, target).await.map_err(err)
+        keep(&part)
     }.await;
-    if done.is_err() { let _ = tokio::fs::remove_file(&part).await; }
-    tell_file(&name, if done.is_ok() { size as u64 } else { 0 }, size, true);
+    if !matches!(done, Ok(true)) { let _ = tokio::fs::remove_file(&part).await; }
+    tell_file(&name, if done == Ok(true) { size as u64 } else { 0 }, size, true);
     done
 }
 fn tell_file(name: &str, bytes: u64, size: i64, finished: bool) {
@@ -272,29 +297,34 @@ fn sync(app: &AppHandle, cat: &Cat, root: &str, link: i64, what: What) -> Result
         c.insert(key.clone(), Copying { cancel: cancel.clone(), step: None });
     }
     let event = |step, report, error, finished| { let _ = app.emit(SERVER_EVENT, SyncEvent { project_root: root.into(), link, name: l.name.clone(), step, report, error, finished }); };
+    // Also of a copy that did not get to its end: what it changed is changed.
+    let (mut rep, mut told) = (server::Report::default(), false);
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let http = Http::stored(&l.address)?;
         let machine = machine_name();
         let s = server::Sync { cat, link, remote: &http, project_dir: Path::new(root), machine: &machine, cancel: &cancel };
         let mut progress = |step: server::Step| {
             if let Ok(mut c) = SHARED.copying.lock() { if let Some(c) = c.get_mut(&key) { c.step = Some(step.clone()); } }
+            told = true;
             event(Some(step), None, None, false);
         };
-        match what { What::All => s.run(&mut progress), What::Labels => s.labels(&mut progress) }.map_err(err)
+        match what { What::All => s.run_into(&mut rep, &mut progress), What::Labels => s.labels_into(&mut rep, &mut progress) }.map_err(err)
     })).unwrap_or_else(|_| Err("copying stopped unexpectedly".into()));
+    let report = (r.is_ok() || !rep.is_empty()).then(|| rep.clone());
+    let r = r.map(|()| rep);
     if let Ok(mut c) = SHARED.copying.lock() { c.remove(&key); }
     let soon = if r.as_ref().is_ok_and(|r| r.open_jobs > 0) { EVERY_WITH_JOBS } else { EVERY };
     if let Ok(mut n) = SHARED.next_labels.lock() { n.insert(key.clone(), Instant::now() + EVERY_LABELS); }
     if what == What::Labels {
         // Nobody needs to hear that nothing has changed; that the server is away, the next complete copy says.
-        if r.as_ref().is_ok_and(|r| !r.is_empty()) { event(None, r.as_ref().ok().cloned(), None, true); }
+        if told || report.as_ref().is_some_and(|r| !r.is_empty()) { event(None, report, None, true); }
         return r;
     }
     if let Ok(mut n) = SHARED.next.lock() { n.insert(key, Instant::now() + soon); }
     if !r.as_ref().is_ok_and(|r| r.cancelled) {
         if let Ok(c) = cat.lock() { let _ = server::mark(&c, link, r.as_ref().err().map(|e| e.as_str())); }
     }
-    event(None, r.as_ref().ok().cloned(), r.as_ref().err().cloned(), true);
+    event(None, report, r.as_ref().err().cloned(), true);
     r
 }
 
@@ -466,8 +496,14 @@ pub async fn server_run_birdnet(state: tauri::State<'_, CatalogState>, project_r
     }).await
 }
 
-/// Jobs of the connected projects, newest first, as the task list shows them. A server that does not answer
-/// has none.
+/// What a server said about its jobs, or if it did not answer, the last time.
+fn last_jobs(key: Key, now: Option<Vec<Value>>) -> Vec<Value> {
+    let Ok(mut known) = SHARED.jobs.lock() else { return now.unwrap_or_default() };
+    match now { Some(v) => { known.insert(key, v.clone()); v } None => known.get(&key).cloned().unwrap_or_default() }
+}
+
+/// Jobs of the connected projects, newest first, as the task list shows them. Of a server that does not answer,
+/// those it had last.
 #[tauri::command]
 pub async fn server_jobs(state: tauri::State<'_, CatalogState>, project_root: String) -> Result<Vec<Value>, String> {
     let cat = state.get(&project_root)?;
@@ -475,8 +511,8 @@ pub async fn server_jobs(state: tauri::State<'_, CatalogState>, project_root: St
         let links = server::links(&*cat.lock().map_err(err)?, &machine_name()).map_err(err)?;
         let mut out: Vec<Value> = Vec::new();
         for l in links.into_iter().filter(|l| l.active) {
-            let Ok(http) = Http::stored(&l.address) else { continue };
-            let Ok(jobs) = wait(async { json_of::<Vec<Value>>(http.get(&format!("/projects/{}/jobs", l.project)).await?).await }) else { continue };
+            let asked = Http::stored(&l.address).and_then(|h| wait(async { json_of::<Vec<Value>>(h.get(&format!("/projects/{}/jobs", l.project)).await?).await })).ok();
+            let jobs = last_jobs((project_root.clone(), l.id), asked);
             for mut j in jobs.into_iter().filter(|j| j["kind"] != "scan" || matches!(j["status"].as_str(), Some("queued" | "running"))) {
                 j["link"] = json!(l.id);
                 j["server"] = json!(l.name);
@@ -502,10 +538,22 @@ pub async fn server_job_cancel(state: tauri::State<'_, CatalogState>, project_ro
 /// [file, message], as `jobs_errors`.
 #[tauri::command]
 pub async fn server_job_errors(state: tauri::State<'_, CatalogState>, project_root: String, link: i64, job: i64) -> Result<Vec<(Option<String>, String)>, String> {
+    all_errors(&http_of(&state, &project_root, link).await?, job).await
+}
+async fn all_errors(http: &Http, job: i64) -> Result<Vec<(Option<String>, String)>, String> {
     #[derive(Deserialize)]
-    struct E { path: Option<String>, message: String }
-    let v: Vec<E> = json_of(http_of(&state, &project_root, link).await?.get(&format!("/jobs/{job}/errors")).await?).await?;
-    Ok(v.into_iter().map(|e| (e.path, e.message)).collect())
+    struct E { recording: i64, path: Option<String>, message: String }
+    const PAGE: usize = 1000;
+    let (mut out, mut after) = (Vec::new(), 0);
+    loop {
+        let page: Vec<E> = json_of(http.get(&format!("/jobs/{job}/errors?limit={PAGE}&after={after}")).await?).await?;
+        let n = page.len();
+        // the server may give fewer at a time than asked for: done when there are no more
+        let Some(last) = page.last().map(|e| e.recording).filter(|l| *l > after) else { return Ok(out) };
+        after = last;
+        out.extend(page.into_iter().map(|e| (e.path, e.message)));
+        if n < 200 { return Ok(out); }
+    }
 }
 
 #[cfg(test)]
@@ -519,6 +567,12 @@ mod tests {
         assert_eq!(ok("signavis.example.org"), "https://signavis.example.org");
         assert_eq!(ok("HTTPS://x.org/signavis/api/v1/"), "https://x.org/signavis");
         assert_eq!(ok("http://nas.local:8790"), "http://nas.local:8790");
+        assert_eq!(ok("nas.local/x?y#z"), "http://nas.local/x");
+        // what would be asked, not what it looks like
+        assert_eq!(ok("https://x.org\\.local"), "https://x.org/.local");
+        assert_eq!(ok("x.org\\.local"), "https://x.org/.local");
+        assert_eq!(ok("http://0x7f.1:80"), "http://127.0.0.1");
+        for bad in ["http://x.org\\.local", "http://x.org\\@10.0.0.1", "http://ex\tample.org", "http://u:p@10.0.0.1", "sv_abc@nas.local"] { assert!(normalize(bad).is_err(), "{bad}"); }
         for bad in ["", "http://", "http://example.org", "ftp://10.0.0.1", "https://sv_abc@x.org", "a b"] { assert!(normalize(bad).is_err(), "{bad}"); }
     }
 
@@ -550,13 +604,52 @@ mod tests {
     }
 
     #[test]
+    fn a_server_cannot_send_lite_just_anywhere() {
+        let u = |s: &str| reqwest::Url::parse(s).unwrap();
+        for (from, to, ok) in [("http://nas.local", "https://x.org", true), ("http://nas.local", "http://10.0.0.1/a", true), ("https://x.org", "https://y.org", true),
+            ("http://nas.local", "http://x.org", false), ("https://x.org", "http://x.org", false), ("https://x.org", "http://10.0.0.1", false)] { assert_eq!(may_follow(&u(from), &u(to)), ok, "{from} {to}"); }
+        let s = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let at = format!("http://{}", s.server_addr());
+        std::thread::spawn(move || {
+            let to = tiny_http::Header::from_bytes("Location", "http://signavis.invalid/api/v1/projects").unwrap();
+            let _ = s.recv().unwrap().respond(tiny_http::Response::empty(307).with_header(to));
+        });
+        // had it been asked, the message would be that it does not answer
+        assert!(wait(Http::new(&at, "sv_t".into()).unwrap().get("/projects")).err().unwrap().contains("not allowed"));
+    }
+
+    #[test]
+    fn all_errors_of_a_job_are_read() {
+        let at = serve(4, |url| {
+            let after: i64 = url.split("after=").nth(1).unwrap().parse().unwrap();
+            let page: Vec<Value> = (after + 1..=450).take(200).map(|i| json!({"recording": i, "path": format!("{i}.wav"), "message": "x"})).collect();
+            (200, serde_json::to_vec(&page).unwrap())
+        });
+        let all = wait(all_errors(&Http::new(&at, "sv_t".into()).unwrap(), 1)).unwrap();
+        assert_eq!((all.len(), all[449].0.as_deref()), (450, Some("450.wav")));
+    }
+
+    #[test]
+    fn jobs_of_a_server_that_is_away_are_still_known() {
+        let key = || ("/jobs-test".to_string(), 1);
+        assert!(last_jobs(key(), None).is_empty());
+        last_jobs(key(), Some(vec![json!({"id": 1})]));
+        assert_eq!(last_jobs(key(), None), [json!({"id": 1})]);
+        assert!(last_jobs(key(), Some(vec![])).is_empty() && last_jobs(key(), None).is_empty());
+    }
+
+    #[test]
     fn a_file_is_fetched_whole_or_not_at_all() {
-        let at = serve(4, |url| match url { "/api/v1/recordings/1/audio" => (200, b"0123456789".to_vec()), _ => (404, b"<html>".to_vec()) });
+        let at = serve(5, |url| match url { "/api/v1/recordings/1/audio" => (200, b"0123456789".to_vec()), _ => (404, b"<html>".to_vec()) });
         let dir = std::env::temp_dir().join(format!("sv-fetch-{}", new_id()));
         let (file, http) = (dir.join("S1/a.wav"), Http::new(&at, "sv_t".into()).unwrap());
-        assert!(wait(fetch(&http, 1, 11, &file)).unwrap_err().contains("changed"));
+        let put = |part: &Path| std::fs::rename(part, &file).map(|_| true).map_err(err);
+        assert!(wait(fetch(&http, 1, 11, &file, put)).unwrap_err().contains("changed"));
         assert!(!file.exists() && std::fs::read_dir(dir.join("S1")).unwrap().next().is_none(), "no remains");
-        wait(fetch(&http, 1, 10, &file)).unwrap();
+        // replaced on the server meanwhile
+        assert_eq!(wait(fetch(&http, 1, 10, &file, |_| Ok(false))), Ok(false));
+        assert!(std::fs::read_dir(dir.join("S1")).unwrap().next().is_none(), "no remains");
+        assert_eq!(wait(fetch(&http, 1, 10, &file, put)), Ok(true));
         assert_eq!(std::fs::read(&file).unwrap(), b"0123456789");
         assert!(wait(http.get("/projects")).unwrap_err().contains("No SignaVis server"));
         assert!(wait(Http::new(&at, "other".into()).unwrap().get("/projects")).unwrap_err().contains("401"));

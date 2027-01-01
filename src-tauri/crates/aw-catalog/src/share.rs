@@ -149,10 +149,22 @@ fn review(conn: &Connection, detection: i64, polarity: &str) -> Result<()> {
     Ok(())
 }
 
+/// The detection a label rejects.
+fn rejects(conn: &Connection, uid: &str) -> Result<Option<i64>> {
+    Ok(conn.prepare_cached("SELECT detection_id FROM label WHERE uid = ?1 AND polarity = 'absent' AND detection_id IS NOT NULL")?.query_row([uid], |r| r.get(0)).optional()?)
+}
+
+/// Open again, if no label rejects it any more.
+fn reopen(conn: &Connection, detection: i64) -> Result<()> {
+    conn.prepare_cached("UPDATE detection SET review = NULL WHERE id = ?1 AND review = 'rejected' AND NOT EXISTS (SELECT 1 FROM label WHERE detection_id = ?1 AND polarity = 'absent')")?.execute([detection])?;
+    Ok(())
+}
+
 /// Delete a label here; what it had rejected is open again.
 fn delete(conn: &Connection, uid: &str) -> Result<()> {
-    conn.execute("UPDATE detection SET review = NULL WHERE review = 'rejected' AND id = (SELECT detection_id FROM label WHERE uid = ?1 AND polarity = 'absent')", [uid])?;
+    let was = rejects(conn, uid)?;
     conn.execute("DELETE FROM label WHERE uid = ?1", [uid])?;
+    if let Some(d) = was { reopen(conn, d)?; }
     Ok(())
 }
 
@@ -185,6 +197,7 @@ fn take(tx: &Transaction, link: i64, row: &Row, rep: &mut Report) -> Result<()> 
         let mut extra = l.extra.clone();
         if let (true, Some(o)) = (same_box, extra.as_object_mut()) { for k in MEASURED { if let Some(v) = old.get(k) { o.insert(k.into(), v.clone()); } } }
         let det = match &l.det { Some(d) => find_detection(tx, recording, d)?, None => None };
+        let rejected = rejects(tx, &row.uid)?;
         tx.execute("INSERT OR IGNORE INTO label_set(uid, name, kind, created_at, updated_at) VALUES (?1, 'Mine', 'annotation', ?2, ?2)", params![OWN, now_ms()])?;
         tx.prepare_cached(
             "INSERT INTO label(uid, label_set_id, recording_id, t0, t1, f0, f1, class, polarity, source, run_id, detection_id, annotator, extra_json, layer, created_at, updated_at)
@@ -194,6 +207,8 @@ fn take(tx: &Transaction, link: i64, row: &Row, rep: &mut Report) -> Result<()> 
                extra_json = excluded.extra_json, layer = excluded.layer, updated_at = excluded.updated_at")?
             .execute(params![row.uid, OWN, recording, l.t0, l.t1, l.f0, l.f1, l.class, l.polarity, l.source, det.map(|d| d.1), det.map(|d| d.0), l.annotator,
                 local_extra(&extra, name, det.map(|d| d.0)), l.layer, row.created_at, now_ms()])?;
+        // it may have been about another one before
+        if let Some(d) = rejected { reopen(tx, d)?; }
         if let Some((d, _)) = det { review(tx, d, &l.polarity)?; }
         rep.labels_received += 1;
     }
@@ -305,6 +320,8 @@ pub(crate) fn exchange(s: &crate::server::Sync, rep: &mut Report, progress: &mut
             if answers.len() != part.len() { return Err("The server's answer is not understood.".into()); }
             s.with(|c| {
                 let tx = c.conn.transaction()?;
+                // Deleted again while it was sent, a label leaves the marks as they were before: compare once more.
+                tx.execute("UPDATE server_link SET labels_seen = NULL WHERE id = ?1", [link])?;
                 for (p, a) in part.iter().zip(&answers) {
                     if let Some(e) = &a.error { errors += 1; refused.get_or_insert_with(|| format!("“{}”: {e}", p.0.label.as_ref().map_or("", |l| &l.class))); continue; }
                     settle(&tx, link, p, a, rep)?;

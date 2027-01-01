@@ -203,6 +203,27 @@ pub fn place(cat: &Catalog, recording_id: i64, machine: &str) -> Result<Place> {
     })
 }
 
+/// Which file a recording has: where it lies, and what tells whether its content is still the same.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Version { path: String, size: Option<i64>, mtime: Option<i64>, hash: Option<String> }
+impl Version {
+    /// Hashes on both sides decide; a file whose date alone changed is still the same.
+    fn same_content(&self, o: &Self) -> bool {
+        self.size == o.size && match (&self.hash, &o.hash) { (Some(a), Some(b)) => a == b, _ => self.mtime == o.mtime }
+    }
+}
+
+/// None: a recording without a file.
+pub fn version(cat: &Catalog, recording_id: i64) -> Result<Option<Version>> {
+    Ok(cat.conn.prepare_cached("SELECT a.rel_path, a.size, a.mtime, a.quick_hash FROM asset a JOIN recording r ON r.asset_id = a.id WHERE r.id = ?1")?
+        .query_row([recording_id], |r| Ok(Version { path: r.get(0)?, size: r.get(1)?, mtime: r.get(2)?, hash: r.get(3)? })).optional()?)
+}
+
+/// Is the file of a recording another one than when `then` was read? Reading it takes time, and the lock is not held meanwhile.
+pub fn outdated(cat: &Catalog, recording_id: i64, then: &Option<Version>) -> Result<bool> {
+    Ok(match (version(cat, recording_id)?, then) { (Some(a), Some(b)) => a.path != b.path || !a.same_content(b), (None, None) => false, _ => true })
+}
+
 /// Ids on the servers of those of `ids` that are there, by link.
 pub fn remote_ids(cat: &Catalog, ids: &[i64]) -> Result<HashMap<i64, Vec<i64>>> {
     let mut st = cat.conn.prepare_cached("SELECT x.link_id, x.remote_id FROM server_recording x JOIN recording r ON r.id = x.recording_id JOIN asset a ON a.id = r.asset_id
@@ -234,7 +255,7 @@ pub fn cache_dirs(cat: &Catalog, link: i64, project_dir: &Path) -> Result<Vec<Pa
 pub struct Report {
     pub new: usize,
     pub changed: usize,
-    /// Those of them whose file has other content now: what is shown of the old one has to go.
+    /// Those of them with other audio at their path now: what is shown of the old one has to go.
     pub replaced: Vec<Replaced>,
     /// No longer on the server's share; kept here.
     pub missing: usize,
@@ -316,32 +337,40 @@ impl Sync<'_> {
     /// Bring the copy up to date. The catalog is locked for one page at a time, never while the server
     /// answers. Interrupted, the next one goes on from what is there.
     pub fn run(&self, progress: &mut dyn FnMut(Step)) -> Result<Report> {
+        let mut rep = Report::default();
+        self.run_into(&mut rep, progress)?;
+        Ok(rep)
+    }
+
+    /// As `run`; `rep` also says what was done before an error.
+    pub fn run_into(&self, rep: &mut Report, progress: &mut dyn FnMut(Step)) -> Result<()> {
         let (project, uid, stamp): (i64, String, Option<String>) = self.with(|c| Ok(c.conn.query_row(
             "SELECT project, project_uid, recordings_stamp FROM server_link WHERE id = ?1", [self.link], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?))?;
         let state = || -> Result<State> { read(self.remote.get(&format!("/projects/{project}/state"))?) };
         let mut now = state()?;
         if now.uid != uid { return Err("The server has another project under this number now: connect again.".into()); }
-        let mut rep = Report::default();
         // A new position drops results there: look again.
-        if self.send_sites(&now, &mut rep)? { now = state()?; }
+        if self.send_sites(&now, rep)? { now = state()?; }
         let state = now;
         rep.open_jobs = state.open_jobs;
-        let frame = self.with(|c| self.frame(c, &state, &mut rep))?;
-        if stamp.as_deref() != Some(&state.recordings) && !self.recordings(&state, frame, &mut rep, progress)? { return Ok(Report { cancelled: true, ..rep }); }
+        let frame = self.with(|c| self.frame(c, &state, rep))?;
+        if stamp.as_deref() != Some(&state.recordings) && !self.recordings(&state, frame, rep, progress)? { rep.cancelled = true; return Ok(()); }
         for run in &state.runs {
-            if !self.results(run, &mut rep, progress)? { return Ok(Report { cancelled: true, ..rep }); }
+            if !self.results(run, rep, progress)? { rep.cancelled = true; return Ok(()); }
         }
         // Last: labels are tied to detections.
-        crate::share::exchange(self, &mut rep, progress)?;
-        Ok(rep)
+        crate::share::exchange(self, rep, progress)
     }
 
     /// Only the labels, if they are shared: one small request when nothing has changed.
     pub fn labels(&self, progress: &mut dyn FnMut(Step)) -> Result<Report> {
         let mut rep = Report::default();
-        crate::share::exchange(self, &mut rep, progress)?;
+        self.labels_into(&mut rep, progress)?;
         Ok(rep)
     }
+
+    /// As `labels`; `rep` also says what was done before an error.
+    pub fn labels_into(&self, rep: &mut Report, progress: &mut dyn FnMut(Step)) -> Result<()> { crate::share::exchange(self, rep, progress) }
 
     pub(crate) fn with<T>(&self, f: impl FnOnce(&mut Catalog) -> Result<T>) -> Result<T> { f(&mut *self.cat.lock().map_err(|e| e.to_string())?) }
     pub(crate) fn stopped(&self) -> bool { self.cancel.load(Ordering::SeqCst) }
@@ -527,7 +556,7 @@ impl Sync<'_> {
                 }
             }
             tx.commit()?;
-            // Left in `there`: recordings that came after the list was read. Their results change the stamp, too.
+            // Left in `there`: recordings that came after the list was read. `put` asks for their results again.
             Ok((run_id, todo, ids))
         })?;
         for (i, part) in todo.chunks(RESULTS).enumerate() {
@@ -538,6 +567,8 @@ impl Sync<'_> {
                 let tx = c.conn.transaction()?;
                 for r in &found {
                     let Some(&here) = ids.get(&r.recording) else { continue };
+                    // computed here while the server was asked: what was computed here is never replaced
+                    if tx.prepare_cached("SELECT server_done_at IS NULL FROM run_coverage WHERE run_id = ?1 AND recording_id = ?2")?.query_row([run_id, here], |x| x.get(0)).optional()? == Some(true) { continue; }
                     // where the recording is there, which can differ from here
                     let place = runs::RecTarget { id: here, start_ms: r.start_ms, local_offset_min: r.local_offset_min, lat: r.lat, lon: r.lon }.place();
                     runs::put_results(&tx, run_id, here, &r.detections, Some(&place), Some(r.done_at))?;
@@ -565,9 +596,9 @@ fn insert_root(conn: &Connection, uid: &str, name: &str) -> Result<i64> {
 
 struct Root { id: i64, source: i64, batch: Option<i64>, cache: Option<PathBuf> }
 enum Put { New, Changed, Same, Refused,
-    /// The recording with this id, and its file has other content.
+    /// The recording with this id, and there is other audio at its path now.
     Replaced(i64),
-    /// Its folder, site or recorder came after the state was read: the next time.
+    /// The next time: its folder, site or recorder came after the state was read, or its old file is in use.
     Later }
 
 /// The surroundings of recordings, server ids to local ones.
@@ -682,23 +713,33 @@ impl Frame {
         let (site, device) = (self.site(conn, r.site)?, self.device(conn, r.device)?);
         self.used_devices.extend(device);
         let Some(root) = self.roots.get_mut(&r.root) else { return Ok(Put::Later) };
+        let here = match &linked { Some((id, _)) => Some(*id), None => conn.query_row("SELECT id FROM recording WHERE uid = ?1", [&r.uid], |x| x.get(0)).optional()? };
+        let now = Version { path: r.path.clone(), size: Some(r.size), mtime: Some(r.mtime), hash: r.quick_hash.clone() };
+        let was: Option<(i64, Version)> = match here {
+            Some(id) => Some(conn.query_row("SELECT a.id, a.rel_path, a.size, a.mtime, a.quick_hash FROM asset a JOIN recording r ON r.asset_id = a.id WHERE r.id = ?1", [id],
+                |x| Ok((x.get(0)?, Version { path: x.get(1)?, size: x.get(2)?, mtime: x.get(3)?, hash: x.get(4)? })))?),
+            None => None,
+        };
+        let same = was.as_ref().is_some_and(|w| w.1.same_content(&now));
+        let moved = was.as_ref().is_none_or(|w| w.1.path != now.path);
+        // Fetched files are found by their path: none may stay that has the old content, or is of the recording that had the path.
+        if let (Some(dir), true) = (&root.cache, !same || moved) {
+            for p in std::iter::once(&now.path).chain(was.as_ref().map(|w| &w.1.path)) {
+                let f = dir.join(p);
+                if f.is_file() && std::fs::remove_file(&f).is_err() { return Ok(Put::Later); }
+            }
+        }
+        // Results that are on the server already are copied for it, although nothing about them has changed there.
+        if linked.is_none() || !same { conn.prepare_cached("UPDATE server_run SET stamp = NULL WHERE link_id = ?1 AND stamp IS NOT NULL")?.execute([self.link])?; }
         // Another file held this path, or one whose recording was removed here: it gets its own path when its turn comes.
         conn.prepare_cached("UPDATE asset SET rel_path = rel_path || ' (before, ' || id || ')', status = 'missing' WHERE root_id = ?1 AND rel_path = ?2
                              AND id IS NOT (SELECT asset_id FROM recording WHERE uid = ?3)")?.execute(params![root.id, r.path, r.uid])?;
-        let here = match &linked { Some((id, _)) => Some(*id), None => conn.query_row("SELECT id FROM recording WHERE uid = ?1", [&r.uid], |x| x.get(0)).optional()? };
-        let (id, done) = match here {
-            Some(id) => {
-                let (asset, was): (i64, (i64, i64, Option<String>)) = conn.query_row("SELECT a.id, a.size, a.mtime, a.quick_hash FROM asset a JOIN recording r ON r.asset_id = a.id WHERE r.id = ?1", [id],
-                    |x| Ok((x.get(0)?, (x.get(1)?, x.get(2)?, x.get(3)?))))?;
-                // Hashes on both sides decide; a file whose date alone changed is still the same.
-                let same = was.0 == r.size && match (&was.2, &r.quick_hash) { (Some(a), Some(b)) => a == b, _ => was.1 == r.mtime };
-                if !same {
-                    if let Some(dir) = &root.cache { let _ = std::fs::remove_file(dir.join(&r.path)); }
-                    forget_audio(conn, id)?;
-                }
+        let (id, done) = match here.zip(was) {
+            Some((id, (asset, _))) => {
+                if !same { forget_audio(conn, id)?; }
                 conn.execute("UPDATE asset SET rel_path = ?2, size = ?3, mtime = ?4, quick_hash = ?5, full_hash = CASE WHEN ?6 THEN full_hash END, status = 'ok' WHERE id = ?1",
                     params![asset, r.path, r.size, r.mtime, r.quick_hash, same])?;
-                (id, if same { Put::Changed } else { Put::Replaced(id) })
+                (id, if same && !moved { Put::Changed } else { Put::Replaced(id) })
             }
             None => {
                 let batch = match root.batch {
@@ -820,6 +861,7 @@ mod tests {
             self.fake.asked.borrow_mut().clear();
             Sync { cat: &self.cat, link: self.link, remote: &self.fake, project_dir: &self.dir, machine: "m", cancel: &AtomicBool::new(false) }.run(&mut |_| {}).unwrap()
         }
+        fn get_id(&self, uid: &str) -> i64 { self.get(&format!("SELECT id FROM recording WHERE uid = '{uid}'")) }
         fn sql(&self, sql: &str) { self.cat.lock().unwrap().conn.execute_batch(sql).unwrap(); }
         fn get<T: rusqlite::types::FromSql>(&self, sql: &str) -> T { self.cat.lock().unwrap().conn.query_row(sql, [], |r| r.get(0)).unwrap() }
     }
@@ -837,7 +879,8 @@ mod tests {
         // and only the part of the list where something did
         c.fake.rec(5001, "far.wav");
         assert_eq!(c.sync().new, 1);
-        assert_eq!(c.fake.asked.borrow()[1..], ["/projects/3/recordings/blocks", "/projects/3/recordings?meta=true&limit=1000&after=4999&before=6000"]);
+        assert_eq!(c.fake.asked.borrow()[1..], ["/projects/3/recordings/blocks", "/projects/3/recordings?meta=true&limit=1000&after=4999&before=6000", "/runs/5/coverage?limit=50000&after=0"],
+            "and once whether it has results already");
         c.fake.recs.borrow_mut().pop();
         assert_eq!(c.sync().missing, 1);
         assert_eq!(c.fake.asked.borrow()[1..], ["/projects/3/recordings/blocks"], "a part without any recording is not asked for");
@@ -937,9 +980,11 @@ mod tests {
         let c = Copy::new(Catalog::open_in_memory().unwrap());
         c.fake.rec(3, "c.wav");
         c.fake.recs.borrow_mut()[2]["site"] = json!(8);
-        assert_eq!(c.sync().new, 2);
+        c.fake.result(3, 100, 0.7);
+        let r = c.sync();
+        assert_eq!((r.new, r.results), (2, 2));
         c.fake.site.borrow_mut()["id"] = json!(8);
-        c.sync();
+        assert_eq!(c.sync().results, 1, "its results, which were there the first time already");
         assert_eq!(c.get::<String>("SELECT s.name FROM recording r JOIN site s ON s.id = r.site_id WHERE r.uid = 'r3'"), "Moor");
     }
 
@@ -955,6 +1000,103 @@ mod tests {
         c.sql("DELETE FROM recording WHERE uid = 'r1'");
         connect(&c.cat.lock().unwrap(), "http://server", &read(c.fake.get("/state").unwrap()).unwrap(), None, "m").unwrap();
         assert_eq!((c.sync().new, paths().as_str()), (1, "r1 b.wav ok,r2 a.wav ok"));
+    }
+
+    /// Something happens here while the server is asked for results; `fail`: and it does not answer.
+    struct During<'a> { c: &'a Copy, sql: &'a str, fail: bool }
+    impl Remote for During<'_> {
+        fn get(&self, path: &str) -> Result<Vec<u8>> { self.c.fake.get(path) }
+        fn post(&self, path: &str, body: &Value) -> Result<Vec<u8>> {
+            self.c.sql(self.sql);
+            if self.fail { Err("away".into()) } else { self.c.fake.post(path, body) }
+        }
+        fn patch(&self, path: &str, body: &Value) -> Result<Vec<u8>> { self.c.fake.patch(path, body) }
+    }
+    impl During<'_> {
+        fn sync(&self) -> (Report, Result<()>) {
+            let mut rep = Report::default();
+            let r = Sync { cat: &self.c.cat, link: self.c.link, remote: self, project_dir: &self.c.dir, machine: "m", cancel: &AtomicBool::new(false) }.run_into(&mut rep, &mut |_| {});
+            (rep, r)
+        }
+    }
+
+    #[test]
+    fn what_was_done_before_an_error_is_known() {
+        let c = Copy::new(Catalog::open_in_memory().unwrap());
+        c.sync();
+        c.fake.recs.borrow_mut()[0]["quickHash"] = json!("other");
+        c.fake.result(1, 200, 0.7);
+        let (rep, r) = During { c: &c, sql: "", fail: true }.sync();
+        assert!(r.is_err());
+        assert_eq!((rep.changed, rep.replaced.len()), (1, 1));
+        let r = c.sync();
+        assert_eq!((r.replaced.len(), r.results), (0, 1));
+    }
+
+    #[test]
+    fn a_result_computed_here_while_the_server_is_asked_stays() {
+        let c = Copy::new(Catalog::open_in_memory().unwrap());
+        let sql = "INSERT INTO run_coverage(run_id, recording_id, done_at) SELECT u.id, r.id, 5 FROM run u, recording r WHERE r.uid = 'r1';
+                   INSERT INTO detection(run_id, recording_id, t0, t1, class, score) SELECT u.id, r.id, 0, 3, 'mine', 1 FROM run u, recording r WHERE r.uid = 'r1';";
+        let (rep, r) = During { c: &c, sql, fail: false }.sync();
+        r.unwrap();
+        assert_eq!(rep.results, 1);
+        assert_eq!(c.get::<String>("SELECT group_concat(r.uid || ' ' || d.class, ', ') FROM detection d JOIN recording r ON r.id = d.recording_id ORDER BY r.uid"), "r1 mine, r2 Strix aluco");
+        assert!(c.sync().is_empty());
+    }
+
+    /// Recordings are found by their path in the folder with the fetched files.
+    #[test]
+    fn a_fetched_file_is_never_taken_for_another_recording() {
+        let c = Copy::new(Catalog::open_in_memory().unwrap());
+        c.sync();
+        let file = |uid: &str| { let id = c.get_id(uid); match place(&c.cat.lock().unwrap(), id, "m").unwrap() { Place::Server { keep: Some(p), .. } | Place::Here(p) => p, p => panic!("{p:?}") } };
+        let (a, b) = (file("r1"), file("r2"));
+        std::fs::create_dir_all(a.parent().unwrap()).unwrap();
+        for f in [&a, &b] { std::fs::write(f, b"0123456789").unwrap(); }
+        { let mut r = c.fake.recs.borrow_mut(); r[0]["path"] = json!("b.wav"); r[1]["path"] = json!("a.wav"); }
+        assert_eq!(c.sync().replaced.len(), 2);
+        assert!(!a.exists() && !b.exists());
+        // a new recording under a path that had a file
+        std::fs::write(a.with_file_name("c.wav"), b"old").unwrap();
+        c.fake.rec(3, "c.wav");
+        assert_eq!(c.sync().new, 1);
+        assert!(!a.with_file_name("c.wav").exists());
+    }
+
+    /// As on Windows, where a file that is being read cannot be deleted.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cannot_be_deleted_is_tried_again() {
+        use std::os::unix::fs::PermissionsExt;
+        let c = Copy::new(Catalog::open_in_memory().unwrap());
+        c.sync();
+        let id = c.get_id("r1");
+        let Place::Server { keep: Some(f), .. } = place(&c.cat.lock().unwrap(), id, "m").unwrap() else { panic!() };
+        let dir = f.parent().unwrap();
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(&f, b"0123456789").unwrap();
+        let mode = |m| std::fs::set_permissions(dir, std::fs::Permissions::from_mode(m)).unwrap();
+        mode(0o555);
+        if std::fs::write(dir.join("x"), b"").is_ok() { mode(0o755); return; }   // root may do everything
+        c.fake.recs.borrow_mut()[0]["quickHash"] = json!("other");
+        let (first, hash) = (c.sync(), c.get::<String>("SELECT quick_hash FROM asset WHERE rel_path = 'a.wav'"));
+        mode(0o755);
+        assert_eq!((first.changed, hash.as_str()), (0, "h1"), "the old file is still what the catalog says");
+        let r = c.sync();
+        assert_eq!((r.changed, r.results, f.exists()), (1, 1, false));
+    }
+
+    #[test]
+    fn a_file_is_outdated_when_its_content_or_path_is() {
+        let c = Copy::new(Catalog::open_in_memory().unwrap());
+        c.sync();
+        let id = c.get_id("r1");
+        let then = version(&c.cat.lock().unwrap(), id).unwrap();
+        let after = |sql: &str| { c.sql(sql); outdated(&c.cat.lock().unwrap(), id, &then).unwrap() };
+        assert!(!after("UPDATE asset SET mtime = 99"));
+        assert!(after("UPDATE asset SET quick_hash = 'x' WHERE rel_path = 'a.wav'"));
+        assert!(after("UPDATE asset SET quick_hash = 'h1', rel_path = 'z.wav' WHERE rel_path = 'a.wav'"));
     }
 
     #[test]
