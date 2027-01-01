@@ -12,6 +12,8 @@
 //! PCM both give the same scores; on 48 kHz files the polyphase scores stay within 0.015 of a
 //! soxr-VHQ reference, the browser's within 0.23 (lab: plans/phase4-runs-review-plan.md, 27.11.).
 
+pub mod stream;
+
 use serde::Deserialize;
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -100,6 +102,21 @@ fn parse_rows(text: &str, delim: char) -> Vec<Vec<String>> {
 /// BirdNET+ geo week: 4 per month, 1–48 (`month` 1–12, `day` 1–31).
 pub fn geo_week(month: u32, day: u32) -> u32 {
     (month - 1) * 4 + ((day.saturating_sub(1)) / 7).min(3) + 1
+}
+
+/// Geo week of a recording: its local calendar day (`offset_min` = local clock − UTC).
+pub fn geo_week_at(start_ms: i64, offset_min: i64) -> u32 {
+    let days = (start_ms + offset_min * 60_000).div_euclid(86_400_000);
+    // civil from days (H. Hinnant)
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    geo_week(m, d)
 }
 
 /// Window starts (samples) for `len` samples, as the worker's `analyze`.
@@ -226,18 +243,38 @@ impl BirdNet {
                 let end = (s + WINDOW).min(x.len());
                 if s < end { buf[i * WINDOW..i * WINDOW + (end - s)].copy_from_slice(&x[s..end]); }
             }
-            for (&s, row) in starts.iter().zip(self.predict(&buf, batch)?) {
-                let start = s as f64 / SAMPLE_RATE as f64;
-                for (k, &c) in row.iter().enumerate() {
-                    if c <= FLOOR { continue; }
-                    let g = geo.map_or(1.0, |g| g[k]);
-                    if c >= o.min_confidence && g >= o.geo_threshold {
-                        det.push(Detection { start, end: (start + WINDOW_S).min(dur), class: k, confidence: c, geoscore: g });
-                    }
+            self.collect(starts, &buf, dur, geo, o, &mut det)?;
+        }
+        Ok(det)
+    }
+
+    /// Like `analyze` for a recording decoded piece by piece (mono chunks at `sr`), whatever its length.
+    /// `go_on` is asked before every batch; None when it said no.
+    pub fn analyze_stream<E: Into<Error>>(&mut self, chunks: impl Iterator<Item = Result<Vec<f32>, E>>, sr: u32, geo: Option<&[f32]>,
+        o: &Options, mut go_on: impl FnMut() -> bool) -> Result<Option<Vec<Detection>>, Error> {
+        let mut windows = stream::Windows::new(chunks, sr, o.overlap, o.batch);
+        let mut det = Vec::new();
+        while let Some(b) = windows.next_batch().map_err(Into::into)? {
+            if !go_on() { return Ok(None); }
+            let dur = b.total.map_or(f64::INFINITY, |n| n as f64 / SAMPLE_RATE as f64);
+            self.collect(&b.starts, &b.samples, dur, geo, o, &mut det)?;
+        }
+        Ok(Some(det))
+    }
+
+    /// Predictions that count, for windows starting at `starts` of a recording of `dur` seconds.
+    fn collect(&mut self, starts: &[usize], samples: &[f32], dur: f64, geo: Option<&[f32]>, o: &Options, det: &mut Vec<Detection>) -> Result<(), Error> {
+        for (&s, row) in starts.iter().zip(self.predict(samples, o.batch)?) {
+            let start = s as f64 / SAMPLE_RATE as f64;
+            for (k, &c) in row.iter().enumerate() {
+                if c <= FLOOR { continue; }
+                let g = geo.map_or(1.0, |g| g[k]);
+                if c >= o.min_confidence && g >= o.geo_threshold {
+                    det.push(Detection { start, end: (start + WINDOW_S).min(dur), class: k, confidence: c, geoscore: g });
                 }
             }
         }
-        Ok(det)
+        Ok(())
     }
 }
 
@@ -262,5 +299,13 @@ mod tests {
         assert_eq!(geo_week(1, 31), 4);
         assert_eq!(geo_week(3, 15), 11);
         assert_eq!(geo_week(12, 31), 48);
+    }
+
+    #[test]
+    fn geo_week_uses_the_local_day() {
+        assert_eq!(geo_week_at(1_678_923_000_000, 0), 11);   // 2023-03-15T23:30:00Z
+        // 2023-01-31 23:30 UTC, +60 min → 1 Feb → week 5
+        assert_eq!((geo_week_at(1_675_207_800_000, 0), geo_week_at(1_675_207_800_000, 60)), (4, 5));
+        assert_eq!(geo_week_at(1_704_067_199_000, 0), 48);   // 2023-12-31T23:59:59Z
     }
 }

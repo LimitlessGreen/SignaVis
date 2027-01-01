@@ -18,10 +18,10 @@ test('nearest point by time and by distance', () => {
     assert.equal(nearestByDist(pts, 740), 1);
 });
 
-test('detections on the track: in its time span, placed by time, ordered along it', () => {
+test('detections on the track: placed by time, ordered along it', () => {
     const d = (id, tMs) => ({ id, recordingId: 1, runId: 1, class: 'A', score: 0.9, lat: 0, lon: 0, alt: null, tMs, t0: 0, review: 'open', ownPosition: true });
-    const on = detectionsOnTrack(prof, [d(1, 2900), d(2, 900), d(3, 200_000), d(4, null)], 60_000);
-    assert.deepEqual(on.map((x) => [x.det.id, x.distM]), [[2, 500], [1, 1500]]);
+    const on = detectionsOnTrack(prof, [d(1, 2900), d(2, 900), d(3, -40_000), d(4, null)]);
+    assert.deepEqual(on.map((x) => [x.det.id, x.distM]), [[3, 0], [2, 500], [1, 1500]]);
 });
 
 test('profile path skips points without height and closes to the bottom', () => {

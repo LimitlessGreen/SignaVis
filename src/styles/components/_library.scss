@@ -541,6 +541,10 @@ $lib-cols: minmax(240px, 3fr) 150px minmax(90px, 1fr) minmax(90px, 1fr) 70px 54p
 .lib-invite-body { display: grid; grid-template-columns: 260px 1fr; gap: 18px; padding: 6px 16px 12px; }
 .lib-invite-qr .lib-qr svg { max-width: 260px; }
 .lib-qr--empty { aspect-ratio: 1; display: grid; place-items: center; border: 2px dashed var(--color-border); border-radius: 8px; color: var(--color-text-secondary); }
+@container lib-host (max-width: 620px) {
+    .lib-invite-body { grid-template-columns: minmax(0, 1fr); }
+    .lib-invite-qr { justify-self: center; width: min(260px, 100%); }
+}
 .lib-invite-side { display: flex; flex-direction: column; gap: 8px; }
 .lib-import-foot { display: flex; align-items: center; gap: 8px; padding: 10px 16px; border-top: 1px solid var(--color-border); }
 .lib-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--color-border); margin-right: 4px;

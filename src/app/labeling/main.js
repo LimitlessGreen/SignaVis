@@ -7753,7 +7753,10 @@ async function installLiteWindow() {
 
 Close anyway and lose them?`,
       { title: 'Unsaved changes', okLabel: 'Close without saving', cancelLabel: 'Keep open' });
-    if (!close) event.preventDefault();
+    if (close) return;
+    event.preventDefault();
+    // It may have been Quit: closing the window later is not.
+    void import('@tauri-apps/api/core').then(({ invoke }) => invoke('quit_cancelled')).catch(() => {});
   });
 }
 
