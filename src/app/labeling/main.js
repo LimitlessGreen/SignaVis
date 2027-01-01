@@ -1695,7 +1695,7 @@ async function migrateBirdnetSets() {
   window.location.reload();
 }
 
-// recordings whose runs were looked up (at load, after a queue run, or when first opened)
+// recordings whose runs were looked up (at load or when first opened)
 const _runsChecked = new Set();
 function watchRunsOnOpen() {
   recordingManager.addEventListener('activechange', () => {
@@ -1719,29 +1719,6 @@ async function loadFromCatalogOnOpen(entry) {
   const have = new Set(list.filter(isOwnLabel).map((l) => String(l.id)));
   const next = [...list.filter((l) => !isRun(l)), ...(got.own ?? []).filter((l) => !have.has(String(l.id))), ...(got.run ? got.run.labels : list.filter(isRun))];
   setLabelsOf(entry, next);
-  syncToPlayer();
-  relocalizeAllLabels();
-}
-
-/**
- * Show the newest run of every project recording again (a queue run finished). Run labels of
- * a recording are replaced only when its run changed, so reviews in progress are not touched.
- */
-async function refreshRunsFromCatalog(only = null) {
-  if (!projectStore?.runsFor) return;
-  saveCurrentAnnotationsIfNeeded();
-  const entries = only ? only.filter(Boolean) : recordingManager.getAll();
-  for (const e of entries) _runsChecked.add(e.id);
-  let fresh;
-  try { fresh = await projectStore.runsFor(entries.map(toProjectRecording)); } catch (e) { console.warn('[runs] refresh failed', e); return; }
-  const isRun = (l) => String(l?.setId || '').startsWith('run:');
-  entries.forEach((entry, i) => {
-    const run = fresh[i];
-    if (run && !state.labelSets.has(run.set.id)) state.labelSets.set(run.set.id, run.set);
-    const list = labelsOf(entry);
-    if (run ? list.some((l) => l.setId === run.set.id) : !list.some(isRun)) return;   // already the shown run, or none
-    setLabelsOf(entry, [...list.filter((l) => !isRun(l)), ...(run?.labels ?? [])]);
-  });
   syncToPlayer();
   relocalizeAllLabels();
 }
@@ -6646,8 +6623,7 @@ function runsChangedInCatalog(deleted = null) {
   catalogView?.catalogChanged();
   void catalogView?.reload();
   if (deleted != null) reviewUndo.forgetRun(deleted);
-  // labels made from a deleted run no longer name its finds: the editor takes them anew
-  void (deleted != null ? reloadProjectRecordings() : refreshRunsFromCatalog());
+  void reloadProjectRecordings();   // also own labels: those made from a deleted run no longer name its finds
   void checkReviewAvailable().then(() => _reviewView?.refresh());
 }
 
@@ -6905,7 +6881,7 @@ function ensureJobs() {
   void installJobs(jobsAnchor).catch((e) => { jobsInstalled = false; console.warn('[jobs] not available:', e); });
 }
 async function installJobs(beforeEl) {
-  const [{ JobsChip, openRunDialog }, { chipText, endText, makesDetections }, { invoke }, { listen }, { serverApi }, { changedCatalog, changedLabels, reportText, ServerJobs, worthSaying }] = await Promise.all([
+  const [{ JobsChip, openRunDialog }, { chipText, endText, makesDetections }, { invoke }, { listen }, { serverApi }, { changedCatalog, reportText, ServerJobs, worthSaying }] = await Promise.all([
     import('../../ui/components/jobs/jobs-chip.ts'), import('../lite/jobs.ts'),
     import('@tauri-apps/api/core'), import('@tauri-apps/api/event'),
     import('../../infrastructure/tauri/serverApi.ts'), import('../lite/server-link.ts'),
@@ -6944,7 +6920,6 @@ async function installJobs(beforeEl) {
       serverSaid.set(key, text);
     }
     if (changedCatalog(e.report)) runsChangedInCatalog();
-    if (changedLabels(e.report)) void reloadProjectRecordings();
     void serverJobs.refresh(root());
   });
   await serverApi.onFile((e) => {

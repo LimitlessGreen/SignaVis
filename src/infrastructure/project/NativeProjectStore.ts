@@ -39,6 +39,9 @@ export function folderName(path: string): string {
     return path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path;
 }
 
+/** One run can find less in a recording than before (computed again on a server); finds not seen before show by their id. */
+const shownKey = (run: RecRun) => `${run.runUid}:${run.dets.length}`;
+
 export class NativeProjectStore implements IProjectStore {
     readonly label: string;
     readonly capabilities: ProjectStoreCapabilities = { writeAudio: true, userVisible: true };
@@ -55,7 +58,7 @@ export class NativeProjectStore implements IProjectStore {
     #backedUp = false;
     /** Detection id → review state the catalog holds. */
     #reviews = new Map<number, string | null>();
-    /** Recording id → run last handed to the editor by runsFor / reloadFromCatalog. */
+    /** Recording id → run last handed to the editor by reloadFromCatalog (see shownKey). */
     #shownRun = new Map<string, string>();
     #resolveClass: ClassResolver | null = null;
     /** Recordings whose stored labels name a class by its display name (re-sent once a resolver is set). */
@@ -118,7 +121,7 @@ export class NativeProjectStore implements IProjectStore {
         });
         const merged = mergeRuns(withOwn, runs);
         this.#shownRun.clear();
-        runs.forEach((run, i) => { if (run) this.#shownRun.set(project.recordings[i].id, run.runUid); });
+        runs.forEach((run, i) => { if (run) this.#shownRun.set(project.recordings[i].id, shownKey(run)); });
         this.#reviews = runReviews(merged);
         // own labels still in the file (first open with a catalog, older app version): move them now
         // (a failing catalog must not keep the project from opening: they stay in the file for the next save)
@@ -191,19 +194,10 @@ export class NativeProjectStore implements IProjectStore {
         const run: RecRun = { runUid, kind: spec.kind, model: spec.model, paramsJson: spec.paramsJson, createdAt: Date.now(),
             dets: dets.map((d, i) => ({ id: ids[i], ...d, review: d.review ?? null })) };
         for (const d of run.dets) this.#reviews.set(d.id, d.review);
-        this.#shownRun.set(rec.id, runUid);
+        this.#shownRun.set(rec.id, shownKey(run));
         // the app's own fields (common name, channel, author) stay on the labels
         const shown = run.dets.map((d, i) => ({ ...labels[i], ...detLabel(d, run, rec.id), label: labels[i].label ?? d.class }));
         return { set: runSet(run), labels: shown };
-    }
-
-    /**
-     * The newest run of each recording, as shown in the editor (e.g. after a queue run finished):
-     * per recording its run set and labels, null where no run covers it.
-     */
-    async runsFor(recs: ProjectRecording[]) {
-        if (!(await this.#hasCatalog())) return recs.map(() => null);
-        return (await this.#runs(recs)).map((run, i) => this.#seeRun(run, recs[i].id).run);
     }
 
     async #runs(recs: ProjectRecording[]) {
@@ -213,13 +207,13 @@ export class NativeProjectStore implements IProjectStore {
     /** A run as the editor shows it; what it says about reviews is known from now on. */
     #seeRun(run: RecRun | null, recId: string) {
         if (!run) return { run: null, same: !this.#shownRun.delete(recId) };   // the last one is gone: once that is news
-        let same = this.#shownRun.get(recId) === run.runUid;
+        let same = this.#shownRun.get(recId) === shownKey(run);
         for (const d of run.dets) {
             const review = d.review === 'rejected' || d.review === 'unsure' ? d.review : null;
             if (this.#reviews.get(d.id) !== review) same = false;   // also detections not seen before
             this.#reviews.set(d.id, review);
         }
-        this.#shownRun.set(recId, run.runUid);
+        this.#shownRun.set(recId, shownKey(run));
         return { run: { set: runSet(run), labels: run.dets.map((d) => detLabel(d, run, recId)) }, same };
     }
 

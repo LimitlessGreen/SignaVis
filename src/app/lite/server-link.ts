@@ -35,8 +35,6 @@ export interface ServerJob {
 
 const many = (x: number, one: string) => `${n(x)} ${one}${x === 1 ? '' : 's'}`;
 
-/** The editor has to read its labels again. */
-export const changedLabels = (r: SyncReport | null) => !!r && r.labelsReceived + r.labelsTied > 0;
 /** Something in the catalog is different now: views have to be read again. */
 export const changedCatalog = (r: SyncReport | null) => !!r && r.new + r.changed + r.missing + r.results + r.dropped + r.sitesChanged + r.labelsReceived + r.labelsTied > 0;
 /** The user should hear of it, whether views changed or not. */

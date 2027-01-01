@@ -196,6 +196,25 @@ test('runs: newest run shows as a BirdNET set, reviews go to the catalog, nothin
     assert.deepEqual(shell.reviews, [], 'unchanged reviews are not sent again');
 });
 
+test('runs: the same run with other or fewer finds is news to the editor', async () => {
+    const shell = fakeShell();
+    const det = (id) => ({ id, t0: id, t1: id + 3, f0: null, f1: null, class: 'Strix aluco', score: 0.9, review: null });
+    const computed = (...ids) => shell.runs.set('/p/a.wav', { runUid: 'r1', kind: 'inference', model: 'BirdNET V3.0', paramsJson: null, createdAt: 1, dets: ids.map(det) });
+    computed(1, 2, 3);
+    await new NativeProjectStore('/p', { invoke: shell.invoke }).saveProject(project([['r1', 'a.wav', []]]));
+    const store = new NativeProjectStore('/p', { invoke: shell.invoke, catalogLabels: true });
+    const p = await store.loadProject();
+    const at = async () => { const [got] = await store.reloadFromCatalog(p.recordings); return [got.same, got.run.labels.map((l) => l.id)]; };
+    assert.deepEqual(await at(), [true, ['det:1', 'det:2', 'det:3']]);
+    computed(4, 5, 6);
+    assert.deepEqual(await at(), [false, ['det:4', 'det:5', 'det:6']]);
+    computed(4);
+    assert.deepEqual(await at(), [false, ['det:4']]);
+    computed();
+    assert.deepEqual(await at(), [false, []]);
+    assert.deepEqual(await at(), [true, []]);
+});
+
 test('runs: editor results are stored as a run, project BirdNET sets move on request', async () => {
     const shell = fakeShell();
     const bn = (id, start, review) => ({ id, start, end: start + 3, label: 'Waldkauz', scientificName: 'Strix aluco', confidence: 0.8,
