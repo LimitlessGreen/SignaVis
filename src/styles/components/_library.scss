@@ -220,7 +220,7 @@ $lib-cols: minmax(240px, 3fr) 150px minmax(90px, 1fr) minmax(90px, 1fr) 70px 54p
     &[open] { display: flex; flex-direction: column; gap: 10px; } }
 .lib-check[hidden] { display: none; }
 .lib-check { display: flex; gap: 6px; align-items: flex-start; }
-.lib-import-status { color: var(--color-text-secondary); }
+.lib-import-status { color: var(--color-text-secondary); &.lib-warn { color: var(--color-detection); } }
 .lib-import-preview {
     overflow: auto; padding: 12px 14px; font-size: 12px;
     h4 { margin: 14px 0 6px; font-size: 12px; display: flex; align-items: center; gap: 8px; }

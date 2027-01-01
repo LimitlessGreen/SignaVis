@@ -48,7 +48,7 @@ export class ServerAdmin {
     #adding: Adding | null = null;
     #saved: ProfileSpec[] = [];
     /** Shown until closed: nobody can ask for it again. */
-    #invite: { title: string; text: string } | null = null;
+    #invite: { id: number; title: string; text: string } | null = null;
     #status = '';
     #bad = false;
     #busy = false;
@@ -187,7 +187,7 @@ export class ServerAdmin {
             case 'adm-revoke': {
                 const a = this.#access.find((x) => x.id === id);
                 if (!a || !confirm(`Remove the access of “${a.name}”? The token stops working at once. Labels and results stay on the server; copies on their computer do, too.`)) return;
-                await this.#run('Removing…', async () => { await this.#ask('DELETE', `/tokens/${id}`); await this.#reload(); });
+                await this.#run('Removing…', async () => { await this.#ask('DELETE', `/tokens/${id}`); if (this.#invite?.id === id) this.#invite = null; await this.#reload(); });
                 return;
             }
         }
@@ -253,7 +253,7 @@ export class ServerAdmin {
     }
 
     #showInvite(a: NewAccess, project?: string) {
-        this.#invite = { title: a.role === 'worker' ? `To start the worker “${a.name}”` : `For “${a.name}”`, text: inviteText(this.#address, a, project) };
+        this.#invite = { id: a.id, title: a.role === 'worker' ? `To start the worker “${a.name}”` : `For “${a.name}”`, text: inviteText(this.#address, a, project) };
     }
 
     async #newAccess() {
