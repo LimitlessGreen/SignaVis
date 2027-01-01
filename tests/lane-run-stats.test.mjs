@@ -96,3 +96,23 @@ test('a selected name holder gets the full text width after the slice rule', () 
     const full = scss.indexOf('&.lane-run-name.selected, &.lane-run-name.focused');
     assert.ok(slice > 0 && full > slice);
 });
+
+test('selecting or hovering a window places the names of its run anew', () => {
+    const a = Object.create(Annotations.prototype);
+    const handlers = {}, order = [];
+    a.player = { on: (k, f) => { handlers[k] = f; return () => {}; } };
+    a._unsubs = [];
+    a._runWindows = new Map([['p0', {}]]);
+    a._needsElement = () => false;
+    a._updateSelectedVisual = () => order.push('selected');
+    a._updateFocusedVisual = () => order.push('focused');
+    a._pinTexts = (sel) => order.push(sel);
+    a._subscribePlayerEvents();
+    handlers.labelfocus({ detail: { id: 'p0', interaction: 'click' } });
+    handlers.labelfocus({ detail: { id: 'p0' } });
+    const runs = '.spectrogram-label-region.lane-run';
+    assert.deepEqual(order, ['selected', runs, 'focused', runs]);
+    a._runWindows.clear();
+    handlers.labelfocus({ detail: { id: null } });
+    assert.deepEqual(order.slice(4), ['focused'], 'without runs nothing is measured');
+});

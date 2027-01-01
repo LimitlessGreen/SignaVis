@@ -70,3 +70,23 @@ test('the cache version follows the Rust store format', () => {
   const rust = readFileSync(new URL('../src-tauri/crates/aw-dsp/src/pyramid.rs', import.meta.url), 'utf8');
   assert.equal(Number(rust.match(/pub const FORMAT_VERSION: u32 = (\d+);/)[1]), SPECTROGRAM_FORMAT_VERSION);
 });
+
+test('"Later" while the project is being saved stops the reload', async () => {
+  for (const result of [true, false]) {
+    let finish;
+    const { o, calls, check } = setup({ save: () => new Promise((r) => { finish = r; }) });
+    await check();
+    const clicked = o.reloadBtn.onclick();
+    o.laterBtn.onclick();
+    finish(result);
+    await clicked;
+    assert.deepEqual(calls, ['save']);
+    assert.equal(o.banner.hidden, true);
+    // The next hint offers the reload again
+    await check();
+    const again = o.reloadBtn.onclick();
+    finish(true);
+    await again;
+    assert.deepEqual(calls, ['save', 'save', 'reload']);
+  }
+});

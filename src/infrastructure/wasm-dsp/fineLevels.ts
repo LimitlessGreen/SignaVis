@@ -6,8 +6,6 @@
 // the browser process. Tiles of those levels are computed from the samples when they are shown.
 // ═══════════════════════════════════════════════════════════════════════
 
-import { WASM_PYRAMID_BLOCK_FRAMES } from '../../shared/constants.ts';
-
 /** Frames pooled per level step; aw_dsp::pyramid::FACTOR. */
 export const LEVEL_FACTOR = 4;
 /** Finest levels left out of the store of a long recording. */
@@ -45,15 +43,15 @@ const TILE_JOB_FRAMES = 1024;
 
 /**
  * Frames to compute from `f0` so that the first `n` equal the stored ones. PCEN starts from the
- * mean of the first time constant; a shorter block at the start of the recording would average
- * less than the first block of the build does.
+ * mean of the first time constant, which can be longer than a tile and than a block of the
+ * build: a block that ends earlier would average less, and its values would depend on its length.
  */
 export function framesForStart(
     params: { sampleRate: number; hop: number; pcen?: { timeConstant?: number } | null },
     f0: number, n: number, total: number,
 ): number {
     const init = Math.ceil((params.pcen?.timeConstant ?? 0) * params.sampleRate / params.hop);
-    return Math.max(n, Math.min(init, WASM_PYRAMID_BLOCK_FRAMES, total) - f0);
+    return Math.max(n, Math.min(init, total) - f0);
 }
 
 /** Frames per job: not fewer than the PCEN warm-up every job computes in addition. */

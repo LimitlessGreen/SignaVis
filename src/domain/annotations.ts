@@ -1280,8 +1280,10 @@ export class SpectrogramLabelLayer extends AnnotationLayerBase {
             else this._focusedLabelId = id;   // hover or unspecified: transient focus
             // A culled label has no element: render builds it (it is pinned now) with its classes
             if (this._needsElement(id)) this.render();
-            else if (interaction === 'click') this._updateSelectedVisual();
-            else this._updateFocusedVisual();
+            else {
+                if (interaction === 'click') this._updateSelectedVisual(); else this._updateFocusedVisual();
+                this._pinRunTexts();
+            }
         }));
     }
 
@@ -1441,6 +1443,10 @@ export class SpectrogramLabelLayer extends AnnotationLayerBase {
             },
         });
         this._renderLaneGroups(width, height);
+        // Before the names are placed: a selected window of a run shows its whole span
+        this._updateFocusedVisual();
+        this._updateSelectedVisual();
+        this._updateMultiSelectedVisual();
         const geometries = shown.map((label) => geoById.get(label.id)!);
         // Resolve overlapping text badges
         this._resolveTextCollisions(elements, geometries);
@@ -1459,11 +1465,6 @@ export class SpectrogramLabelLayer extends AnnotationLayerBase {
                 freshEl.classList.add('editing');
             }
         }
-
-        // Re-apply focus and selection visuals after innerHTML wipe
-        this._updateFocusedVisual();
-        this._updateSelectedVisual();
-        this._updateMultiSelectedVisual();
 
         // Re-attach ghost stamp if it exists (innerHTML wipe removes it)
         if (this._stampGhostEl && this.stampMode) {
@@ -1488,11 +1489,14 @@ export class SpectrogramLabelLayer extends AnnotationLayerBase {
         if (view) this._applyPin(el, this._measurePin(el, view));
     }
     /** Pins every name. Reads all layout first, then writes: one reflow instead of one per label. */
-    _pinAllLabelTexts() {
+    _pinAllLabelTexts() { this._pinTexts('.spectrogram-label-region'); }
+    /** The names of runs only: a window shows more of itself once it is selected or hovered. */
+    _pinRunTexts() { if (this._runWindows.size) this._pinTexts('.spectrogram-label-region.lane-run'); }
+    _pinTexts(selector: string) {
         if (!this.overlay) return;
         const view = this._pinView();
         if (!view) return;
-        const els = [...this.overlay.querySelectorAll('.spectrogram-label-region')] as HTMLElement[];
+        const els = [...this.overlay.querySelectorAll(selector)] as HTMLElement[];
         const pins = els.map((el) => this._measurePin(el, view));
         for (let i = 0; i < els.length; i++) this._applyPin(els[i], pins[i]);
         this._nameRuns(els, view.viewL);

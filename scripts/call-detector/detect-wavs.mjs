@@ -3,6 +3,7 @@
  * SignaVis' call detector on 32 kHz WAV files (16-bit PCM or 32-bit float), with the app's own code (no browser):
  * one JSON of boxes [t0, t1, fLo, fHi, score] per file, to score against annotations with the
  * training repo's metric (call_detector.eval.metrics). `--shard=i/n` takes every n-th file.
+ * The JSON is named after the WAV file, so two files of the same name are refused.
  *
  * node --import tsx scripts/call-detector/detect-wavs.mjs --out=DIR [--shard=0/6] file.wav …
  */
@@ -16,8 +17,15 @@ import { sourceOf } from '../../src/domain/detector/birdboxStream.ts';
 const args = process.argv.slice(2);
 const opt = (k, d) => args.find((a) => a.startsWith(`--${k}=`))?.slice(k.length + 3) ?? d;
 const [shard, shards] = opt('shard', '0/1').split('/').map(Number), out = opt('out');
-const files = args.filter((a) => !a.startsWith('--')).filter((_, i) => i % shards === shard);
+const all = args.filter((a) => !a.startsWith('--')), files = all.filter((_, i) => i % shards === shard);
+const jsonName = (f) => `${basename(f).replace(/\.wav$/i, '')}.json`;
 if (!out || !files.length) { console.error('usage: detect-wavs.mjs --out=DIR [--shard=i/n] file.wav …'); process.exit(2); }
+const byName = new Map();   // over all shards: they write into the same folder
+for (const f of all) {
+    const name = jsonName(f).toLowerCase(), other = byName.get(name);
+    if (other !== undefined) { console.error(`${other} and ${f} would both be written to ${jsonName(f)}`); process.exit(2); }
+    byName.set(name, f);
+}
 
 const at = (p) => readFileSync(new URL(`../../${p}`, import.meta.url));
 initSync({ module: at('src/infrastructure/wasm-dsp/pkg/aw_dsp_wasm_bg.wasm') });
@@ -59,6 +67,6 @@ for (const f of files) {
     stft.free();
     const t1 = performance.now();
     const boxes = callBoxes({ data: Float32Array.from(rows), rows: rows.length / 9, next }, 0, 0);
-    writeFileSync(join(out, `${basename(f).replace(/\.wav$/i, '')}.json`), JSON.stringify(boxes.map((b) => [b.t0, b.t1, b.flo, b.fhi, b.max])));
+    writeFileSync(join(out, jsonName(f)), JSON.stringify(boxes.map((b) => [b.t0, b.t1, b.flo, b.fhi, b.max])));
     console.log(`${basename(f)}: ${next} tiles, ${boxes.length} boxes, detect ${Math.round(t1 - t0)} ms, fuse ${Math.round(performance.now() - t1)} ms`);
 }

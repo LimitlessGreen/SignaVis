@@ -61,3 +61,21 @@ test('PCEN: the first tiles equal the stored ones when the time constant is long
     assert.ok(tileJobFrames(stft, 1e6) > 20000, 'jobs grow with the warm-up');
     assert.equal(tileJobFrames(new WasmStft(JSON.stringify({ ...p, pcen: null })), 1e6), 1024);
 });
+
+test('PCEN: a time constant longer than a block of the build gives the same values in every block', () => {
+    const sr = 48000, hop = 32, total = 9000, block = 6000;
+    const p = { sampleRate: sr, winLen: 256, hop, nFft: 256, window: { kind: 'hann' }, scale: { kind: 'linear' },
+        pcen: { gain: 0.8, bias: 10, power: 0.25, eps: 1e-6, timeConstant: 5 }, reassign: false, output: 'db' };
+    // Loud after the first block: the start must average 7500 frames, not the 6000 of the block
+    const samples = Float32Array.from({ length: total * hop }, (_, i) => (i < block * hop ? 0.001 : 0.5) * Math.sin(i * 0.3));
+    const stft = new WasmStft(JSON.stringify(p));
+    const bins = stft.outBins(), whole = stft.blockValues(samples, 0, 0, total, total);
+    const worst = (f0, n) => {
+        const got = stft.blockValues(samples, 0, f0, framesForStart(p, f0, n, total), total);
+        let m = 0;
+        for (let i = 0; i < n * bins; i++) m = Math.max(m, Math.abs(got[i] - whole[f0 * bins + i]));
+        return m;
+    };
+    assert.ok(worst(0, block) < 1e-4, 'first block of the build');
+    assert.ok(worst(5120, 1024) < 1e-4, 'a tile across the end of that block');
+});

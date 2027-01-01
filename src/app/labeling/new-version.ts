@@ -40,13 +40,16 @@ export interface NewVersionOptions {
 export function initNewVersionHint(o: NewVersionOptions): () => Promise<boolean> {
     let running: Promise<boolean> | null = null;
     let saveFailed = false;
+    let later = false;   // "Later" also stops a reload that still waits for the save
 
-    o.laterBtn.onclick = () => { o.banner.hidden = true; };
+    o.laterBtn.onclick = () => { later = true; o.banner.hidden = true; };
     o.reloadBtn.onclick = async () => {
         if (!saveFailed) {
             o.reloadBtn.disabled = true;
+            later = false;
             const saved = await o.save().catch(() => false);
             o.reloadBtn.disabled = false;
+            if (later) return;
             if (!saved) {
                 saveFailed = true;
                 o.text.textContent = 'Your latest changes could not be saved. Export your labels before reloading.';

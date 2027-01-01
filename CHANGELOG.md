@@ -151,6 +151,11 @@ All notable changes to this project will be documented in this file.
   Saved settings and presets carry a version from now on.
 - **Cached spectrograms of short recordings** carry the engine's format version,
   so a future change to the calculation never shows old results.
+- **Overlapping detection windows of different length**: a short window inside a
+  longer one of the same species hid the rest of the longer one. It now has its
+  own lane. The name of a window also moves into view when you select it.
+- **PCEN with a long time constant and a small hop**: the first seconds of a long
+  recording looked slightly different in the finest zoom levels.
 
 ## [1.4.12] - 2026-12-19
 

@@ -3,6 +3,7 @@
 // Usage: node scripts/promote-unreleased.mjs <version> [CHANGELOG.md]
 // Exit 0 when promoted or the section already exists, 1 when there is nothing to release.
 import { readFileSync, writeFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 
 export function promoteUnreleased(text, version) {
     const esc = version.replace(/\./g, '\\.');
@@ -18,7 +19,7 @@ export function promoteUnreleased(text, version) {
     return { text: `${head}\n## [${version}] - Unreleased\n\n${body.trim()}\n\n${rest}`, changed: true };
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
     const [version, file = 'CHANGELOG.md'] = process.argv.slice(2);
     const out = promoteUnreleased(readFileSync(file, 'utf8'), version);
     if (!out) process.exit(1);

@@ -39,7 +39,8 @@ export interface LaneLayout { places: Map<string, LanePlace>; maxLanes: number; 
 /**
  * @param budget height in px the strips may take
  * @param groupOf overlapping labels with the same non-null key share a lane (e.g. the species
- *   in overlapping analysis windows)
+ *   in overlapping analysis windows). One that ends inside another gets its own lane: in a run
+ *   each window is cut where the next starts, which would hide the longer one's tail.
  */
 export function layoutLanes<T extends LaneLabel>(
     labels: T[], budget: number, groupOf: (label: T) => string | null = () => null,
@@ -56,7 +57,7 @@ export function layoutLanes<T extends LaneLabel>(
         for (const l of cluster) {
             const key = groupOf(l);
             let lane = key == null ? -1
-                : runs.findIndex((run, i) => ends[i] > l.start + EPS && groupOf(run[0]) === key);
+                : runs.findIndex((run, i) => ends[i] > l.start + EPS && l.end >= ends[i] - EPS && groupOf(run[0]) === key);
             if (lane >= 0) {
                 runs[lane].push(l);
             } else {
