@@ -88,7 +88,7 @@ const VENDOR = {
   wavesurfer: { dir: nm('wavesurfer.js/dist'), files: ['wavesurfer.esm.js'] },
   leaflet:    { dir: nm('leaflet/dist'), files: ['leaflet.js', 'leaflet.css', 'images'] },
   tfjs:       { dir: nm('@tensorflow/tfjs/dist'), files: ['tf.min.js'] },
-  ort:        { dir: nm('onnxruntime-web/dist'), files: ['ort.wasm.min.js', 'ort-wasm-simd-threaded.mjs', 'ort-wasm-simd-threaded.wasm'] },
+  ort:        { dir: nm('onnxruntime-web/dist'), files: ['ort.wasm.min.js', 'ort.wasm.min.mjs', 'ort-wasm-simd-threaded.mjs', 'ort-wasm-simd-threaded.wasm'] },
 };
 
 /** Dev server (`tauri dev` of Lite): answer /vendor/<name>/<file> from node_modules. */

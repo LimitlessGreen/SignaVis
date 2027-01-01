@@ -39,7 +39,8 @@ export interface LaneLayout { places: Map<string, LanePlace>; maxLanes: number; 
 /**
  * @param budget height in px the strips may take
  * @param groupOf overlapping labels with the same non-null key share a lane (e.g. the species
- *   in overlapping analysis windows)
+ *   in overlapping analysis windows). One that ends inside another gets its own lane: in a run
+ *   each window is cut where the next starts, which would hide the longer one's tail.
  */
 export function layoutLanes<T extends LaneLabel>(
     labels: T[], budget: number, groupOf: (label: T) => string | null = () => null,
@@ -56,7 +57,7 @@ export function layoutLanes<T extends LaneLabel>(
         for (const l of cluster) {
             const key = groupOf(l);
             let lane = key == null ? -1
-                : runs.findIndex((run, i) => ends[i] > l.start + EPS && groupOf(run[0]) === key);
+                : runs.findIndex((run, i) => ends[i] > l.start + EPS && l.end >= ends[i] - EPS && groupOf(run[0]) === key);
             if (lane >= 0) {
                 runs[lane].push(l);
             } else {
@@ -101,4 +102,61 @@ export function layoutLanes<T extends LaneLabel>(
     }
     if (cluster.length) layCluster(cluster);
     return { places, maxLanes };
+}
+
+export interface RunStats {
+    /** Highest confidence in the run, in %, or null without confidences. */
+    best: number | null;
+    /** Tooltip: the species, then one line per window. */
+    title: string;
+}
+
+/** Where a window of a run meets its neighbours (seconds). */
+export interface RunWindow {
+    /** End of the windows before it, if it starts inside them: the overlap is [start, prevEnd]. */
+    prevEnd: number | null;
+    /** Start of the next window: this window has the strip up to there. */
+    nextStart: number | null;
+}
+
+/**
+ * Overlapping windows of one species form a run that shares a lane. Each window gets the strip
+ * from its start to the start of the next, with its own confidence; the part it still shares
+ * with the window before is marked as overlap. Hovering any part lists every window.
+ */
+export function runStats<T extends LaneLabel & { label?: string; confidence?: number }>(
+    labels: T[], places: Map<string, LanePlace>,
+): { runs: Map<string, RunStats>; windows: Map<string, RunWindow> } {
+    const byRun = new Map<string, T[]>();
+    for (const l of labels) {
+        const p = places.get(l.id);
+        if (!p?.run || !p.runId) continue;
+        const run = byRun.get(p.runId);
+        if (run) run.push(l); else byRun.set(p.runId, [l]);
+    }
+    const pct = (c: unknown) => (Number.isFinite(c) ? Math.round(Number(c) * 100) : null);
+    const runs = new Map<string, RunStats>();
+    const windows = new Map<string, RunWindow>();
+    for (const [id, run] of byRun) {
+        run.sort((a, b) => a.start - b.start || a.end - b.end);
+        let reach = -Infinity;
+        run.forEach((l, i) => {
+            const next = run[i + 1];
+            windows.set(l.id, {
+                prevEnd: reach > l.start ? Math.min(reach, l.end) : null,
+                nextStart: next && next.start < l.end ? next.start : null,
+            });
+            reach = Math.max(reach, l.end);
+        });
+        const confs = run.map((l) => pct(l.confidence)).filter((c): c is number => c != null);
+        const best = confs.length ? Math.max(...confs) : null;
+        const lines = run.map((l) => {
+            const c = pct(l.confidence);
+            return `${l.start.toFixed(2)}–${l.end.toFixed(2)} s${c != null ? `  ${c} %` : ''}`;
+        });
+        const name = run[0].label || 'Label';
+        const head = `${name} – ${run.length} overlapping windows${best != null ? `, best ${best} %` : ''}`;
+        runs.set(id, { best, title: [head, ...lines].join('\n') });
+    }
+    return { runs, windows };
 }

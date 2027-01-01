@@ -1,19 +1,19 @@
 // adopt-detection.ts — what "✓ copy into my labels" copies for a machine detection
 //
 // BirdNET knows the species but not where the call is (3 s window, full band);
-// BirdBox knows the call's box but not the species. Adopting one of them takes
+// a call-box detector (BirdBox, SignaVis' call detector) knows the call's box but not the species. Adopting one of them takes
 // the missing half from the other when they overlap:
 // - BirdNET detection → the call box(es) inside its window, named after the species;
-// - BirdBox box       → the species of the BirdNET detection it lies in, else the
+// - call box          → the species of the BirdNET detection it lies in, else the
 //                       label template's species, else it still needs a name.
 // The results are sources for adoptLabels() (annotation-sets.ts); `adoptBox` records
 // the box as detected and the name it is copied under, so a later edit of the copy
 // does not make it look new, and the same box can still be copied as another species.
 
 import { adoptBoxKey } from './annotation-sets.ts';
+import { isBoxOrigin } from '../domain/detector/boxOrigins.ts';
 
 export const SPECIES_ORIGIN = 'BirdNET';
-export const BOX_ORIGIN = 'BirdBox';
 
 export interface AdoptTemplate { name?: string; color?: string; scientificName?: string; tags?: Record<string, string> }
 export interface AdoptionPlan {
@@ -35,9 +35,19 @@ const sameSpecies = (a: any, b: any) => {
     return String(a?.label ?? a?.name ?? '').trim().toLowerCase() === String(b?.label ?? b?.name ?? '').trim().toLowerCase();
 };
 
+/**
+ * The call boxes of one detector, as two detectors box the same calls and their scores are not
+ * comparable: `prefer`'s (label origin), or the other's where it has none.
+ */
+export function callBoxesOf(labels: any[], prefer?: string): any[] {
+    const boxes = (labels || []).filter((l) => isBoxOrigin(l?.origin));
+    const origin = boxes.some((l) => l.origin === prefer) ? prefer : boxes[0]?.origin;
+    return boxes.filter((l) => l.origin === origin);
+}
+
 /** Call boxes inside a species detection's window, most confident first. */
-export function boxesIn(det: any, labels: any[]): any[] {
-    return (labels || []).filter((l) => l?.origin === BOX_ORIGIN && inside(l, det))
+export function boxesIn(det: any, labels: any[], prefer?: string): any[] {
+    return callBoxesOf((labels || []).filter((l) => inside(l, det)), prefer)
         .sort((a, b) => (b.confidence ?? 0) - (a.confidence ?? 0) || a.start - b.start);
 }
 
@@ -54,8 +64,9 @@ export function speciesFor(box: any, labels: any[]): any | null {
 /**
  * What adopting `lbl` copies. `all`: the labels of the same recording.
  * `mode`: 'best' takes the most confident call box of a species detection, 'all' every one.
+ * `boxOrigin`: the call-box detector to prefer when two have run.
  */
-export function adoptionPlan(lbl: any, all: any[], { mode = 'best', template = null }: { mode?: 'best' | 'all'; template?: AdoptTemplate | null } = {}): AdoptionPlan {
+export function adoptionPlan(lbl: any, all: any[], { mode = 'best', template = null, boxOrigin }: { mode?: 'best' | 'all'; template?: AdoptTemplate | null; boxOrigin?: string } = {}): AdoptionPlan {
     const tplTags = template?.tags && Object.keys(template.tags).length ? template.tags : null;
     // Template tags go onto its own species, or onto any when it names none
     const withTags = (l: any) => (tplTags && (!template?.name || sameSpecies(template, l))
@@ -66,12 +77,12 @@ export function adoptionPlan(lbl: any, all: any[], { mode = 'best', template = n
     });
 
     if (lbl?.origin === SPECIES_ORIGIN) {
-        const boxes = boxesIn(lbl, all);
+        const boxes = boxesIn(lbl, all, boxOrigin);
         if (!boxes.length) return { sources: [withTags(lbl)], candidates: 0, needsName: false };
         const chosen = mode === 'all' ? boxes : boxes.slice(0, 1);
         return { sources: chosen.map((b) => withTags(asBox(lbl, b))), candidates: boxes.length, needsName: false };
     }
-    if (lbl?.origin === BOX_ORIGIN) {
+    if (isBoxOrigin(lbl?.origin)) {
         const det = speciesFor(lbl, all);
         const named = det
             ? { label: det.label, scientificName: det.scientificName || '', commonName: det.commonName }

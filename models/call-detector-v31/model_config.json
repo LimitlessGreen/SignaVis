@@ -1,0 +1,10 @@
+{
+  "name": "SignaVis call detector v31 (FP16)",
+  "file": "call_detector_fp16.onnx",
+  "size": 2031698,
+  "sha256": "e6a2190a2e104fe06c3409c17ccda7f08625029da2c96df1cf196ea3e0e29b13",
+  "classNames": { "0": "bird" },
+  "sampleRate": 32000,
+  "defaultConf": 0.15,
+  "defaultPhraseGap": 0
+}

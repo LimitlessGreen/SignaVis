@@ -42,3 +42,14 @@ test('overlapping windows of one species share a lane, the first on top', () => 
 test('without a group each overlapping label gets its own lane', () => {
     assert.equal(layoutLanes([{ id: 'x', start: 0, end: 3 }, { id: 'y', start: 1, end: 4 }], 150).maxLanes, 2);
 });
+
+test('a window that ends inside another one of its species gets its own lane', () => {
+    const { places } = layoutLanes([{ id: 'long', start: 0, end: 10, sp: 'a' }, { id: 'short', start: 2, end: 3, sp: 'a' },
+        { id: 'next', start: 8, end: 12, sp: 'a' }], 150, bySpecies);
+    assert.notEqual(places.get('short').lane, places.get('long').lane);   // else 3–8 s of the long one is hidden
+    assert.equal(places.get('short').run, false);
+    assert.equal(places.get('next').lane, places.get('long').lane);
+    // Same end: nothing of the earlier one is hidden
+    const same = layoutLanes([{ id: 'x', start: 0, end: 3, sp: 'a' }, { id: 'y', start: 1, end: 3, sp: 'a' }], 150, bySpecies);
+    assert.equal(same.maxLanes, 1);
+});

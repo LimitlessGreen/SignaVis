@@ -47,6 +47,8 @@ export interface PyramidMeta {
     levels: { factor: number; nFrames: number; stats: PyramidStats }[];
     /** Same as levels[0].stats. */
     stats: PyramidStats;
+    /** Finest level that is stored; tiles of finer ones are computed (slower). Absent → all stored. */
+    firstLevel?: number;
 }
 
 let modulePromise: Promise<WebAssembly.Module> | null = null;
@@ -69,11 +71,18 @@ export function sourceVariant(file: Blob, source: Blob, sourceTag = ''): string 
     return sourceTag ? `pcm:${source.size}:${sourceTag}` : `pcm:${source.size}`;
 }
 
+/** The recording as the player has it decoded (the channel that is shown). */
+export interface PageSamples { samples: Float32Array; sampleRate: number }
+
+const pageInfo = (p?: PageSamples) => p && { length: p.samples.length, sampleRate: p.sampleRate };
+
 export class WasmSpectrogramService {
     private coord: Worker;
     private computes: Worker[];
     private pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
     private nextId = 0;
+    /** Decoded samples of the open recording; tiles of levels that are not stored are computed from them. */
+    private page: PageSamples | null = null;
     private onProgress: ((fraction: number, elapsedMs: number) => void) | null = null;
     /** Diagnostics: cumulative coordinator time per stage (ms). */
     onTiming: ((timing: Record<string, number>) => void) | null = null;
@@ -124,6 +133,11 @@ export class WasmSpectrogramService {
             this.onTiming?.(msg.timing);
             return;
         }
+        if (msg.type === 'readSamples') {
+            const samples = this.page?.samples.slice(msg.first, msg.first + msg.n) ?? new Float32Array(0);
+            this.coord.postMessage({ type: 'samples', id: msg.id, samples }, [samples.buffer]);
+            return;
+        }
         const p = this.pending.get(msg.requestId);
         if (!p) return;
         this.pending.delete(msg.requestId);
@@ -147,22 +161,26 @@ export class WasmSpectrogramService {
     /**
      * `source` (a WAV blob) is what gets read; `file` only identifies the cache entry.
      * `sourceTag` tells apart different PCM renderings of one file (e.g. channel selections).
+     * `page` are the same samples decoded: with them `source` is only read until this resolves.
      */
     async open(file: File, params: StftParamsV2, onProgress?: (fraction: number, elapsedMs: number) => void,
-               source: Blob = file, sourceTag = '', cacheMaxBytes?: number) {
+               source: Blob = file, sourceTag = '', cacheMaxBytes?: number, page?: PageSamples) {
+        this.page = page ?? null;
         this.onProgress = onProgress ?? null;
         const key = await storeKey(file, params, sourceVariant(file, source, sourceTag));
         const r = await this.request<{ meta: PyramidMeta; fromCache: boolean; persistent: boolean }>(
-            { type: 'open', file: source, params, key, cacheMaxBytes });
+            { type: 'open', file: source, params, key, cacheMaxBytes, page: pageInfo(page) });
         this.onProgress = null;
         return { meta: r.meta, fromCache: r.fromCache, persistent: r.persistent, key };
     }
 
     /** Open a cached pyramid, or prepare a small, on-demand preview. */
-    async openPreview(file: File, params: StftParamsV2, source: Blob = file, sourceTag = '', cacheMaxBytes?: number) {
+    async openPreview(file: File, params: StftParamsV2, source: Blob = file, sourceTag = '', cacheMaxBytes?: number,
+                      page?: PageSamples) {
+        this.page = page ?? null;
         const key = await storeKey(file, params, sourceVariant(file, source, sourceTag));
         return this.request<{ meta: PyramidMeta; fromCache: boolean }>(
-            { type: 'previewOpen', file: source, params, key, cacheMaxBytes });
+            { type: 'previewOpen', file: source, params, key, cacheMaxBytes, page: pageInfo(page) });
     }
 
     /**
@@ -188,6 +206,7 @@ export class WasmSpectrogramService {
 
     dispose() {
         this.failAll(new Error('disposed'));
+        this.page = null;
         this.coord.terminate();
         for (const w of this.computes) w.terminate();
     }
