@@ -38,6 +38,11 @@ export interface CacheEntry {
 // All limits are configurable at construction time.
 // The module-level `spectrogramCache` singleton uses production defaults.
 
+import { SPECTROGRAM_FORMAT_VERSION } from '../shared/constants.ts';
+
+/** Start of every key; entries with another one are from a different engine and removed on opening. */
+const KEY_PREFIX = `f${SPECTROGRAM_FORMAT_VERSION}:`;
+
 const DB_NAME    = 'aw-spectrogram-cache';
 const STORE_NAME = 'spectrograms';
 const DB_VERSION  = 1;
@@ -122,7 +127,7 @@ export class SpectrogramCache {
 
         if (crypto?.subtle?.digest) {
             const hashBuf = await crypto.subtle.digest('SHA-256', combined);
-            return Array.from(new Uint8Array(hashBuf))
+            return KEY_PREFIX + Array.from(new Uint8Array(hashBuf))
                 .map(b => b.toString(16).padStart(2, '0'))
                 .join('');
         }
@@ -133,7 +138,7 @@ export class SpectrogramCache {
             h1 = Math.imul(h1 ^ b, 0x01000193) >>> 0;
             h2 = Math.imul(h2 ^ b, 0x01000193) >>> 0;
         }
-        return h1.toString(16).padStart(8, '0') + h2.toString(16).padStart(8, '0');
+        return KEY_PREFIX + h1.toString(16).padStart(8, '0') + h2.toString(16).padStart(8, '0');
     }
 
     /**
@@ -275,6 +280,17 @@ export class SpectrogramCache {
         return (dataBytes || 0) + 128;
     }
 
+    /** Delete entries of other formats: never read again, but they take the space new ones need. */
+    _removeObsolete(db: IDBDatabase) {
+        try {
+            const store = db.transaction(STORE_NAME, 'readwrite').objectStore(STORE_NAME);
+            const req = store.getAllKeys();
+            req.onsuccess = () => {
+                for (const key of req.result) if (!String(key).startsWith(KEY_PREFIX)) store.delete(key);
+            };
+        } catch { /* the cache still works, with less room */ }
+    }
+
     /**
      * Query StorageManager.estimate() and return true if available storage
      * is below the configured minimum free threshold.
@@ -312,6 +328,7 @@ export class SpectrogramCache {
                 if (!rt) { this._opening = null; resolve(null); return; }
                 this._db      = rt.result as IDBDatabase;
                 this._opening = null;
+                this._removeObsolete(this._db);
                 resolve(this._db);
             };
             req.onerror = () => {

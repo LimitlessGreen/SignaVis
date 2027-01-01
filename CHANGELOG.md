@@ -66,6 +66,10 @@ All notable changes to this project will be documented in this file.
   BirdNET; the finds appear when the run is done.
 - **Lite: hide the side columns** with the two buttons in the top bar, Ctrl B
   (left) and Ctrl Alt B (right). Columns keep their width, also after a restart.
+- **A second model for call boxes** (Analyse → Call boxes → Model): SignaVis' own
+  call detector next to BirdBox, which stays the default. It is experimental and
+  small (2 MB). Each model keeps its own boxes, label set and slider settings;
+  Snap to call, grouping and "copy into my labels" use the model picked.
 
 ### Changed
 - **Lite: the spectrogram gets the room.** Annotate opens with one column on the
@@ -132,6 +136,59 @@ All notable changes to this project will be documented in this file.
 - **Project saved over and over**: with a recording open, every save marked the
   project as changed again, so it was written about once a second and showed
   "Unsaved changes…" all the time.
+- **Xeno-canto recordings load again in the browser**: the public CORS proxies
+  the app relied on are gone or need an account. Downloads now go through our
+  own small proxy (`workers/xc-proxy`), which only passes on Xeno-canto audio.
+  If a download still fails, the message links to the file.
+- **SignaVis Lite downloads Xeno-canto recordings directly** from Xeno-canto;
+  the proxy is only used when that fails.
+- **Empty spectrogram after an update**: a tab opened before an update could no
+  longer load the spectrogram engine. The labeling app now says that a new
+  version is available and saves the project before it reloads.
+- **Spectrogram settings saved before 1.0**: a fixed contrast in percent was read
+  as dB above the noise floor, which hid quiet calls until the site data was
+  deleted. It is now automatic again, and the renamed Ember colours are kept.
+  Saved settings and presets carry a version from now on.
+- **Cached spectrograms of short recordings** carry the engine's format version,
+  so a future change to the calculation never shows old results.
+
+## [1.4.12] - 2026-12-19
+
+### Fixed
+- **Memory of a hidden player**: a player that is not displayed (e.g. on another
+  Gradio tab) no longer draws the spectrogram of the whole recording at full
+  width, which took hundreds of MB for long recordings (#241).
+- **Memory in private windows**: the spectrogram cache of a long recording is
+  about 16 times smaller (an hour at 48 kHz: 0.2 instead of 3.5 GB). In private
+  windows it is kept in memory, not on disk. The two finest zoom levels are now
+  computed when shown; existing caches are rebuilt once.
+
+## [1.4.11] - 2026-12-10
+
+### Fixed
+- **Gradio component after an update**: the player's CSS and scripts are loaded
+  with the version in the URL, so an app window with a persistent cache (e.g.
+  the BirdNET-Analyzer GUI) no longer keeps the previous version's files.
+
+## [1.4.10] - 2026-12-10
+
+### Fixed
+- **Overlapping detection windows** (`labelDisplay: 'lanes'`, e.g. BirdNET with
+  segment overlap): each window of a species run gets the strip up to the next
+  window's start with its own confidence, the part it shares with the window
+  before is hatched, and a selected window shows its whole span. Hovering lists
+  all windows of the run. Before, later windows showed dark blocks and only the
+  first confidence was readable.
+- **Memory after switching recordings**: loading a short recording after a long
+  one no longer keeps the long one in memory (the hidden detail strip below the
+  overview held it).
+
+## [1.4.9] - 2026-12-10
+
+### Fixed
+- **Selected detection strips** (`labelDisplay: 'lanes'`): a selected or focused
+  strip keeps its confidence fill instead of turning dark, which looked as if
+  another strip covered it.
 
 ## [1.4.8] - 2026-12-08
 

@@ -64,6 +64,31 @@ export const DSP_SETTINGS_DEFAULTS: Required<DspSettings> = {
     maxFreqHz:         10000,
 };
 
+/**
+ * Version of saved settings and presets (field `settingsVersion`). Raise it when a stored value
+ * changes its meaning or name, and add the step to migrateSavedSettings.
+ *   1  before 1.0: fixed contrast in percent
+ *   2  fixed contrast in dB; 'xenocanto' colours are called 'ember'
+ */
+export const SETTINGS_VERSION = 2;
+
+/** Settings or a preset as saved by any version, in today's terms. */
+export function migrateSavedSettings(saved: Record<string, any>): Record<string, any> {
+    const out: Record<string, any> = { ...saved };
+    const version = typeof out.settingsVersion === 'number' ? out.settingsVersion : 1;
+    if (version >= SETTINGS_VERSION) return out;
+    if (out.colorScheme === 'xenocanto') out.colorScheme = 'ember';
+    // Releases from 1.0 on saved dB values without a version; they always have a PCEN time
+    // constant, older ones never do. Percent read as dB hides quiet calls: back to automatic.
+    if (out.pcenTimeConstant == null && out.gainMode === 'fixed') {
+        out.gainMode = 'auto';
+        delete out.gainFloor;
+        delete out.gainCeil;
+    }
+    out.settingsVersion = SETTINGS_VERSION;
+    return out;
+}
+
 /** Read all DSP settings from the DOM controls into a plain value object. */
 export function readDspSettings(d: DomRefs): DspSettings {
     const D = DSP_SETTINGS_DEFAULTS;

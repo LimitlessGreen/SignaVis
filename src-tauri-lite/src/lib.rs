@@ -31,6 +31,7 @@ mod menu;
 mod project_fs;
 mod updater;
 mod webdav_source;
+mod xc_audio;
 mod xc_rank;
 
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
@@ -144,6 +145,7 @@ pub fn run() {
             menu::menu_action,
             menu::quit_cancelled,
             data_cache::prefetch_model,
+            xc_audio::xc_download,
             geo_grid::geo_grid,
             geo_grid::geo_grid_ep,
             embeddings::embed_model_status,

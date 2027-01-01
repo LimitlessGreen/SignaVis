@@ -1045,6 +1045,17 @@ export class PlayerState {
         }
     }
 
+    /**
+     * The waveform canvases remember what they last drew, audio included, to redraw on a theme
+     * change. A canvas that is not drawn for the new recording (the detail strip stays hidden
+     * for short ones) would otherwise keep the previous recording in memory.
+     */
+    _forgetPreviousRecording() {
+        for (const c of [this.d.amplitudeCanvas, this.d.overviewCanvas, this.d.overviewDetailCanvas]) {
+            if (c) (c as any)._aw_lastRender = null;
+        }
+    }
+
     async _onAudioLoaded({ duration, sampleRate }: { duration: number; sampleRate: number }, displayName: string, readyReason?: string, sourceFile: File | null = null, sourcePath: string | null = null) {
         if (this._disposed) return;
         this.sampleRateHz = sampleRate;
@@ -1056,6 +1067,8 @@ export class PlayerState {
         await this._updateChannelAnalysis();
         if (this._engine.audioBuffer !== buffer || generation !== this.loadGeneration) return; // another file was loaded meanwhile
         this._shownGeneration = generation;
+        // Here, not earlier: until now a theme change still redraws the old waveforms
+        this._forgetPreviousRecording();
         this._updateChannelSelect();
         if (this._engine.audioBuffer) {
             this._spectro.setAudio(this._engine.audioBuffer, sampleRate, sourceFile, sourcePath);
@@ -1407,6 +1420,9 @@ export class PlayerState {
     _drawSpectrogram() {
         if (!this._showSpectrogram) return;
         if (!this._spectro.hasData) return;
+        // Not displayed (another tab of the page): a width of 0 would mean the full recording,
+        // hundreds of MB of canvas. The resize observer draws once the player is shown again.
+        if (this.d.canvasWrapper?.clientWidth === 0) return;
         // The bin mapping (nMels, maxFreq, zoom) must be current for draw(); the
         // second update picks up the canvas height draw() may have changed.
         this._updateCoords();

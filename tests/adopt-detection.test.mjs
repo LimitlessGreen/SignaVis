@@ -99,3 +99,13 @@ test('boxSetsBoundsOf: a box inside a full-band label sets its bounds, others do
     assert.equal(boxSetsBoundsOf({ ...win, fullBand: false }, { start: 11, end: 11.5 }), false);
     assert.equal(boxSetsBoundsOf(null, { start: 11, end: 11.5 }), false);
 });
+
+test('two call-box detectors: boxes of the preferred one only, of the other where it has none', () => {
+    const own = (id, s, e, c) => box(id, s, e, c, { setId: 'cd', origin: 'Call detector' });
+    const labels = [det(), box('bb1', 4, 4.5, 0.9), own('cd1', 4.02, 4.5, 0.3), own('cd2', 5, 5.3, 0.2)];
+    assert.deepEqual(boxesIn(det(), labels, 'Call detector').map((b) => b.id), ['cd1', 'cd2']);
+    assert.deepEqual(boxesIn(det(), labels, 'BirdBox').map((b) => b.id), ['bb1']);
+    assert.deepEqual(boxesIn(det(), labels.slice(0, 2), 'Call detector').map((b) => b.id), ['bb1']);
+    assert.equal(adoptionPlan(labels[0], labels, { mode: 'all', boxOrigin: 'Call detector' }).sources.length, 2);
+    assert.equal(adoptionPlan(labels[2], labels).sources[0].label, 'Chaffinch');   // ✓ on a box of either
+});

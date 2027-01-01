@@ -29,6 +29,7 @@ import type {
     StftParamsV2,
     V2Output,
     PyramidMeta,
+    PageSamples,
 } from '../infrastructure/wasm-dsp/WasmSpectrogramService.ts';
 import { isTauriSpectrogramSource } from '../infrastructure/tauri/TauriSpectrogramService.ts';
 
@@ -241,6 +242,8 @@ export class WasmTileManager extends EventTarget {
         source?: Blob;
         /** Distinguishes PCM renderings of the same file in the cache key (channel selection). */
         sourceTag?: string;
+        /** The decoded samples shown; the finest levels are computed from them. */
+        page?: PageSamples;
         /** Byte cap for the OPFS pyramid cache of all recordings; 0 = no disk cache. Default 1 GiB. */
         cacheMaxBytes?: number;
         /** Local file path (desktop app). */
@@ -254,7 +257,7 @@ export class WasmTileManager extends EventTarget {
         try {
             const { WasmSpectrogramService } = await import('../infrastructure/wasm-dsp/WasmSpectrogramService.ts');
             preview = await WasmSpectrogramService.create(1);
-            const initial = await preview.openPreview(params.file, params.wasmParams, params.source, params.sourceTag, params.cacheMaxBytes);
+            const initial = await preview.openPreview(params.file, params.wasmParams, params.source, params.sourceTag, params.cacheMaxBytes, params.page);
             const manager = new WasmTileManager(preview, initial.meta, initial.fromCache, params.duration, params.colorOptions);
             manager.pcmSource = params.source;
             if (initial.fromCache) {
@@ -272,7 +275,7 @@ export class WasmTileManager extends EventTarget {
     }
 
     private async openFull(params: {
-        file: File; source?: Blob; sourceTag?: string; cacheMaxBytes?: number; nativePath?: string | null; wasmParams: StftParamsV2;
+        file: File; source?: Blob; sourceTag?: string; page?: PageSamples; cacheMaxBytes?: number; nativePath?: string | null; wasmParams: StftParamsV2;
         onProgress?: (fraction: number) => void;
     }, WasmService: typeof import('../infrastructure/wasm-dsp/WasmSpectrogramService.ts').WasmSpectrogramService):
         Promise<{ svc: PyramidSource; meta: PyramidMeta; fromCache: boolean }> {
@@ -296,7 +299,7 @@ export class WasmTileManager extends EventTarget {
         this.buildingService = svc;
         try {
             const { meta, fromCache } = await svc.open(params.file, params.wasmParams,
-                (f) => params.onProgress?.(f), params.source, params.sourceTag, params.cacheMaxBytes);
+                (f) => params.onProgress?.(f), params.source, params.sourceTag, params.cacheMaxBytes, params.page);
             return { svc, meta, fromCache };
         } catch (err) {
             svc.dispose();
@@ -447,13 +450,21 @@ export class WasmTileManager extends EventTarget {
             wanted.add(tile.key);
             if (tile.state === 'error') { tile.state = 'computing'; pending.push(tile); }
         }
+        // Finer levels are computed, which takes a moment: the finest stored one is read at once
+        // and shows underneath until then.
+        const stored = this.previewMode ? 0 : this.meta.firstLevel ?? 0;
+        if (level < stored) {
+            const s = this.tileSeconds(stored);
+            const end = Math.min(this.tileCount(stored) - 1, Math.floor(endTime / s));
+            for (let i = Math.max(0, Math.floor(startTime / s)); i <= end; i++) wanted.add(this.ensureTile(stored, i).key);
+        }
         for (const tile of this.queue) {
             if (!wanted.has(tile.key)) this.tiles.delete(tile.key);
         }
         this.queue = this.queue.filter(t => wanted.has(t.key)).concat(pending);
         const visibleFirst = Math.floor(startTime / ts);
         const visibleLast = Math.floor(endTime / ts);
-        const distance = (t: Tile) => t.idx < visibleFirst ? visibleFirst - t.idx
+        const distance = (t: Tile) => t.level !== level ? -1 : t.idx < visibleFirst ? visibleFirst - t.idx
             : t.idx > visibleLast ? t.idx - visibleLast : 0;
         this.queue.sort((a, b) => distance(a) - distance(b));
 

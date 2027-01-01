@@ -26,13 +26,14 @@ import { buildLabelExport } from '../../infrastructure/export/labelTableFormats.
 import { BirdNETPanel } from '../../ui/panels/birdnet-panel.ts';
 import { geoWeek, unusualHintText } from '../../ui/components/geo-season.ts';
 import { openRangeMap } from '../../ui/components/geo-range-map/geo-range-map.ts';
-import { BirdBoxPanel, BIRDBOX_ORIGIN } from '../../ui/panels/birdbox-panel.ts';
+import { BirdBoxPanel } from '../../ui/panels/birdbox-panel.ts';
+import { isBoxOrigin } from '../../domain/detector/boxOrigins.ts';
 import { initModeTiles } from '../../ui/panels/mode-tiles.ts';
 import { initModelPicker } from '../../ui/panels/model-picker.ts';
 import { saveSessionSets as saveSessionSetsLegacy, restoreSessionSets } from '../../app/session-sets.ts';
 import { ProjectConflictError } from '../../infrastructure/project/DirectoryProjectStore.ts';
 import { isFolderAccessSupported, folderStore, pickProjectFolder, ensurePermission, rememberFolder, recentFolder, openDefaultProjectStore } from '../../infrastructure/project/FolderAccess.ts';
-import { isLite, installExternalLinkHandler } from '../../infrastructure/tauri/runtime.ts';
+import { isLite, isTauri, installExternalLinkHandler } from '../../infrastructure/tauri/runtime.ts';
 import { pickAudioFile, readAudioPath } from '../../infrastructure/tauri/nativeFiles.ts';
 import { saveFile } from '../../infrastructure/saveFile.ts';
 import { ProjectAutosaver, acquireTabLock, readBetweenEdits } from '../../app/project-autosave.ts';
@@ -40,7 +41,7 @@ import { FileReplacements } from '../../app/file-replacements.ts';
 import { serializeProject, toProjectRecording, deserializeProject, filesNotInProject, folderFileEntry, projectRelativePath, xcRecordingPath, xcMetaPath } from '../../domain/project/workspaceProject.ts';
 import { ProjectLocationPanel } from '../../ui/panels/project-location.ts';
 import { validateAnnotaPayload } from '../../infrastructure/xeno-canto/annotaPayload.ts';
-import { adoptionPlan, withoutKnownBoxes, boxSetsBoundsOf } from '../../app/adopt-detection.ts';
+import { adoptionPlan, withoutKnownBoxes, boxSetsBoundsOf, callBoxesOf } from '../../app/adopt-detection.ts';
 import { fitToCall } from '../../domain/snapToCall.ts';
 import { buildSuggestions, suggestionKey, searchBand, SIMILAR_ORIGIN, correctionOf, hitMove, meanCorrection, applyCorrection } from '../../app/suggest-similar.ts';
 import { bandSpectrogram, callPatches, SimilarSession } from '../../app/similarSpectrogram.ts';
@@ -108,6 +109,7 @@ import { createXcUpload } from './features/xc-upload.ts';
 import { dedupeLabels } from './dedupe-labels.ts';
 import { initSponsorCard } from './sponsor-card.ts';
 import { initCommunityHint, COMMUNITY_URL } from './community-hint.ts';
+import { initNewVersionHint, sameSavedContent } from './new-version.ts';
 import { SIGNAVIS_VERSION } from '../../version.ts';
 import { initHelpMenu, HELP_ICONS } from './help-menu.ts';
 import { formatMinSec } from '../../shared/utils.ts';
@@ -195,6 +197,26 @@ function uploadBlockReason() { return xcUpload ? xcUpload.blockReason() : ''; }
     showBanner('missing');
   }
 }
+
+// ── Page older than the deployed site (web only) ──────────────────
+// Vite reports a part of the app that could not be loaded; showLoadError covers the rest (WASM file).
+const checkNewVersion = isTauri() ? async () => false : initNewVersionHint({
+  running: SIGNAVIS_VERSION,
+  versionUrl: new URL('../version.json', window.location.href).href,
+  banner: document.getElementById('newVersionBanner'),
+  text: document.getElementById('newVersionText'),
+  reloadBtn: document.getElementById('newVersionReload'),
+  laterBtn: document.getElementById('newVersionLater'),
+  save: async () => {
+    saveCurrentAnnotationsIfNeeded();
+    if (!projectAutosaver) return saveProjectSnapshotVerified();
+    await projectAutosaver.flush();
+    // Read-only: another tab owns the project, edits made here are not saved.
+    return !projectAutosaver.readOnly && !projectAutosaver.hasUnsavedChanges;
+  },
+  reload: () => window.location.reload(),
+});
+window.addEventListener('vite:preloadError', () => { checkNewVersion(); });
 
 // ── Player ────────────────────────────────────────────────────────
 // Waveform above the spectrogram is optional; applied on load. The overview below shows a waveform or the whole spectrogram.
@@ -394,16 +416,20 @@ function showXcError(err) {
   const msg = err?.message || String(err);
   if (isNotFound) {
     if (xcNotFoundMsg) xcNotFoundMsg.textContent = msg;
+    fileLabel.textContent = recordingManager.getActive()?.filename || 'No file loaded';   // no longer "Downloading…"
     xcNotFoundManager.open();
   } else {
     showLoadError(msg, 'XC load failed');
   }
 }
 
-/** Header status for a failed load: short prefix + reason (full text in the tooltip). */
+/** Header status for a failed load: short prefix + reason (full text in the tooltip); Xeno-canto download addresses become links. */
 function showLoadError(msg, prefix = 'Could not load audio') {
   const esc = String(msg).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-  fileLabel.innerHTML = `<span style="color:var(--color-error,#ef4444)" title="${esc}">&#9888; ${prefix}: ${esc}</span>`;
+  const linked = esc.replace(/https:\/\/xeno-canto\.org\/\d+\/download/g,
+    (url) => `<a href="${url}" target="_blank" rel="noopener noreferrer" style="color:inherit">${url}</a>`);
+  fileLabel.innerHTML = `<span style="color:var(--color-error,#ef4444)" title="${esc}">&#9888; ${prefix}: ${linked}</span>`;
+  checkNewVersion();
 }
 
 /**
@@ -454,7 +480,7 @@ function makeXcProgress(xcId) {
   return {
     onStatus: (msg) => {
       if (outdated()) return;
-      // xcPanel reports "Loading XC123 (Direct)…" / "(CorsProxy)…" when it (re)tries a source.
+      // xcPanel reports "Loading XC123 (Direct)…" / "(SignaVis proxy)…" when it (re)tries a source.
       const m = /\(([^)]+)\)/.exec(msg);
       if (m && m[1] !== source) { source = m[1]; t0 = performance.now(); }
       show(title, { detail: source === 'Direct' ? 'Connecting…' : `Direct download failed — trying ${source}…`, progress: null });
@@ -1479,6 +1505,13 @@ async function saveProjectSnapshotNow() {
   }
 }
 
+/** Legacy autosave, read back: the storage adapter swallows quota errors. */
+async function saveProjectSnapshotVerified() {
+  const snapshot = buildProjectSnapshot();
+  await projectRuntime.repo.save(snapshot);
+  return sameSavedContent(snapshot, await projectRuntime.repo.load(snapshot.id));
+}
+
 // ── Project storage: browser project (OPFS) or a project folder (File System Access).
 // Recordings, sets and labels survive closing the tab. Replaces sessionStorage
 // (RecordingManager), prefs sets and the autosave above; those only serve
@@ -2146,12 +2179,12 @@ function removeLabelSet(id, where = 'all') {
   const activeId = recordingManager.activeId || null;
   const r = takeOutSetLabels(id, where, OWN_SOURCE_ID, labelStore, recordingManager);
   if (!own && !r.usedElsewhere) {
-    // BirdBox keeps its raw rows to re-fuse on slider changes: drop them with the set
-    if (s?.origin === BIRDBOX_ORIGIN) forgetBirdboxResults();
+    // Call-box detectors keep their raw rows to re-fuse on slider changes: drop them with the set
+    if (isBoxOrigin(s?.origin)) forgetBirdboxResults(undefined, s.origin);
     state.labelSets.delete(id);
     state.hiddenSetIds?.delete(id);
     if (state.activeSetId === id) state.activeSetId = null;
-  } else if (s?.origin === BIRDBOX_ORIGIN && activeId) forgetBirdboxResults(activeId);
+  } else if (isBoxOrigin(s?.origin) && activeId) forgetBirdboxResults(activeId, s.origin);
   if (own) touchOwnSet(OWN_SOURCE_ID);
   saveSessionSets(state);
   syncToPlayer();
@@ -2255,20 +2288,20 @@ function adoptTemplate() {
 /** Sources for adoptLabels(): detections get their call box / species (adopt-detection.ts), copies already made are left out. */
 function adoptSources(labels, all, mode) {
   const template = adoptTemplate();
-  const sources = labels.flatMap((l) => adoptionPlan(l, all, { mode, template }).sources);
+  const sources = labels.flatMap((l) => adoptionPlan(l, all, { mode, template, boxOrigin: birdboxPanel.model.origin }).sources);
   return withoutKnownBoxes(labelsToAdopt(sources, all, OWN_SOURCE_ID), all, OWN_SOURCE_ID);
 }
 
 /**
  * Copy a single imported label into the own labels (✓ in the label list / on the box).
- * A BirdNET detection becomes its best BirdBox call box not copied yet (`mode: 'all'`: every
- * box in its window); a BirdBox box gets the species of the BirdNET detection around it.
+ * A BirdNET detection becomes its best call box not copied yet (`mode: 'all'`: every
+ * box in its window); a call box gets the species of the BirdNET detection around it.
  */
 /** `batch`: part of a larger adoption — no own undo step, toast or prompt; returns the number of copies. */
 function adoptOneLabel(labelId, { mode = 'best', batch = false } = {}) {
   const lbl = state.labels.find((l) => l.id === labelId);
   if (!lbl || !OWN_SOURCE_ID || lbl.setId === OWN_SOURCE_ID) return 0;
-  const plan = adoptionPlan(lbl, state.labels, { mode, template: adoptTemplate() });
+  const plan = adoptionPlan(lbl, state.labels, { mode, template: adoptTemplate(), boxOrigin: birdboxPanel.model.origin });
   // Boxes not copied yet, best first: every further ✓ takes the next one
   const open = adoptSources([lbl], state.labels, 'all');
   const todo = mode === 'all' ? open : open.slice(0, 1);
@@ -2526,7 +2559,7 @@ async function activateRecordingEntry(entry) {
     try {
       // Local files linked to an XC number keep playing their own audio
       if (entry.xcId && (!entry.audioUrl || /xeno-canto\.org/i.test(entry.audioUrl))) {
-        // Re-fetch through xcPanel so CORS proxy fallback is active
+        // Re-fetch through xcPanel so the CORS proxy is used
         const _go = await checkXcDuration(entry.xcId);
         if (outdated()) return false;
         if (!_go) { player.unload(); return; }
@@ -3284,6 +3317,7 @@ const mobileApp = new MobileApp({
     modelSeg: document.getElementById('birdnetModelSeg'),
     birdboxConf: document.getElementById('birdboxConf'),
     birdboxGap: document.getElementById('birdboxGap'),
+    birdboxModelSeg: document.getElementById('birdboxModelSeg'),
     run: (job) => { if (job === 'birdnet') birdnetPanel.analyze(); else birdboxPanel.run(); },
   },
   live: {
@@ -3587,8 +3621,9 @@ initModelPicker({
   note: document.getElementById('birdnetModelNote'),
 });
 
-// ── BirdBox panel (call boxes) ────────────────────────────────────
-// Its labels live in one locked set; every update replaces the recording's boxes.
+// ── Call boxes panel (BirdBox or SignaVis' call detector) ─────────
+// Each model's labels live in one locked set; every update replaces the recording's boxes.
+let _callModelReady = false;   // the panel reports its restored model while it is being built
 const birdboxPanel = new BirdBoxPanel({
   confInput:    document.getElementById('birdboxConf'),
   confVal:      document.getElementById('birdboxConfVal'),
@@ -3598,12 +3633,29 @@ const birdboxPanel = new BirdBoxPanel({
   progressWrap: document.getElementById('birdboxProgressWrap'),
   progressBar:  document.getElementById('birdboxProgressBar'),
   statusEl:     document.getElementById('birdboxStatus'),
+  modelSeg:     document.getElementById('birdboxModelSeg'),
+  onModel: (model) => {
+    const btn = document.querySelector(`#birdboxModelSeg [data-value="${model.id}"]`);
+    document.getElementById('birdboxModelNote').textContent = btn?.dataset.note || '';
+    document.getElementById('birdboxModelName').textContent = model.origin;
+    document.getElementById('birdboxProgressWrap').setAttribute('aria-label', `${model.origin} progress`);
+    if (_callModelReady) {
+      // What is left to copy into my labels depends on the model's boxes
+      labelList.render(_shownLabels());
+      recordingExplorer.render();
+    }
+    if (!player.spectrogramLabels) return;
+    player.spectrogramLabels.snapBoxName = model.origin;
+    player.spectrogramLabels._snapBoxConf = model.defaultConf;
+    // A snap box on screen came from the other model
+    if (player.spectrogramLabels._snap) player.spectrogramLabels.refreshSnap();
+  },
   getAudioBuffer: () => player._state?.audioBuffer,
   getRecordingId: () => recordingManager?.activeId || null,
   getAuthor:      () => annotatorProfile.name || '',
-  onBoxes: (recordingId, labels, { running }) => {
-    let setId = [...state.labelSets.entries()].find(([, s]) => s.origin === BIRDBOX_ORIGIN)?.[0];
-    if (!setId) setId = createLabelSet({ name: 'BirdBox', origin: BIRDBOX_ORIGIN, locked: true }, { silent: true }).id;
+  onBoxes: (recordingId, labels, { running, model }) => {
+    let setId = [...state.labelSets.entries()].find(([, s]) => s.origin === model.origin)?.[0];
+    if (!setId) setId = createLabelSet({ name: model.origin, origin: model.origin, locked: true }, { silent: true }).id;
     const own = labels.map((lbl) => ({ ...lbl, setId, recordingId }));
     // Only the recording on screen has its labels in state.labels; another one (switched
     // away during detection) gets them in its stored entry
@@ -3615,33 +3667,34 @@ const birdboxPanel = new BirdBoxPanel({
       if (!running) scheduleProjectAutosave();
       return;
     }
-    // While BirdBox runs, the list waits for the end (boxes arrive every few seconds)
+    // While a detection runs, the list waits for the end (boxes arrive every few seconds)
     labelStore.replaceAll([...state.labels.filter((l) => l.setId !== setId), ...own],
       running ? { views: ['player', 'table', 'badge', 'props'] } : undefined);
   },
 });
+_callModelReady = true;
 
-// ── Snap to call: BirdBox box under the click, else the signal (annotations.ts _runSnap) ──
-// Without a BirdBox run on the recording, a snap runs BirdBox on the seconds around the
+// ── Snap to call: the detector's box under the click, else the signal (annotations.ts _runSnap) ──
+// Without a run of the picked model on the recording, a snap runs it on the seconds around the
 // click only (no boxes shown) and snaps again once its rows are there; until then, and
-// where BirdBox finds nothing, Snap follows the signal.
+// where it finds nothing, Snap follows the signal.
 if (player.spectrogramLabels) {
   const layer = player.spectrogramLabels;
   layer.snapBoxSource = (time, freq, conf) => {
     const id = recordingManager?.activeId || null;
     const found = birdboxPanel.boxAt(id, time, freq, conf);
     if (!found && !birdboxPanel.running && player._state?.audioBuffer) {
-      selectionMeta.textContent = 'Snap: BirdBox looks for calls around the click…';
+      selectionMeta.textContent = `Snap: ${birdboxPanel.model.origin} looks for calls around the click…`;
       birdboxPanel.detectNear(id, time)
         .then((ran) => { if (ran && (recordingManager?.activeId || null) === id) layer.refreshSnap(); })
-        .catch((err) => { selectionMeta.textContent = `Snap: BirdBox failed (${err?.message || err})`; });
+        .catch((err) => { selectionMeta.textContent = `Snap: ${birdboxPanel.model.origin} failed (${err?.message || err})`; });
     }
     return found;
   };
 }
 
 // ── Similar calls: suggestions from one own label (similar calls plan) ──
-// Correlation over the whole recording (app/similarSpectrogram.ts), BirdBox only refines
+// Correlation over the whole recording (app/similarSpectrogram.ts), call boxes only refine
 // bounds (app/suggest-similar.ts). Suggestions sit in a locked 'Similar' set, so they show and
 // copy (✓) like detections; the review bar walks through them best first.
 const _similarRejected = new Map();   // recordingId → Set of suggestionKey()
@@ -3798,7 +3851,7 @@ async function findSimilarCalls(exemplar, { template = null } = {}) {
     let n = 0;
     const suggestions = buildSuggestions(exemplar, hits, {
       labels: state.labels.filter((l) => l.setId !== setId),
-      boxes: state.labels.filter((l) => l.origin === BIRDBOX_ORIGIN),
+      boxes: callBoxesOf(state.labels, birdboxPanel.model.origin),
       rejected: _similarRejected.get(recordingId),
       // Unique beyond this page load: copies keep adoptedFrom.id, a reused id would count as copied
       setId, recordingId, newId: () => `similar_${searchToken}_${++n}`,
@@ -3903,7 +3956,7 @@ function rejectSimilar(ids) {
 }
 
 // ── Overview: groups of similar calls (domain/similar/cluster.ts) ──
-// BirdBox's boxes not yet labelled are grouped; the bar walks through the groups, largest first.
+// Call boxes (of the picked model) not yet labelled are grouped; the bar walks through the groups, largest first.
 // The current group shows as dotted suggestions; naming it gives them the species and opens the
 // member review (Enter / X / Shift+Enter as for similar calls). Strays are rejected there.
 let _groups = null;          // { recordingId, boxes, features, groups, token, capped }
@@ -3932,16 +3985,16 @@ const groupReview = new GroupReview({
 // Unique per grouping run: copies keep adoptedFrom.id, and a later run's group 0 must not look copied
 const groupLabelId = (gi, k) => `group_${_groups?.token}_${gi}_${k}`;
 
-/** BirdBox boxes of the recording on screen that no own label covers yet. */
+/** Call boxes of the recording on screen that no own label covers yet. */
 /** Own labels; a call box with one over it (time IoU ≥ 0.5, overlapping band) counts as labelled. */
 function coveredByOwn() {
-  const own = state.labels.filter((l) => l.origin !== SIMILAR_ORIGIN && l.origin !== BIRDBOX_ORIGIN && !l.readonly);
+  const own = state.labels.filter((l) => l.origin !== SIMILAR_ORIGIN && !isBoxOrigin(l.origin) && !l.readonly);
   return (b) => own.some((l) => timeIoU(b, l) >= 0.5 && Math.min(b.freqMax, l.freqMax) > Math.max(b.freqMin, l.freqMin));
 }
 
 function unlabelledBoxes() {
   const covered = coveredByOwn();
-  return state.labels.filter((b) => b.origin === BIRDBOX_ORIGIN && !covered(b));
+  return callBoxesOf(state.labels, birdboxPanel.model.origin).filter((b) => !covered(b));
 }
 
 async function groupSimilarCalls(cut = DEFAULT_CUT) {
@@ -3994,7 +4047,7 @@ function showGroup(gi) {
       id: groupLabelId(gi, k), start: b.start, end: b.end, freqMin: b.freqMin, freqMax: b.freqMax, fullBand: false,
       label: `Group ${gi + 1}`, origin: SIMILAR_ORIGIN, readonly: true, confidence: Math.round(g.scores[k] * 1000) / 1000,
       setId, ...(_groups.recordingId ? { recordingId: _groups.recordingId } : {}),
-      similar: { sourceLabelId: null, score: g.scores[k], sources: ['group', 'BirdBox'], group: gi, preview: true,
+      similar: { sourceLabelId: null, score: g.scores[k], sources: ['group', b.origin], group: gi, preview: true,
         found: { start: b.start, end: b.end, freqMin: b.freqMin, freqMax: b.freqMax } },
     };
   });
@@ -4039,11 +4092,11 @@ function nameGroup(gi) {
 
 document.getElementById('birdboxGroupBtn')?.addEventListener('click', () => groupSimilarCalls());
 
-/** Drop BirdBox's kept rows (of one recording, or all) so no slider change or late update brings removed boxes back. */
-function forgetBirdboxResults(recordingId) {
+/** Drop the call-box detectors' kept rows (of one recording, or all; `origin`: of one model) so no slider change or late update brings removed boxes back. */
+function forgetBirdboxResults(recordingId, origin) {
   let panel;
   try { panel = birdboxPanel; } catch { return; }   // a project restored before the panel exists
-  if (recordingId === undefined) panel.forgetAll(); else panel.forget(recordingId);
+  if (recordingId === undefined) panel.forgetAll(origin); else panel.forget(recordingId, origin);
 }
 
 // ── Recording context (date/time, location, device) ──────────────

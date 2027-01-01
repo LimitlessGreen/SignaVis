@@ -1,6 +1,7 @@
 # models/
 
-Model folders the web app serves under `models/`. They are not committed:
+Model folders the web app serves under `models/`. They are not committed
+(except `call-detector-v31`, SignaVis' own 2 MB model, which has no upstream):
 
 ```sh
 npm run models:fetch                 # all models

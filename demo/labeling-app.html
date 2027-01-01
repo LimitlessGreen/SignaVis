@@ -71,6 +71,13 @@
     "></div>
   </div>
 
+  <!-- Shown when a load failed because a newer build replaced this page's files; outside .app, which phones hide -->
+  <div class="lite-banner" id="newVersionBanner" role="status" aria-live="polite" hidden>
+    <span id="newVersionText"></span>
+    <button type="button" class="link-btn" id="newVersionReload">Reload</button>
+    <button type="button" class="link-btn" id="newVersionLater">Later</button>
+  </div>
+
   <div class="app">
     <header class="topbar">
       <!-- Left: brand + file controls -->
@@ -303,7 +310,7 @@
       <button class="mode-tile" type="button" role="tab" id="analyseTabCalls" data-analyse-mode="calls"
         aria-selected="false" aria-controls="analyseCalls" tabindex="-1">
         <svg class="mode-tile-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="1"/><path d="M5 2v3M2 5h3M19 2v3M22 5h-3M5 22v-3M2 19h3M19 22v-3M22 19h-3"/></svg>
-        <span class="mode-tile-text"><strong>Call boxes</strong><small>BirdBox</small></span>
+        <span class="mode-tile-text"><strong>Call boxes</strong><small id="birdboxModelName">BirdBox</small></span>
       </button>
     </div>
 
@@ -408,9 +415,16 @@
       </details>
     </section>
 
-    <!-- ── Call boxes (BirdBox): one run per recording, the sliders re-fuse the boxes instantly ── -->
+    <!-- ── Call boxes (BirdBox or SignaVis' call detector): one run per recording, the sliders re-fuse the boxes instantly ── -->
     <section class="mode-pane" id="analyseCalls" role="tabpanel" aria-labelledby="analyseTabCalls" hidden>
       <p class="mode-desc">Draws a box around every bird call, in time and frequency — without naming the species.</p>
+      <div class="model-picker">
+        <div class="model-picker-head"><span class="field-label" id="birdboxModelLabel">Model</span><span class="model-picker-note" id="birdboxModelNote"></span></div>
+        <div class="seg" id="birdboxModelSeg" role="radiogroup" aria-labelledby="birdboxModelLabel">
+          <button type="button" class="seg-btn" role="radio" aria-checked="true" data-value="birdbox" data-note="Just-Bird · by the BirdNET team · 20 MB download">BirdBox</button>
+          <button type="button" class="seg-btn" role="radio" aria-checked="false" tabindex="-1" data-value="call-detector" data-note="SignaVis v31 · experimental · 2 MB download">Call detector</button>
+        </div>
+      </div>
       <div class="panel-actions">
         <button class="sidebar-action-btn" id="birdboxRunBtn" type="button">▶ Detect calls</button>
         <button class="sidebar-action-btn" id="birdboxGroupBtn" type="button" title="Sort the detected calls into groups of similar calls and name whole groups">Group similar calls</button>
@@ -436,7 +450,8 @@
           </div>
         </div>
         <p class="field-hint">The model runs once; the sliders change the boxes without a new run.
-          <a href="https://github.com/birdnet-team/BirdBox" target="_blank" rel="noopener">BirdBox</a> Just-Bird model, BirdNET-Team, AGPL-3.0.</p>
+          <a href="https://github.com/birdnet-team/BirdBox" target="_blank" rel="noopener">BirdBox</a> Just-Bird model, BirdNET-Team, AGPL-3.0.
+          The call detector is SignaVis' own small model (experimental); each model keeps its boxes and settings.</p>
       </details>
     </section>
 
@@ -557,13 +572,13 @@
           <li><strong>OpenStreetMap</strong> (OpenStreetMap Foundation, UK): map tiles for recording locations. <a href="https://osmfoundation.org/wiki/Privacy_Policy" target="_blank" rel="noopener">Privacy policy</a>.</li>
           <li><strong>xeno-canto</strong> (Xeno-canto Foundation, Netherlands): search, download and upload of recordings when you use the xeno-canto features; your API key is sent only to xeno-canto.</li>
           <li><strong>GBIF</strong> (Global Biodiversity Information Facility, Denmark): species and reference data in the reference-call view.</li>
-          <li><strong>CORS proxies</strong> (codetabs.com, corsproxy.io, allorigins.win, thingproxy.freeboard.io): used only as a fallback when a xeno-canto download is blocked by the browser; the requested file URL and your IP address pass through the proxy.</li>
+          <li><strong>SignaVis download proxy</strong> (our Cloudflare Worker; Cloudflare, Inc., USA): used when the browser blocks a direct xeno-canto download; it receives the recording number, and your IP address reaches Cloudflare as with any web request. The proxy itself keeps no logs. Data may be transferred to the USA. <a href="https://www.cloudflare.com/privacypolicy/" target="_blank" rel="noopener">Privacy policy</a>.</li>
         </ul>
       </div>
       <div class="help-section">
         <h4>Your rights</h4>
         <p>You have the right to access, rectification, erasure, restriction of processing and data portability (Art. 15–20 GDPR), and the right to object to processing based on legitimate interests (Art. 21 GDPR). You also have the right to lodge a complaint with a supervisory authority, e.g. the Saxon Data Protection and Transparency Commissioner (Sächsischer Datenschutz- und Transparenzbeauftragter).</p>
-        <p>Last updated: November 2026</p>
+        <p>Last updated: December 2026</p>
       </div>
     </div>
   </div>

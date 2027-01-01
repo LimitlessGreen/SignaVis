@@ -126,6 +126,8 @@ export interface AnalysisControls {
   /** BirdBox sliders: minimum confidence and the gap that fuses neighbouring boxes. */
   birdboxConf?: HTMLInputElement | null;
   birdboxGap?: HTMLInputElement | null;
+  /** Call-box model picker; read and clicked like modelSeg. */
+  birdboxModelSeg?: HTMLElement | null;
   /** Start an analysis (same as the desktop buttons). */
   run(job: 'birdnet' | 'birdbox'): void;
 }
@@ -2136,6 +2138,15 @@ export class MobileApp {
     if (a.birdboxBtn && (a.birdboxConf || a.birdboxGap)) {
       const g = el('div', 'm-set-group');
       g.appendChild(el('h3', '', t('an.birdboxSet')));
+      const models = [...(a.birdboxModelSeg?.querySelectorAll<HTMLButtonElement>('.seg-btn[data-value]') || [])];
+      if (models.length) {
+        this.segRow(g, t('an.modelLabel'), models.map((b) => [b.dataset.value!, (b.textContent || '').trim()] as [string, string]),
+          models.find((b) => b.getAttribute('aria-checked') === 'true')?.dataset.value ?? '', (v) => {
+            if (this.anJob !== 'idle') return;
+            models.find((b) => b.dataset.value === v)?.click();
+            this.renderDetectors();
+          });
+      }
       if (a.birdboxConf) {
         const c = a.birdboxConf;
         this.sliderRow(g, t('an.minConf'), c, null, () => Number(c.value).toFixed(2));
@@ -2201,7 +2212,7 @@ export class MobileApp {
     if (running) this.anJobStarted = true;
     const status = (job === 'birdnet' ? a.status : a.birdboxStatus)?.textContent?.trim() || '';
     const bar = job === 'birdnet' ? a.progressBar : a.birdboxProgressBar;
-    this.anProgressText.textContent = `${t('an.running', { job: job === 'birdnet' ? 'BirdNET' : 'BirdBox' })}${status ? ` ${status}` : ''}`;
+    this.anProgressText.textContent = `${t('an.running', { job: job === 'birdnet' ? 'BirdNET' : a.birdboxModelSeg?.querySelector('[aria-checked="true"]')?.textContent?.trim() || 'BirdBox' })}${status ? ` ${status}` : ''}`;
     this.anProgressBar.style.width = bar?.style.width || '0%';
     if (this.rvProgress.hidden && !REVIEW_WORKFLOW) {
       this.rvProgress.hidden = false;

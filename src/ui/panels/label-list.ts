@@ -89,6 +89,7 @@ function originBadge(origin: string, run = '') {
   if (origin === 'xeno-canto') return 'XC';
   if (origin === 'BirdNET') return 'BN';
   if (origin === 'BirdBox') return 'BB';
+  if (origin === 'Call detector') return 'CD';
   if (origin === 'manual') return 'ME';
   return 'IM';
 }
