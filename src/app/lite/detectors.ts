@@ -40,7 +40,7 @@ export function clean(p: Partial<DetectParams>): DetectParams {
     const minDuration = clamp(q.minDuration, 0.001, 600, d.minDuration);
     return {
         freqMin, freqMax: q.freqMax ? clamp(q.freqMax, freqMin + 50, 500_000, Math.max(d.freqMax, freqMin + 50)) : 0,
-        minDuration, maxDuration: clamp(q.maxDuration, minDuration, 3600, Math.max(d.maxDuration, minDuration)),
+        minDuration, maxDuration: clamp(q.maxDuration, minDuration, 600, Math.max(d.maxDuration, minDuration)),
         minGap: clamp(q.minGap, 0, 60, d.minGap), minOccupancy: clamp(q.minOccupancy, 0.05, 1, d.minOccupancy),
         snrDb: clamp(q.snrDb, 1, 60, d.snrDb), noiseBlock: clamp(q.noiseBlock, 0.5, 600, d.noiseBlock), noisePercentile: clamp(q.noisePercentile, 0.02, 0.9, d.noisePercentile),
         levelDb: q.levelDb == null ? null : clamp(q.levelDb, -140, 0, -50), tighten: !!q.tighten,

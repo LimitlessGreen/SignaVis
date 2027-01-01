@@ -5,6 +5,7 @@ import { DETECT_DEFAULTS, STARTS, clean, fromCall, parseDetectors, putDetector }
 test('clean keeps limits in order and repairs nonsense', () => {
     const p = clean({ freqMin: 5000, freqMax: 100, minDuration: 2, maxDuration: 1, snrDb: NaN, minOccupancy: 7 });
     assert.ok(p.freqMax > p.freqMin && p.maxDuration >= p.minDuration);
+    assert.equal(clean({ maxDuration: 3600 }).maxDuration, 600, 'the longest signal a task accepts');
     assert.deepEqual([p.snrDb, p.minOccupancy, p.levelDb], [10, 1, null]);
     assert.equal(clean({ freqMax: 0 }).freqMax, 0, '0 = up to Nyquist');
     assert.deepEqual(clean(DETECT_DEFAULTS), DETECT_DEFAULTS);

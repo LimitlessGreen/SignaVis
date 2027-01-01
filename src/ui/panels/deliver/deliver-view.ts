@@ -266,6 +266,8 @@ export class DeliverView {
             head.append(stat(num(p.recordings), p.recordings === 1 ? 'recording' : 'recordings'));
             if (bytes != null) head.append(stat(lengthText(p.seconds), 'of audio'), stat(sizeText(bytes), 'about'));
         }
+        // the length of clips comes from the calls
+        const open = p && s.kind === 'recordings' && p.unread ? h('p', 'ana-note', `${num(p.unread)} recording${p.unread === 1 ? ' was' : 's were'} not read yet, so ${p.unread === 1 ? 'its' : 'their'} length is missing here. Everything is written all the same.`) : null;
         const names = h('ul', 'dlv-names');
         for (const f of p?.examples ?? []) {
             const li = h('li'), cut = f.lastIndexOf('/');
@@ -286,7 +288,7 @@ export class DeliverView {
         if (busy) foot.append(h('p', 'ana-busy', busy));
         else if (this.#done) foot.append(h('p', 'dlv-done', this.#done));
         if (this.#error) foot.append(h('p', 'ana-error', this.#error));
-        this.filesEl.replaceChildren(h('p', 'ana-note', this.#api.viewText()), head, names,
+        this.filesEl.replaceChildren(h('p', 'ana-note', this.#api.viewText()), head, ...(open ? [open] : []), names,
             ...(unknown.length ? [h('p', 'ana-note dlv-warn', `${unknown.join(', ')} is no field and stays in the name as it is.`)] : []), foot);
     }
 
