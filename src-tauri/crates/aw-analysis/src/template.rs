@@ -22,8 +22,10 @@ impl Template {
     /// Could `make` have made this? A damaged one may ask for a grid that fits into no memory.
     pub fn is_sound(&self) -> bool {
         (0.001..=0.1).contains(&self.step) && (1..=256).contains(&self.bands)
-            && self.f0 >= 0.0 && self.f1 > self.f0 && self.f1.is_finite() && self.seconds > 0.0 && self.seconds.is_finite()
+            && self.f0 >= 0.0 && self.f1 > self.f0 && self.f1.is_finite()
             && !self.data.is_empty() && self.data.len() % self.bands == 0 && self.data.iter().all(|v| v.is_finite())
+            // the length is that of the grid: passages overlap by it
+            && (self.seconds - (self.data.len() / self.bands) as f64 * self.step).abs() <= self.step
     }
 }
 
@@ -163,7 +165,7 @@ mod tests {
         }
         let t = make(&x, 32_000, 0.95, 1.35, 2000.0, 6000.0).unwrap();
         for bad in [Template { step: 1e-12, ..t.clone() }, Template { step: f64::NAN, ..t.clone() }, Template { bands: 0, ..t.clone() }, Template { bands: 7, ..t.clone() },
-            Template { f1: 0.0, ..t.clone() }, Template { data: vec![], ..t.clone() }, Template { data: vec![f32::NAN; t.data.len()], ..t.clone() }] {
+            Template { f1: 0.0, ..t.clone() }, Template { seconds: 7200.0, ..t.clone() }, Template { seconds: f64::NAN, ..t.clone() }, Template { data: vec![], ..t.clone() }, Template { data: vec![f32::NAN; t.data.len()], ..t.clone() }] {
             assert!(!bad.is_sound() && find(&x, 32_000, &bad, 0.5).is_empty(), "{} {} {}", bad.step, bad.bands, bad.data.len());
         }
     }

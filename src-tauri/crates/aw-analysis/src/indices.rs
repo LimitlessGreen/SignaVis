@@ -148,7 +148,9 @@ fn evenness(v: impl Iterator<Item = f64> + Clone, n: usize) -> f64 {
 }
 
 /// Temporal entropy: evenness of the Hilbert envelope. Pieces of more than 2²² samples (87 s at 48 kHz) are
-/// transformed in overlapping blocks: an hour at 192 kHz in one go would need 11 GB.
+/// transformed in overlapping blocks: an hour at 192 kHz in one go would need 11 GB. The envelope of a click
+/// reaches beyond its block (it falls off with 1 / distance); under the noise of any recording that is nothing,
+/// only for single clicks in digital silence the value differs (by up to 0.2) from that in one go.
 fn ht(x: &[f32]) -> f64 { ht_in(x, 1 << 22, 1 << 16) }
 
 fn ht_in(x: &[f32], block: usize, margin: usize) -> f64 {
@@ -336,5 +338,14 @@ mod tests {
             let (whole, blocks) = (ht_in(&x, usize::MAX, 0), ht_in(&x, 1 << 16, 1 << 13));
             assert!((whole - blocks).abs() < 1e-3, "{which}: {whole} {blocks}");
         }
+        // clicks: the same with a floor of noise at −70 dB, another value without any
+        let click = |floor: f32, every: usize| {
+            let x: Vec<f32> = signal(24_000, 12, "noise").iter().enumerate().map(|(i, v)| v * floor + if i % every == 50_000 { 0.9 } else { 0.0 }).collect();
+            (ht_in(&x, usize::MAX, 0), ht_in(&x, 1 << 16, 1 << 13))
+        };
+        let (whole, blocks) = click(3e-4, 100_000);
+        assert!((whole - blocks).abs() < 0.01, "clicks in noise: {whole} {blocks}");
+        let (whole, blocks) = click(0.0, usize::MAX);
+        assert!((whole - blocks).abs() < 0.2, "one click in silence: {whole} {blocks}");
     }
 }
