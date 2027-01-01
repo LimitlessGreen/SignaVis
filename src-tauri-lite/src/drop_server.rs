@@ -9,13 +9,17 @@
 // whatever path the phone sends. Finished session ZIPs are imported into the
 // catalog automatically (aw_catalog::birdnet_live) a few seconds after the
 // last upload. Off by default; bound to the LAN address the user picks.
+// Nobody needs an invite to connect, so connections, waiting times and the
+// data read from strangers are bounded.
 // Plain http is fine for the app on LAN hosts only (its isLanHost rule).
 // ═══════════════════════════════════════════════════════════════════════
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
-use std::io::Read;
+use hyper::body::{Body as _, Bytes, Incoming};
+use http_body_util::{BodyExt as _, Empty};
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -32,6 +36,16 @@ const CONTRIBUTOR_METHODS: &str = "OPTIONS, MKCOL, PUT, HEAD";
 const IMPORT_DEBOUNCE: Duration = Duration::from_secs(3);
 /// Uploads that keep coming put the import off no longer than this.
 const IMPORT_MAX_WAIT: Duration = Duration::from_secs(30);
+/// Open connections, in all and from one address. Each carries one request; more have to wait or are closed.
+const MAX_CONNECTIONS: usize = 64;
+const MAX_PER_ADDRESS: usize = 16;
+/// A request whose head takes longer is dropped.
+const HEAD_TIMEOUT: Duration = Duration::from_secs(15);
+/// An upload of which nothing arrives for this long has failed.
+const BODY_STALLED: Duration = Duration::from_secs(60);
+/// What is read of a refused upload, so that the phone gets the answer instead of a broken connection.
+const DRAIN_BYTES: u64 = 16 << 20;
+const DRAIN_TIME: Duration = Duration::from_secs(20);
 
 // ── Config (per project) ─────────────────────────────────────────────────
 
@@ -211,14 +225,21 @@ pub struct Stats {
 
 fn uploads_root(project_root: &Path) -> PathBuf { project_root.join(UPLOADS_DIR) }
 
-type Resp = tiny_http::Response<std::io::Cursor<Vec<u8>>>;
-fn resp(code: u16) -> Resp { tiny_http::Response::from_data(Vec::new()).with_status_code(code) }
-fn header(k: &str, v: &str) -> tiny_http::Header { tiny_http::Header::from_bytes(k.as_bytes(), v.as_bytes()).unwrap() }
+type Resp = hyper::Response<Empty<Bytes>>;
+type Req = hyper::Request<Incoming>;
+fn resp(code: u16) -> Resp {
+    let mut r = Resp::new(Empty::new());
+    *r.status_mut() = hyper::StatusCode::from_u16(code).unwrap_or(hyper::StatusCode::INTERNAL_SERVER_ERROR);
+    r
+}
+fn with_header(mut r: Resp, k: &'static str, v: &'static str) -> Resp {
+    r.headers_mut().insert(k, hyper::header::HeaderValue::from_static(v));
+    r
+}
 
-fn basic_auth(req: &tiny_http::Request) -> Option<(String, String)> {
+fn basic_auth(req: &Req) -> Option<(String, String)> {
     use base64_lite::decode;
-    let h = req.headers().iter().find(|h| h.field.equiv("Authorization"))?;
-    let v = h.value.as_str().strip_prefix("Basic ")?;
+    let v = req.headers().get(hyper::header::AUTHORIZATION)?.to_str().ok()?.strip_prefix("Basic ")?;
     let raw = String::from_utf8(decode(v.trim())?).ok()?;
     let (u, p) = raw.split_once(':')?;
     Some((u.to_string(), p.to_string()))
@@ -242,40 +263,37 @@ mod base64_lite {
     }
 }
 
-fn drain(req: &mut tiny_http::Request) {
-    let _ = std::io::copy(&mut req.as_reader().take(1 << 16), &mut std::io::sink());
-}
-
-fn handle(shared: &Shared, mut req: tiny_http::Request) {
-    let code_or_resp = process(shared, &mut req);
-    let _ = req.respond(code_or_resp);
-}
-
-fn process(shared: &Shared, req: &mut tiny_http::Request) -> Resp {
-    let client = req.remote_addr().map_or_else(|| "?".into(), |a| a.ip().to_string());
-    let method = req.method().as_str().to_ascii_uppercase();
-    let unauthorized = || resp(401).with_header(header("WWW-Authenticate", "Basic realm=\"SignaVis Lite\""));
-    // Credentials first: nothing is revealed (not even 404) without a valid token.
-    let (project_root, token_id, per_minute) = {
-        match basic_auth(req).and_then(|(u, p)| shared.verify(&u, &p)) {
-            Some(x) => x,
-            None => {
-                let allowed = shared.auth_fail.lock().unwrap().allow(&client, AUTH_FAILS_PER_MINUTE);
-                drain(req);
-                return if allowed { unauthorized() } else { resp(429) };
-            }
+async fn drain(body: &mut Incoming) {
+    let _ = tokio::time::timeout(DRAIN_TIME, async {
+        let mut n = 0;
+        while let Some(Ok(f)) = body.frame().await {
+            n += f.data_ref().map_or(0, |d| d.len() as u64);
+            if n > DRAIN_BYTES { break; }
         }
+    }).await;
+}
+
+async fn handle(shared: Arc<Shared>, client: IpAddr, mut req: Req) -> Result<Resp, std::convert::Infallible> {
+    let r = process(&shared, client, &mut req).await;
+    if !req.body().is_end_stream() { drain(req.body_mut()).await; }
+    Ok(r)
+}
+
+async fn process(shared: &Shared, client: IpAddr, req: &mut Req) -> Resp {
+    // Credentials first: nothing is revealed (not even 404) without a valid token.
+    let Some((project_root, token_id, per_minute)) = basic_auth(req).and_then(|(u, p)| shared.verify(&u, &p)) else {
+        let allowed = shared.auth_fail.lock().unwrap().allow(&client.to_string(), AUTH_FAILS_PER_MINUTE);
+        return if allowed { with_header(resp(401), "WWW-Authenticate", "Basic realm=\"SignaVis Lite\"") } else { resp(429) };
     };
-    if !shared.token_limit.lock().unwrap().allow(&token_id, per_minute) { drain(req); return resp(429); }
-    let Some((rest, is_dir)) = route(req.url()) else { drain(req); return resp(404) };
-    if !rest.iter().all(|s| segment_ok(s)) { drain(req); return resp(403); }
+    if !shared.token_limit.lock().unwrap().allow(&token_id, per_minute) { return resp(429); }
+    let Some((rest, is_dir)) = route(req.uri().path()) else { return resp(404) };
+    if !rest.iter().all(|s| segment_ok(s)) { return resp(403); }
     let base = uploads_root(&project_root).join(&token_id);
     let local = rest.iter().fold(base.clone(), |p, s| p.join(s));
 
-    match method.as_str() {
-        "OPTIONS" => { drain(req); resp(200).with_header(header("DAV", "1")).with_header(header("Allow", CONTRIBUTOR_METHODS)) }
+    match req.method().as_str().to_ascii_uppercase().as_str() {
+        "OPTIONS" => with_header(with_header(resp(200), "DAV", "1"), "Allow", CONTRIBUTOR_METHODS),
         "MKCOL" => {
-            drain(req);
             if rest.is_empty() || local.exists() { return resp(405); }
             if let Some(parent) = local.parent() {
                 if parent == base { let _ = std::fs::create_dir_all(&base); }
@@ -284,56 +302,68 @@ fn process(shared: &Shared, req: &mut tiny_http::Request) -> Resp {
             match std::fs::create_dir(&local) { Ok(()) => resp(201), Err(_) => resp(500) }
         }
         "HEAD" => {
-            drain(req);
             if local.is_file() || local.is_dir() { resp(200) } else { resp(404) }
         }
         "PUT" => {
-            shared.uploading.fetch_add(1, Ordering::SeqCst);
-            let r = put(shared, req, &project_root, &token_id, &base, &local, rest.is_empty() || is_dir);
-            shared.uploading.fetch_sub(1, Ordering::SeqCst);
-            r
+            let _busy = Uploading::new(&shared.uploading);
+            put(shared, req, &project_root, &token_id, &base, &local, rest.is_empty() || is_dir).await
         }
         // Reading, listing, deleting, moving: never over HTTP.
-        _ => { drain(req); resp(403) }
+        _ => resp(403),
     }
 }
 
-fn put(shared: &Shared, req: &mut tiny_http::Request, project_root: &Path, token_id: &str, base: &Path, local: &Path, is_dir: bool) -> Resp {
-    let Some(len) = req.body_length() else { return resp(411) };
-    if is_dir { drain(req); return resp(403); }
+/// Counts an upload as long as it runs, also when its connection breaks.
+struct Uploading<'a>(&'a AtomicUsize);
+impl<'a> Uploading<'a> { fn new(n: &'a AtomicUsize) -> Self { n.fetch_add(1, Ordering::SeqCst); Self(n) } }
+impl Drop for Uploading<'_> { fn drop(&mut self) { self.0.fetch_sub(1, Ordering::SeqCst); } }
+
+/// A file being written; gone again unless it was completed (the phone left, the receiver was stopped).
+struct Part(PathBuf);
+impl Drop for Part { fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); } }
+
+async fn write_body(body: &mut Incoming, len: u64, tmp: &Path) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind};
+    use tokio::io::AsyncWriteExt as _;
+    let mut f = tokio::io::BufWriter::with_capacity(256 << 10, tokio::fs::File::create(tmp).await?);
+    let mut n = 0;
+    while let Some(frame) = tokio::time::timeout(BODY_STALLED, body.frame()).await.map_err(|_| Error::new(ErrorKind::TimedOut, "nothing more arrived"))? {
+        let Ok(data) = frame.map_err(Error::other)?.into_data() else { continue };
+        n += data.len() as u64;
+        f.write_all(&data).await?;
+    }
+    if n != len { return Err(Error::new(ErrorKind::UnexpectedEof, "client closed early")); }
+    f.flush().await?;
+    let f = f.into_inner();
+    f.sync_all().await?;
+    drop(f.into_std().await);   // closed before it is renamed
+    Ok(())
+}
+
+async fn put(shared: &Shared, req: &mut Req, project_root: &Path, token_id: &str, base: &Path, local: &Path, is_dir: bool) -> Resp {
+    let Some(len) = req.headers().get(hyper::header::CONTENT_LENGTH).and(req.body().size_hint().exact()) else { return resp(411) };
+    if is_dir { return resp(403); }
     let max = shared.projects.lock().unwrap().get(project_root).map_or(600, |c| c.max_file_mb) * 1024 * 1024;
-    if len as u64 > max { return resp(413); }
-    if local.is_dir() { drain(req); return resp(409); }
+    if len > max { return resp(413); }
+    if local.is_dir() { return resp(409); }
     let Some(parent) = local.parent() else { return resp(403) };
     // The app creates folders with MKCOL first; the token folder itself appears on demand.
     if parent == base { let _ = std::fs::create_dir_all(base); }
-    if !parent.is_dir() { drain(req); return resp(409); }
+    if !parent.is_dir() { return resp(409); }
     let existed = local.exists();
     let name = local.file_name().unwrap().to_string_lossy().to_string();
-    let tmp = parent.join(format!(".{name}.{}.part", random_hex(8).unwrap_or_default()));
-    let written = (|| -> std::io::Result<u64> {
-        let mut f = std::fs::File::create(&tmp)?;
-        let n = std::io::copy(&mut req.as_reader().take(len as u64), &mut f)?;
-        if n != len as u64 { return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "client closed early")); }
-        f.sync_all()?;
-        drop(f);
-        std::fs::rename(&tmp, local)?;
-        Ok(n)
-    })();
-    let n = match written {
-        Ok(n) => n,
-        Err(e) => {
-            let _ = std::fs::remove_file(&tmp);
-            shared.stats.lock().unwrap().entry(project_root.to_path_buf()).or_default().last_error = Some(format!("{name}: {e}"));
-            return resp(500);
-        }
-    };
+    let tmp = Part(parent.join(format!(".{name}.{}.part", random_hex(8).unwrap_or_default())));
+    let written = match write_body(req.body_mut(), len, &tmp.0).await { Ok(()) => std::fs::rename(&tmp.0, local), e => e };
+    if let Err(e) = written {
+        shared.stats.lock().unwrap().entry(project_root.to_path_buf()).or_default().last_error = Some(format!("{name}: {e}"));
+        return resp(500);
+    }
     let session = name.to_ascii_lowercase().ends_with(".zip");
     let now = now_iso();
     {
         let mut stats = shared.stats.lock().unwrap();
         let s = stats.entry(project_root.to_path_buf()).or_default();
-        s.files += 1; s.bytes += n; s.last_upload = Some(now.clone());
+        s.files += 1; s.bytes += len; s.last_upload = Some(now.clone());
         *shared.last_upload_at.lock().unwrap() = Some(Instant::now());
         if session { s.sessions += 1; }
     }
@@ -353,8 +383,9 @@ fn put(shared: &Shared, req: &mut tiny_http::Request, project_root: &Path, token
 // ── Running server ───────────────────────────────────────────────────────
 
 pub(crate) struct Running {
-    server: Arc<tiny_http::Server>,
-    dispatch: Option<std::thread::JoinHandle<()>>,
+    /// Dropping it ends the server.
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
     shared: Arc<Shared>,
     url: String,
     host: String,
@@ -368,17 +399,65 @@ pub struct DropState(pub(crate) Mutex<Option<Running>>);
 
 impl Drop for Running {
     fn drop(&mut self) {
-        self.server.unblock();
-        if let Some(t) = self.dispatch.take() { let _ = t.join(); }
+        self.stop = None;
+        // afterwards the port is free
+        if let Some(t) = self.thread.take() { let _ = t.join(); }
+    }
+}
+
+/// Accept connections until `stop` ends, then drop all that are open.
+async fn serve(listener: tokio::net::TcpListener, shared: Arc<Shared>, mut stop: tokio::sync::oneshot::Receiver<()>) {
+    let slots = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
+    let open: Arc<Mutex<HashMap<IpAddr, usize>>> = Default::default();
+    loop {
+        let accept = async {
+            let Ok(slot) = slots.clone().acquire_owned().await else { std::future::pending().await };
+            (slot, listener.accept().await)
+        };
+        let (slot, (stream, client)) = tokio::select! {
+            _ = &mut stop => return,
+            (slot, c) = accept => match c {
+                Ok(c) => (slot, c),
+                // e.g. too many open files: it passes
+                Err(_) => { tokio::time::sleep(Duration::from_millis(100)).await; continue }
+            },
+        };
+        let Some(place) = Place::take(&open, client) else { continue };
+        let shared = shared.clone();
+        tokio::spawn(async move {
+            let (_slot, _place) = (slot, place);
+            let ip = client.ip();
+            let service = hyper::service::service_fn(move |req| handle(shared.clone(), ip, req));
+            let _ = hyper::server::conn::http1::Builder::new().timer(hyper_util::rt::TokioTimer::new()).header_read_timeout(HEAD_TIMEOUT)
+                .keep_alive(false).serve_connection(hyper_util::rt::TokioIo::new(stream), service).await;
+        });
+    }
+}
+
+/// One of the connections an address may have; free again when dropped.
+struct Place(Arc<Mutex<HashMap<IpAddr, usize>>>, IpAddr);
+impl Place {
+    fn take(open: &Arc<Mutex<HashMap<IpAddr, usize>>>, client: SocketAddr) -> Option<Self> {
+        let mut o = open.lock().unwrap();
+        let n = o.entry(client.ip()).or_default();
+        if *n >= MAX_PER_ADDRESS { return None; }
+        *n += 1;
+        Some(Self(open.clone(), client.ip()))
+    }
+}
+impl Drop for Place {
+    fn drop(&mut self) {
+        let mut o = self.0.lock().unwrap();
+        if let Some(n) = o.get_mut(&self.1) { *n -= 1; if *n == 0 { o.remove(&self.1); } }
     }
 }
 
 /// Start the one server of the app on `host:port` for `projects` (their invites are loaded).
 fn start_server(projects: &[PathBuf], host: &str, port: u16, on_session: Option<mpsc::Sender<PathBuf>>) -> Result<Running, String> {
-    let server = Arc::new(tiny_http::Server::http((host, port)).map_err(|e| {
+    let listener = std::net::TcpListener::bind((host, port)).map_err(|e| {
         format!("Could not open {host}:{port}: {e}. Another program may use the port; try another one.")
-    })?);
-    let port = server.server_addr().to_ip().map_or(port, |a| a.port());
+    })?;
+    let port = listener.local_addr().map_or(port, |a| a.port());
     let mut map = HashMap::new();
     for root in projects {
         if !root.is_dir() { continue; }   // project moved or on a disk that is not attached
@@ -395,16 +474,18 @@ fn start_server(projects: &[PathBuf], host: &str, port: u16, on_session: Option<
         on_session: Mutex::new(on_session),
         last_upload_at: Mutex::new(None),
     });
-    let (srv, sh) = (server.clone(), shared.clone());
-    let dispatch = std::thread::Builder::new().name("drop-server".into()).spawn(move || {
-        for req in srv.incoming_requests() {
-            let sh = sh.clone();
-            // One thread per request: a phone's long upload must not hold the others.
-            let _ = std::thread::Builder::new().name("drop-req".into()).spawn(move || handle(&sh, req));
-        }
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).thread_name("drop-server").enable_all().build().map_err(|e| e.to_string())?;
+    let listener = { let _in = rt.enter(); tokio::net::TcpListener::from_std(listener).map_err(|e| e.to_string())? };
+    let sh = shared.clone();
+    // A thread of its own ends the runtime: callers may be in one themselves.
+    let thread = std::thread::Builder::new().name("drop-server".into()).spawn(move || {
+        rt.block_on(serve(listener, sh, stopped));
+        rt.shutdown_timeout(Duration::from_secs(5));
     }).map_err(|e| e.to_string())?;
     let url_host = if host.contains(':') { format!("[{host}]") } else { host.to_string() };
-    Ok(Running { url: format!("http://{url_host}:{port}/{SLUG}/"), host: host.to_string(), port, server, dispatch: Some(dispatch), shared, started: Instant::now() })
+    Ok(Running { url: format!("http://{url_host}:{port}/{SLUG}/"), host: host.to_string(), port, stop: Some(stop), thread: Some(thread), shared, started: Instant::now() })
 }
 
 impl Running {
@@ -908,6 +989,62 @@ mod tests {
         assert_eq!(code, 413);
         assert!(!root.join(UPLOADS_DIR).join("t1/big.zip").exists());
         drop(r);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// What anyone in the network can send without an invite.
+    #[test]
+    fn strangers_cannot_stop_the_receiver() {
+        use std::io::{Read, Write};
+        let root = tmp_project("strangers");
+        add_token(&root, "t1", "s");
+        let r = start_server(&[root.clone()], "127.0.0.1", 0, None).unwrap();
+        let connect = |length: &str| {
+            let mut c = std::net::TcpStream::connect(("127.0.0.1", r.port)).unwrap();
+            c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            // one too many is closed at once
+            let _ = write!(c, "PUT /birdnet-live/x.zip HTTP/1.1\r\nHost: x\r\nContent-Length: {length}\r\n\r\n");
+            c
+        };
+        // a length no memory has room for
+        let mut c = connect("900000000000000");
+        c.write_all(&[0; 100]).unwrap();
+        c.shutdown(std::net::Shutdown::Write).unwrap();
+        let _ = c.read(&mut [0; 12]);
+        drop(c);
+        // many that announce a body and never send it
+        let mut held: Vec<_> = (0..200).map(|_| connect("5000000")).collect();
+        let put = |from: [u8; 4]| tauri::async_runtime::block_on(async { reqwest::Client::builder().local_address(IpAddr::from(from)).build().unwrap()
+            .put(format!("{}BirdNET_Live_x.zip", r.url)).timeout(Duration::from_secs(5)).basic_auth("t1", Some("s")).body(vec![1u8; 10])
+            .send().await.map(|x| x.status().as_u16()).ok() });
+        assert_eq!(held.last_mut().unwrap().read(&mut [0; 12]).unwrap_or(0), 0, "one address has only so many connections");
+        #[cfg(target_os = "linux")]   // elsewhere 127.0.0.2 is not ours
+        assert_eq!(put([127, 0, 0, 2]), Some(201), "a phone still gets through");
+        drop(held);
+        let free = (0..50).find_map(|_| { std::thread::sleep(Duration::from_millis(100)); put([127, 0, 0, 1]) });
+        assert!(free.is_some(), "and when they are gone, from there as well");
+        drop(r);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn stopping_in_the_middle_of_an_upload_leaves_nothing_behind() {
+        use std::io::Write;
+        let root = tmp_project("stop");
+        add_token(&root, "t1", "s");
+        let r = start_server(&[root.clone()], "127.0.0.1", 0, None).unwrap();
+        let mut c = std::net::TcpStream::connect(("127.0.0.1", r.port)).unwrap();
+        write!(c, "PUT /birdnet-live/x.zip HTTP/1.1\r\nHost: x\r\nAuthorization: Basic dDE6cw==\r\nContent-Length: 1000000\r\n\r\n").unwrap();
+        c.write_all(&[7; 500_000]).unwrap();
+        let dir = root.join(UPLOADS_DIR).join("t1");
+        let files = || std::fs::read_dir(&dir).map_or(0, |d| d.count());
+        for _ in 0..50 { if files() == 1 { break; } std::thread::sleep(Duration::from_millis(50)); }
+        assert_eq!((files(), r.shared.uploading.load(Ordering::SeqCst)), (1, 1));
+        let (port, shared, t) = (r.port, r.shared.clone(), Instant::now());
+        drop(r);
+        assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+        assert_eq!((files(), shared.uploading.load(Ordering::SeqCst)), (0, 0));
+        drop(start_server(&[root.clone()], "127.0.0.1", port, None).expect("the port is free"));
         std::fs::remove_dir_all(&root).unwrap();
     }
 
