@@ -94,6 +94,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 - **Lite: side columns** lost 2 to 3 px on every start.
+- **Lite: dialogs in Browse** are no longer covered by the map.
 - **Rejected in Review, accepted in Annotate**: a rejected window next to open
   ones of the same species was joined with them and could be accepted along with
   them. It now stands on its own there.
