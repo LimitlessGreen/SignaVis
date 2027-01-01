@@ -97,14 +97,16 @@ export function quantile(s: number[], q: number): number {
     return s[i] + (p - i) * ((s[i + 1] ?? s[i]) - s[i]);
 }
 
-export interface Summary { n: number; mean: number; sd: number; min: number; q1: number; median: number; q3: number; max: number }
+export interface Summary { n: number; mean: number; sd: number; min: number; q1: number; median: number; q3: number; max: number; /** Last values within 1.5 IQR of the middle half. */ low: number; high: number }
 
 export function summary(values: (number | null)[]): Summary | null {
     const s = values.filter((v): v is number => typeof v === 'number' && Number.isFinite(v)).sort((a, b) => a - b);
     if (!s.length) return null;
     const mean = s.reduce((a, b) => a + b, 0) / s.length;
     const sd = s.length > 1 ? Math.sqrt(s.reduce((a, b) => a + (b - mean) ** 2, 0) / (s.length - 1)) : NaN;
-    return { n: s.length, mean, sd, min: s[0], q1: quantile(s, 0.25), median: quantile(s, 0.5), q3: quantile(s, 0.75), max: s[s.length - 1] };
+    const q1 = quantile(s, 0.25), q3 = quantile(s, 0.75), reach = 1.5 * (q3 - q1);
+    return { n: s.length, mean, sd, min: s[0], q1, median: quantile(s, 0.5), q3, max: s[s.length - 1],
+        low: Math.min(q1, s.find((v) => v >= q1 - reach) ?? q1), high: Math.max(q3, s.reduce((m, v) => (v <= q3 + reach ? v : m), q3)) };
 }
 
 /** Classes with their calls, most first. */

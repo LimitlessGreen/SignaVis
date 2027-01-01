@@ -536,6 +536,13 @@ pub async fn catalog_map_detections(state: tauri::State<'_, CatalogState>, proje
 }
 
 #[tauri::command]
+pub async fn catalog_track_detections(state: tauri::State<'_, CatalogState>, project_root: String, track_id: i64, filter: Filter, min_score: f64, limit: usize)
+    -> Result<aw_catalog::geo::TrackDetections, String> {
+    let cat = state.get(&project_root)?;
+    blocking(move || aw_catalog::geo::track_detections(&*cat.lock().map_err(err)?, track_id, &filter, min_score, limit).map_err(err)).await
+}
+
+#[tauri::command]
 pub async fn catalog_detection_grid(state: tauri::State<'_, CatalogState>, project_root: String, filter: Filter, min_score: f64,
                                     class: Option<String>, cell_deg: f64) -> Result<aw_catalog::geo::DetectionGrid, String> {
     let cat = state.get(&project_root)?;
@@ -641,6 +648,13 @@ pub async fn catalog_ids_for_paths(state: tauri::State<'_, CatalogState>, projec
 pub async fn catalog_match_files(state: tauri::State<'_, CatalogState>, project_root: String, files: Vec<String>) -> Result<Vec<Option<i64>>, String> {
     let cat = state.get(&project_root)?;
     blocking(move || aw_catalog::match_files(&*cat.lock().map_err(err)?, &files).map_err(err)).await
+}
+
+/// Time, name and polarity of every label of these recordings (is a row of a table there already?).
+#[tauri::command]
+pub async fn catalog_label_keys(state: tauri::State<'_, CatalogState>, project_root: String, ids: Vec<i64>) -> Result<Vec<aw_catalog::labels::LabelKey>, String> {
+    let cat = state.get(&project_root)?;
+    blocking(move || aw_catalog::labels::keys(&*cat.lock().map_err(err)?, &ids).map_err(err)).await
 }
 
 /// Remove a run and its detections (labels stay).
@@ -762,13 +776,13 @@ pub async fn review_open_ids(state: tauri::State<'_, CatalogState>, project_root
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct DetInfo { tile: rv::Tile, class: String, run_uid: String, review: Option<String> }
+pub struct DetInfo { tile: rv::Tile, class: String, run_id: i64, run_uid: String, review: Option<String> }
 
 #[tauri::command]
 pub async fn review_detections(state: tauri::State<'_, CatalogState>, project_root: String, ids: Vec<i64>) -> Result<Vec<DetInfo>, String> {
     let cat = state.get(&project_root)?;
     blocking(move || Ok(rv::by_ids(&*cat.lock().map_err(err)?, &ids, &machine_name()).map_err(err)?
-        .into_iter().map(|d| DetInfo { tile: d.tile, class: d.class, run_uid: d.run_uid, review: d.review }).collect())).await
+        .into_iter().map(|d| DetInfo { tile: d.tile, class: d.class, run_id: d.run_id, run_uid: d.run_uid, review: d.review }).collect())).await
 }
 
 /// Spectrogram tiles of detections (file found through the catalog; window padded by `pad_s`).

@@ -61,30 +61,49 @@ const NAMES = ['manual id', 'species', 'scientific name', 'scientificname', 'lat
 /** Known columns that mean nothing for a label (measurements are taken again from the audio). */
 const IGNORED = ['begin date', 'begin clock time', 'end clock time', 'end date', 'date', 'time', 'date 12', 'time 12', 'hour', 'hour 12', 'outdir', 'out file', 'out file fs', 'out file zc', 'label id', 'set', 'site', 'week', 'lat', 'lon', 'latitude', 'longitude', 'sensitivity', 'min conf', 'overlap', 'species list', 'model', 'device', 'files', 'organid', 'userid', 'orgid', 'nvid', 'review orgid', 'review userid'];
 
+/** Columns of numbers that were measured (most name their unit) or only number the rows. */
+const isMeasured = (title: string, key: string) => /[[(].*[\])]/.test(title)
+    || /\b(freq|frequency|time|power|energy|entropy|amp|amplitude|samples?|delta|bandwidth|bw|dur|duration|length|start|end|snr|rms|q[13]|peak|pfc|slope|hz|khz|db)\b/.test(key)
+    || /^(#|nr|no|n|number|index|id|row|selec)?$/.test(key);
+
 /** Split a line of delimited text; quotes as in CSV. */
-export function splitLine(line: string, sep: string): string[] {
-    if (!line.includes('"')) return line.split(sep).map((x) => x.trim());
+export const splitLine = (line: string, sep: string): string[] => split(line, sep).cells;
+
+/** `open`: the last cell has a quote that does not end in this line; `odd`: text goes on behind a closing quote. */
+function split(line: string, sep: string): { cells: string[]; open: boolean; odd: boolean } {
+    if (!line.includes('"')) return { cells: line.split(sep).map((x) => x.trim()), open: false, odd: false };
     const out: string[] = [];
-    let cur = '', quoted = false;
+    let cur = '', quoted = false, closed = false, odd = false;
     for (let i = 0; i < line.length; i++) {
         const c = line[i];
-        if (quoted) { if (c !== '"') cur += c; else if (line[i + 1] === '"') { cur += '"'; i++; } else quoted = false; }
-        else if (c === '"' && !cur.trim()) { quoted = true; cur = ''; }
-        else if (c === sep) { out.push(cur.trim()); cur = ''; }
-        else cur += c;
+        if (quoted) { if (c !== '"') cur += c; else if (line[i + 1] === '"') { cur += '"'; i++; } else { quoted = false; closed = true; } }
+        else if (c === '"' && !cur.trim() && !closed) { quoted = true; cur = ''; }
+        else if (c === sep) { out.push(cur.trim()); cur = ''; closed = false; }
+        else { cur += c; if (closed && c.trim()) odd = true; }
     }
     out.push(cur.trim());
-    return out;
+    return { cells: out, open: quoted, odd };
 }
 
-/** Records of a text; a quoted cell may go over several lines. */
-function records(text: string): string[] {
-    const out: string[] = [];
-    for (const l of text.replace(/^﻿/, '').split(/\r\n|\n|\r/)) {
-        const last = out.length - 1;
-        if (last >= 0 && (out[last].split('"').length - 1) % 2 && out[0].includes(',')) out[last] += `\n${l}`; else out.push(l);
+const sepOf = (head: string) => (head.includes('\t') ? '\t' : head.split(';').length > head.split(',').length ? ';' : ',');
+
+/** Most lines of one quoted cell. */
+const MOST = 200;
+/** Lines under the head, in cells; a quoted cell may go over several lines. */
+function records(lines: string[], sep: string, width: number): string[][] {
+    const out: string[][] = [];
+    for (let i = 0; i < lines.length; i++) {
+        let r = split(lines[i], sep);
+        // a single quote mark in a remark is no open cell: then the line stays as it is
+        for (let k = i + 1, text = lines[i]; r.open && k < lines.length && k <= i + MOST; k++) {
+            const more = split(text += `\n${lines[k]}`, sep);
+            if (more.cells.length > width) break;
+            if (more.odd) break;
+            if (!more.open) { r = more; i = k; }
+        }
+        if (r.cells.some(Boolean)) out.push(r.cells);
     }
-    return out.filter((l) => l.trim());
+    return out;
 }
 
 /** Name of the audio file a table belongs to, by its own name ("x.Table.1.selections.txt" → "x"). */
@@ -113,11 +132,11 @@ function audacity(lines: string[]): CallTable | null {
 
 /** Read a table; null when it is none of these. */
 export function readCallTable(text: string): CallTable | null {
-    const lines = records(text);
-    if (!lines.length) return null;
-    const first = lines[0];
-    if (/^\s*-?[\d.]+\t-?[\d.]+/.test(first)) return audacity(lines);
-    const sep = first.includes('\t') ? '\t' : (first.split(';').length > first.split(',').length ? ';' : ',');
+    const lines = text.replace(/^﻿/, '').split(/\r\n|\n|\r/), at0 = lines.findIndex((l) => l.trim());
+    if (at0 < 0) return null;
+    const first = lines[at0];
+    if (/^\s*-?[\d.]+\t-?[\d.]+/.test(first)) return audacity(lines.filter((l) => l.trim()));
+    const sep = sepOf(first);
     const head = splitLine(first, sep), keys = head.map(norm);
     const col: Record<string, number> = {};
     for (const [k, titles] of Object.entries(TITLES)) {
@@ -133,7 +152,7 @@ export function readCallTable(text: string): CallTable | null {
 
     const comma = sep === ';';
     const num = (v: string | undefined) => { const s = (v ?? '').trim(); const x = Number(comma ? s.replace(',', '.') : s); return s && Number.isFinite(x) ? x : null; };
-    const body = lines.slice(1).map((l) => splitLine(l, sep));
+    const body = records(lines.slice(at0 + 1), sep, head.length);
     const at = (c: string[], k: string) => (k in col ? c[col[k]] ?? '' : '');
 
     // Raven writes a line per view: one of them is enough
@@ -142,7 +161,7 @@ export function readCallTable(text: string): CallTable | null {
     if (views) for (const c of body) { const id = at(c, 'selection'), v = at(c, 'view'); if (!seen.has(id) || (/spectrogram/i.test(v) && !/spectrogram/i.test(seen.get(id)!))) seen.set(id, v); }
 
     // Kaleidoscope gives bat frequencies in kHz
-    const highest = 'f1' in col ? Math.max(0, ...body.map((c) => num(at(c, 'f1')) ?? 0)) : 0;
+    const highest = 'f1' in col ? body.reduce((m, c) => Math.max(m, num(at(c, 'f1')) ?? 0), 0) : 0;
     const khz = highest > 0 && (kaleidoscope && highest < 500 || /khz/i.test(head[col.f1] ?? '')) ? 1000 : 1;
 
     // a table that names only the first channel says nothing (programs write it for mono too)
@@ -175,9 +194,12 @@ export function readCallTable(text: string): CallTable | null {
     // columns with text in them
     const used = new Set(Object.values(col)), textual = (t: string) => rows.some((r) => { const v = r.cells[t]; return v && Number.isNaN(Number(v)); });
     const known = head.filter((_, i) => NAMES.includes(keys[i])).sort((a, b) => NAMES.indexOf(norm(a)) - NAMES.indexOf(norm(b))).filter((t) => rows.some((r) => r.cells[t]));
-    const other = head.filter((t, i) => t && !used.has(i) && !NAMES.includes(keys[i]) && !IGNORED.includes(keys[i]) && textual(t));
-    const nameColumns = [...known, ...other];
-    return { format, rows, skipped, nameColumns, extraColumns: other };
+    // a second column for the file says nothing new
+    const own = head.filter((t, i) => t && !used.has(i) && !NAMES.includes(keys[i]) && !IGNORED.includes(keys[i]) && !TITLES.file.includes(keys[i]) && !TITLES.path.includes(keys[i]));
+    const other = own.filter(textual);
+    // ratings and counts are fields too, measurements are not
+    const numbers = kaleidoscope ? [] : own.filter((t) => !isMeasured(t, norm(t)) && !textual(t) && rows.some((r) => r.cells[t]));
+    return { format, rows, skipped, nameColumns: [...known, ...other], extraColumns: head.filter((t) => other.includes(t) || numbers.includes(t)) };
 }
 
 /** Name of a row: the chosen column, else the next one that has something. */

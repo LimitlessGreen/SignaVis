@@ -61,14 +61,18 @@ export function contour(energy: ArrayLike<number>, freq: ArrayLike<number>, dt: 
 
     // flattest stretch of a fifth of the loud frames, without a gap in it when there is one
     const n = Math.max(3, Math.round(at.length / 5));
+    // sums up to each frame (place, place², frequency, place × frequency): a long label has thousands of stretches
+    const X = [0], XX = [0], Y = [0], XY = [0];
+    f.forEach((v, k) => { const x = at[k], y = v - f[0]; X.push(X[k] + x); XX.push(XX[k] + x * x); Y.push(Y[k] + y); XY.push(XY[k] + x * y); });
     let charFreq = 0, charSlope = 0, best = Infinity;
     for (const gaps of [false, true]) {
         for (let i = 0; i + n <= at.length; i++) {
             if (!gaps && at[i + n - 1] - at[i] !== n - 1) continue;
-            let sx = 0, sy = 0, sxx = 0, sxy = 0;
-            for (let k = i; k < i + n; k++) { const x = (at[k] - at[i]) * dt; sx += x; sy += f[k]; sxx += x * x; sxy += x * f[k]; }
-            const slope = (n * sxy - sx * sy) / (n * sxx - sx * sx);
-            if (Math.abs(slope) < best) { best = Math.abs(slope); charSlope = slope; charFreq = sy / n; }
+            const j = i + n, x0 = at[i], x = X[j] - X[i], sy = Y[j] - Y[i];
+            // places counted from the first frame of the stretch
+            const sx = x - n * x0, sxx = XX[j] - XX[i] - 2 * x0 * x + n * x0 * x0, sxy = XY[j] - XY[i] - x0 * sy;
+            const slope = (n * sxy - sx * sy) / (n * sxx - sx * sx) / dt;
+            if (Math.abs(slope) < best) { best = Math.abs(slope); charSlope = slope; charFreq = f[0] + sy / n; }
         }
         if (best < Infinity) break;
     }

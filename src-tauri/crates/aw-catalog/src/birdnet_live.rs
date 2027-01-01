@@ -30,6 +30,8 @@ use std::path::{Path, PathBuf};
 
 pub const REGISTRATION_FOLDER: &str = ".birdnet-live";
 const FLAT_SEP: &str = "__";
+/// Largest registration read, fetched or accepted (the app writes a few hundred bytes).
+pub const MAX_REGISTRATION: u64 = 64 << 10;
 const AUDIO_EXT: [&str; 8] = ["flac", "wav", "mp3", "ogg", "opus", "m4a", "aac", "mp4"];
 
 /// Detections of BirdNET Live have no frequency band.
@@ -68,6 +70,8 @@ pub struct SourceScan {
     pub registrations: Vec<Registration>,
     /// Older copies of the same session file (File Drop keeps them as `name (2).zip`), skipped.
     pub older_copies: usize,
+    /// Registrations left out, with the reason.
+    pub skipped: Vec<(String, String)>,
 }
 
 fn is_device_code(s: &str) -> bool { s.len() == 8 && s.bytes().all(|b| b.is_ascii_hexdigit()) }
@@ -107,6 +111,23 @@ pub fn parse_registration(text: &str, fallback_code: &str) -> Option<Registratio
     })
 }
 
+/// Device code of a registration path (`.birdnet-live/<code>.json` or `.birdnet-live__<code>.json`); None = no registration.
+pub fn registration_code(rel_path: &str) -> Option<&str> {
+    let (dir, file) = rel_path.rsplit_once('/').unwrap_or(("", rel_path));
+    let stem = file.strip_suffix(".json")?;
+    if dir.rsplit('/').next() == Some(REGISTRATION_FOLDER) { return Some(stem); }
+    stem.strip_prefix(REGISTRATION_FOLDER)?.strip_prefix(FLAT_SEP)
+}
+
+/// Text of a registration file; Err = larger than one can be.
+fn read_registration(path: &Path) -> std::result::Result<Option<String>, String> {
+    let Ok(f) = std::fs::File::open(path) else { return Ok(None) };
+    let mut b = Vec::new();
+    if f.take(MAX_REGISTRATION + 1).read_to_end(&mut b).is_err() { return Ok(None); }
+    if b.len() as u64 > MAX_REGISTRATION { return Err(format!("too large for a registration (more than {} KB)", MAX_REGISTRATION >> 10)); }
+    Ok(String::from_utf8(b).ok())
+}
+
 fn mtime_ms(m: &std::fs::Metadata) -> i64 {
     m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as i64)
 }
@@ -132,15 +153,10 @@ pub fn scan_source(dir: &Path) -> Result<SourceScan> {
                 if depth < 3 { stack.push((e.path(), rel_path, depth + 1)); }
                 continue;
             }
-            // Registration: .birdnet-live/<code>.json or .birdnet-live__<code>.json
-            let reg_code = if rel.rsplit('/').next() == Some(REGISTRATION_FOLDER) {
-                name.strip_suffix(".json")
-            } else {
-                name.strip_prefix(&format!("{REGISTRATION_FOLDER}{FLAT_SEP}")).and_then(|n| n.strip_suffix(".json"))
-            };
-            if let Some(code) = reg_code {
-                if let Some(r) = std::fs::read_to_string(e.path()).ok().and_then(|t| parse_registration(&t, code)) {
-                    out.registrations.push(r);
+            if let Some(code) = registration_code(&rel_path) {
+                match read_registration(&e.path()) {
+                    Ok(t) => out.registrations.extend(t.and_then(|t| parse_registration(&t, code))),
+                    Err(why) => out.skipped.push((rel_path, why)),
                 }
                 continue;
             }
@@ -338,11 +354,6 @@ pub struct PlannedRec {
 #[derive(Debug, Default, PartialEq)]
 pub struct Plan { pub recs: Vec<PlannedRec>, pub unplaced: usize }
 
-/// The clip name carries the detection's localized common (or scientific) name.
-fn clip_matches(d: &SessionDet, species: &str) -> bool {
-    species.is_empty() || sanitize(&d.common) == species || sanitize(&d.scientific) == species
-}
-
 /// Place the session's detections in its audio files.
 /// - whole recording: at `beginTimeSec`, one analysis window long;
 /// - clips: one window per clip after the clip padding; clips and detections of a species are paired
@@ -362,6 +373,15 @@ pub fn plan(s: &Session, prefix: &str, entries: &[String]) -> Plan {
         if let AudioRole::Clip(_, sp) = r { *m.entry(sp.clone()).or_default() += 1; }
         m
     });
+    // A clip name carries the detection's localized common (or scientific) name: detections by both.
+    let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
+    if !clips_of.is_empty() {
+        for &i in &placeable {
+            let (common, scientific) = (sanitize(&s.detections[i].common), sanitize(&s.detections[i].scientific));
+            if scientific != common { by_name.entry(scientific).or_default().push(i); }
+            by_name.entry(common).or_default().push(i);
+        }
+    }
     let mut nth: HashMap<String, usize> = HashMap::new();
     for (entry, role) in audio {
         let mut rec = PlannedRec { entry, role: role.clone(), start_ms: Some(s.start_ms), dets: Vec::new() };
@@ -376,7 +396,7 @@ pub fn plan(s: &Session, prefix: &str, entries: &[String]) -> Plan {
             AudioRole::Clip(_, species) => {
                 // Only detections with a clip have one, and the export does not say which. As many clips
                 // as detections of the species: they pair in order. Otherwise any pairing is a guess.
-                let cand: Vec<usize> = placeable.iter().copied().filter(|&i| clip_matches(&s.detections[i], species)).collect();
+                let cand: &[usize] = if species.is_empty() { &placeable } else { by_name.get(species).map_or(&[], Vec::as_slice) };
                 let k = *nth.entry(species.clone()).and_modify(|n| *n += 1).or_insert(0usize);
                 if clips_of.get(species) == Some(&cand.len()) && !placed[cand[k]] {
                     let i = cand[k];
@@ -509,7 +529,7 @@ fn read_entry(zip: &mut zip::ZipArchive<std::fs::File>, name: &str) -> Option<St
 /// the source of the imported sessions.
 pub fn import_source(cat: &mut Catalog, source: &Path, managed_dir: &Path, root_name: &str, machine: &str, kind: crate::sources::Kind) -> Result<ImportReport> {
     let scanned = scan_source(source)?;
-    let mut rep = ImportReport { older_copies: scanned.older_copies, ..Default::default() };
+    let mut rep = ImportReport { older_copies: scanned.older_copies, failed: scanned.skipped, ..Default::default() };
     let regs: HashMap<&str, &Registration> = scanned.registrations.iter().map(|r| (r.device_code.as_str(), r)).collect();
     std::fs::create_dir_all(managed_dir)?;
     let root_id = cat.add_root(root_name, "managed", machine, &managed_dir.to_string_lossy())?;
@@ -762,6 +782,62 @@ mod tests {
         // one clip for two blackbirds: which one is unknown, so neither is claimed
         let p = plan(&s, P, &[format!("{P}_clip_001_Eurasian_Blackbird.flac")]);
         assert_eq!((p.recs[0].dets.len(), p.recs[0].start_ms, p.unplaced), (0, None, 3));
+    }
+
+    #[test]
+    fn plan_clips_by_either_name() {
+        let d = |common: &str, scientific: &str| SessionDet { common: common.into(), scientific: scientific.into(), ..Default::default() };
+        // "Merle" is the common name of one and (oddly) the scientific name of another: both are candidates, in order.
+        let s = Session { window_s: 3.0, detections: vec![d("Merle", "Turdus merula"), d("X", "Merle"), d("Same", "Same")], ..Default::default() };
+        let names = |v: &[&str]| v.iter().map(|n| format!("p_clip_{n}.wav")).collect::<Vec<_>>();
+        let of = |p: &Plan| p.recs.iter().map(|r| r.dets.iter().map(|d| d.0).collect::<Vec<_>>()).collect::<Vec<_>>();
+        assert_eq!(of(&plan(&s, "p", &names(&["001_Merle", "002_Merle"]))), vec![vec![0], vec![1]]);
+        assert_eq!(of(&plan(&s, "p", &names(&["001_Turdus_merula", "002_Same"]))), vec![vec![0], vec![2]], "one detection per name, once");
+        assert_eq!(of(&plan(&s, "p", &names(&["001_Other", "002_Merle"]))), vec![Vec::<usize>::new(), vec![]], "unknown name; too few clips");
+        assert_eq!(of(&plan(&s, "p", &names(&["001", "002", "003"]))), vec![vec![0], vec![1], vec![2]], "no name: all of them");
+    }
+
+    /// The import holds the catalog while it plans: clips × detections would be minutes here.
+    #[test]
+    fn plan_of_a_long_session_is_quick() {
+        let n = 20_000;
+        let det = SessionDet { common: "Common  Chiffchaff".into(), scientific: "Phylloscopus collybita".into(), ..Default::default() };
+        let s = Session { window_s: 3.0, detections: vec![det; n], ..Default::default() };
+        let names: Vec<String> = (0..n).map(|i| format!("p_clip_{i}_Common_Chiffchaff.wav")).collect();
+        let t = std::time::Instant::now();
+        let p = plan(&s, "p", &names);
+        assert_eq!((p.recs.len(), p.unplaced), (n, 0));
+        assert!(t.elapsed().as_secs() < 10, "{:?}", t.elapsed());
+    }
+
+    #[test]
+    fn an_oversized_registration_is_reported_and_skipped() {
+        let src = src_dir("bigreg");
+        std::fs::create_dir_all(src.join(REGISTRATION_FOLDER)).unwrap();
+        let reg = |pad: usize| format!(r#"{{"participant":"A","x":"{}"}}"#, "x".repeat(pad));
+        let over = MAX_REGISTRATION as usize;
+        std::fs::write(src.join(REGISTRATION_FOLDER).join("1a2b3c4d.json"), reg(over)).unwrap();
+        std::fs::write(src.join(format!("{REGISTRATION_FOLDER}{FLAT_SEP}5a2b3c4d.json")), reg(over)).unwrap();
+        std::fs::write(src.join(REGISTRATION_FOLDER).join("9a2b3c4d.json"), reg(100)).unwrap();
+        write_zip(&src.join(format!("9a2b3c4d__{P}.zip")), &[(&format!("{P}.json"), JSON.as_bytes()), (&format!("{P}.wav"), &wav(200))]);
+        let s = scan_source(&src).unwrap();
+        assert_eq!(s.registrations.iter().map(|r| r.device_code.as_str()).collect::<Vec<_>>(), ["9a2b3c4d"]);
+        let mut cat = Catalog::open_in_memory().unwrap();
+        let rep = import_source(&mut cat, &src, &src.parent().unwrap().join("m"), "r", "m", crate::sources::Kind::Folder).unwrap();
+        assert_eq!(rep.sessions, 1, "valid sessions still come in");
+        let mut failed: Vec<&str> = rep.failed.iter().map(|f| f.0.as_str()).collect();
+        failed.sort_unstable();
+        assert_eq!(failed, [".birdnet-live/1a2b3c4d.json", ".birdnet-live__5a2b3c4d.json"]);
+        let _ = std::fs::remove_dir_all(src.parent().unwrap());
+    }
+
+    #[test]
+    fn registration_names() {
+        assert_eq!(registration_code(".birdnet-live/1a2b3c4d.json"), Some("1a2b3c4d"));
+        assert_eq!(registration_code("t1/.birdnet-live/1a2b3c4d.json"), Some("1a2b3c4d"));
+        assert_eq!(registration_code(".birdnet-live__1a2b3c4d.json"), Some("1a2b3c4d"));
+        assert_eq!(registration_code("1a2b3c4d/settings.json"), None);
+        assert_eq!(registration_code(".birdnet-live/notes.txt"), None);
     }
 
     #[test]

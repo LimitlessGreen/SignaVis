@@ -73,6 +73,7 @@ import { createAboutPanel } from '../../ui/panels/about-panel.ts';
 import { ExplorePanel } from '../../ui/panels/explore-panel.ts';
 import { showContextMenu } from '../../ui/components/context-menu/context-menu.ts';
 import { showUndoToast } from '../../ui/components/toast/undo-toast.ts';
+import { ReviewUndo } from '../review-undo.ts';
 import { resolveRecordingContext, formatCoords, CONTEXT_SOURCE_TEXT } from '../../app/recording-context.ts';
 import { RecordingContextBlock } from '../../ui/panels/recording-context-block.ts';
 import {
@@ -1597,8 +1598,7 @@ async function openProject() {
     onOpenFolder: () => chooseProjectFolder(),
     onReopenRecent: () => reopenRecentFolder(),
     onUseBrowserProject: async () => {
-      await projectAutosaver?.flush();
-      await spaces?.flush();
+      await flushPage();
       lsSet(PROJECT_LOCATION_KEY, 'browser');
       window.location.reload();
     },
@@ -1691,7 +1691,7 @@ async function migrateBirdnetSets() {
     await appAlert(`Moving the BirdNET results failed: ${e?.message || e}`, { title: 'Move BirdNET results' });
     return;
   }
-  await spaces?.flush?.();
+  await flushPage();
   window.location.reload();
 }
 
@@ -1737,11 +1737,10 @@ async function refreshRunsFromCatalog(only = null) {
   const isRun = (l) => String(l?.setId || '').startsWith('run:');
   entries.forEach((entry, i) => {
     const run = fresh[i];
-    if (!run) return;
-    if (!state.labelSets.has(run.set.id)) state.labelSets.set(run.set.id, run.set);
+    if (run && !state.labelSets.has(run.set.id)) state.labelSets.set(run.set.id, run.set);
     const list = labelsOf(entry);
-    if (list.some((l) => l.setId === run.set.id)) return;   // already the shown run
-    setLabelsOf(entry, [...list.filter((l) => !isRun(l)), ...run.labels]);
+    if (run ? list.some((l) => l.setId === run.set.id) : !list.some(isRun)) return;   // already the shown run, or none
+    setLabelsOf(entry, [...list.filter((l) => !isRun(l)), ...(run?.labels ?? [])]);
   });
   syncToPlayer();
   relocalizeAllLabels();
@@ -1840,7 +1839,7 @@ async function chooseProjectFolder(preset = null) {
     if (isLite() && nFiles && !takeOver) { try { sessionStorage.setItem(NEW_FOLDER_KEY, store.rootPath); } catch { /* the empty Browse offers it as well */ } }
   }
   await rememberFolder(handle);
-  await spaces?.flush();
+  await flushPage();
   lsSet(PROJECT_LOCATION_KEY, 'folder');
   window.location.reload();
 }
@@ -1919,12 +1918,18 @@ async function keepFileInProjectFolder(entry, file) {
   }
 }
 
+/** Before the page goes: store Review decisions still waiting, then the project and the panel layouts. */
+async function flushPage() {
+  await _reviewView?.drain();
+  await projectAutosaver?.flush();
+  await spaces?.flush();
+}
+
 async function reopenRecentFolder() {
   if (!recentFolderHandle) return;
   const perm = await ensurePermission(recentFolderHandle, { request: true });
   if (perm !== 'granted') return;
-  await projectAutosaver?.flush();
-  await spaces?.flush();
+  await flushPage();
   lsSet(PROJECT_LOCATION_KEY, 'folder');
   window.location.reload();
 }
@@ -2488,6 +2493,8 @@ function ensureOwnSource(preferredId = null) {
 ensureOwnSource(); // UI not ready yet — skip syncToPlayer
 setActiveSet(OWN_SOURCE_ID);
 
+/** Pages Analyse, Soundscape and Deliver (app/lite/workbench.ts). */
+let workbench = null;
 /**
  * Switch the player to a different RecordingEntry.
  * Saves current labels, loads the new entry's audio, restores its labels.
@@ -2498,7 +2505,7 @@ async function activateRecordingEntry(entry) {
   const epoch = ++_activations;
   const outdated = () => epoch !== _activations;
   player._state?.dropPendingLoad?.();
-  closeHome();
+  leaveHome();
   xcProgressDone();   // of a download this one overtakes
   closeSimilarReview();
   try { groupReview.close(); } catch { /* before the overview exists */ }
@@ -2526,6 +2533,7 @@ async function activateRecordingEntry(entry) {
 
   // 3. Mark new entry as active
   recordingManager.setActive(entry.id);
+  workbench?.recordingChanged();   // what was found in the one before must not be kept in this one
 
   // 4. Load audio
   let _audioFailed = false;
@@ -2755,6 +2763,7 @@ async function prepareRecordingLoad() {
 
 /** After the new recording is active: drop the one it replaces. */
 function finishRecordingLoad(prep) {
+  leaveHome();
   if (prep?.replace && recordingManager.getById(prep.replace.id)) removeRecordingWithUndo(prep.replace);
 }
 
@@ -4200,6 +4209,7 @@ embedMapHost.className = 'space-fill';
 let mountLibraryPanel = () => {};
 /** Spaces: a library part's panel (map, stats) became visible. */
 let libraryPartShown = (_part) => {};
+let libraryQuiet = () => {};
 /** Spaces: the new-dataset dialog of the library (view bar "Save as dataset"). */
 let librarySaveAsDataset = () => {};
 /** Open a catalog row in Annotate (Ctrl K recordings); set where the library lives. */
@@ -4225,6 +4235,8 @@ let openSelectedRow = async () => {};
 /** Current row when Annotate was left: a different one afterwards was selected on purpose. */
 let _rowWhenLeft;
 let _spaceShown = null;
+/** Start screen of Lite, once it was shown. */
+let _home = null;
 const currentRowId = () => catalogView?.rows[catalogView.current]?.id ?? null;
 let _embedMapOpened = false;
 /** Store size the hosted map was last loaded for (null: not read yet). */
@@ -4331,8 +4343,11 @@ function addFoundLabels(finds, origin) {
   scheduleProjectAutosave();
   const ids = new Set(labels.map((l) => l.id)), entry = recordingManager.activeId;
   showUndoToast(`${labels.length} label${labels.length === 1 ? '' : 's'} added`, () => {
-    if (recordingManager.activeId !== entry) return;
-    labelStore.remove((l) => ids.has(l.id));
+    if (recordingManager.activeId === entry) labelStore.remove((l) => ids.has(l.id));
+    else {
+      const e = recordingManager.getById(entry);
+      if (e) recordingManager.update(entry, { annotations: (e.annotations || []).filter((l) => !ids.has(l.id)) });
+    }
     syncToPlayer();
     scheduleProjectAutosave();
   });
@@ -4376,6 +4391,7 @@ if (isLite()) {
   let libView = null;
   const closeLibrary = () => { libView?.dispose(); libView?.el.remove(); libView = null; void refreshLibraryPanel(); };
   libraryPartShown = (part) => libView?.partShown(part);
+  libraryQuiet = () => libView?.quiet();
   librarySaveAsDataset = () => libView?.saveAsDataset();
   libraryOpenRow = async (row) => {
     const root = libRoot();
@@ -6060,8 +6076,9 @@ function liteRecentAdd(item) {
   saveRecent(_lsLite, addRecent(loadRecent(_lsLite), item));
   liteRecentSync();
 }
-async function openLiteRecent(index) {
-  const item = loadRecent(_lsLite)[index];
+/** `which`: an entry, or its place in the list as the menus number it. */
+async function openLiteRecent(which) {
+  const item = typeof which === 'object' ? which : loadRecent(_lsLite)[which];
   if (!item) return;
   if (item.kind === 'folder') {
     await chooseProjectFolder({ kind: 'native', name: item.name, path: item.path });
@@ -6077,8 +6094,7 @@ async function openLiteRecent(index) {
   await loadLocalAudioFile(file, { filePath: item.path });
 }
 async function useDefaultProject() {
-  await projectAutosaver?.flush();
-  await spaces?.flush();
+  await flushPage();
   lsSet(PROJECT_LOCATION_KEY, 'browser');
   window.location.reload();
 }
@@ -6227,7 +6243,6 @@ AGPL-3.0 · github.com/LimitlessGreen/SignaVis`, { title: 'About SignaVis Lite' 
 }
 
 // ── Lite: start screen (nothing open yet, or Project ▾ › Start screen) ──
-let _home = null;
 async function openHome({ closable = false } = {}) {
   if (!spaces) return;
   if (!_home) {
@@ -6244,7 +6259,7 @@ async function openHome({ closable = false } = {}) {
     _home = new HomeScreen({
       version: window.__SIGNAVIS_LITE__?.version || SIGNAVIS_VERSION,
       recent: () => loadRecent(_lsLite),
-      openRecent: (i) => void openLiteRecent(i),
+      openRecent: (item) => void openLiteRecent(item),
       act: (id) => act[id]?.(),
       onClose: closeHome,
     });
@@ -6253,6 +6268,12 @@ async function openHome({ closable = false } = {}) {
   document.body.classList.add('lite-home');
   setKeyTarget(() => {});
   _home.show({ closable });
+}
+/** A recording is open now: from the start screen to it. */
+function leaveHome() {
+  if (!_home?.isOpen) return;
+  closeHome();
+  void spaces?.show('annotate');
 }
 function closeHome() {
   if (!_home?.isOpen) return;
@@ -6290,7 +6311,7 @@ async function installLiteSpaces() {
   workbench = new Workbench({
     view: () => catalogView, invoke, prefs, name: (cls) => localizeSpeciesName(cls, cls) || detectionClassName(cls) || cls, clips: clipPlayer,
     open: (recordingId, t0, t1) => void openFromReview({ recordingId, t0, t1 }), save: (name, text, mime) => saveFile(text, name, mime),
-    flush: async () => projectAutosaver?.flush(), reveal: (id) => void spaces?.reveal(id), status: (t) => { selectionMeta.textContent = t; }, player, addLabels: addFoundLabels,
+    flush: async () => { if (!await saveEdits()) throw new Error(UNSAVED); }, reveal: (id) => void spaces?.reveal(id), status: (t) => { selectionMeta.textContent = t; }, player, addLabels: addFoundLabels,
     openRow: () => { const id = openCatalogRowId(); return id == null ? null : { id, name: (recordingManager.getActive()?.path || fileLabel.textContent || '').split('/').pop().trim() }; },
     selectedLabel: () => state.labels.find((l) => l.id === player._activeLabelId) || null,
     openName: () => (recordingManager.activeId ? recordingManager.getActive()?.filename || 'recording' : null),
@@ -6399,6 +6420,7 @@ async function installLiteSpaces() {
         if (_spaceShown === 'annotate' && id !== 'annotate') _rowWhenLeft = currentRowId();
         _spaceShown = id;
         void _clips?.then((c) => c.stop());
+        if (id !== 'browse') libraryQuiet();
         // the hidden editor must not play, label or change recordings: the shown space has the keys
         setKeyTarget(id === 'annotate' ? null : id === 'review' ? (e) => _reviewView?.onKey(e)
           : id === 'browse' ? (e) => { if (e.target === document.body) browseKey(e); } : (e) => workbench.onKey(id, e));
@@ -6455,6 +6477,10 @@ function reviewSpace() {
     const root = () => catalogView.projectRoot;
     const f = () => catalogView.filter || {};
     const name = (cls) => localizeSpeciesName(cls, cls) || cls;
+    const queries = (root, filter) => ({
+      tiles: (runId, cls, band, offset, limit) => invoke('review_tiles', { projectRoot: root(), filter: filter(), runId, class: cls, band, offset, limit }),
+      openIds: (runId, cls, band) => invoke('review_open_ids', { projectRoot: root(), filter: filter(), runId, class: cls, band }),
+    });
     _reviewView = new ReviewView({
       root,
       runs: () => invoke('review_runs', { projectRoot: root(), filter: f() }),
@@ -6462,13 +6488,13 @@ function reviewSpace() {
       deleteRun: (id, label) => void workbench?.deleteRun(id, label),
       running: () => _birdnetProgress,
       species: (runId, minScore) => invoke('review_species', { projectRoot: root(), filter: f(), runId, minScore }),
-      tiles: (runId, cls, band, offset, limit) => invoke('review_tiles', { projectRoot: root(), filter: f(), runId, class: cls, band, offset, limit }),
+      ...queries(root, f),
+      frozen: () => { const [r, filter] = [root(), structuredClone(f())]; return queries(() => r, () => filter); },
       histogram: (runId, cls, bins) => invoke('review_histogram', { projectRoot: root(), filter: f(), runId, class: cls, bins }),
       sample: (runId, cls, band, n, seed) => invoke('review_sample', { projectRoot: root(), filter: f(), runId, class: cls, band, n, seed }),
-      openIds: (runId, cls, band) => invoke('review_open_ids', { projectRoot: root(), filter: f(), runId, class: cls, band }),
       images: (ids, pads, maxHz) => invoke('review_tile_images', { projectRoot: root(), ids, pads, spec: { w: 240, h: 80, maxHz } }),
       decide: (dets, d, note) => decideInReview(logic, invoke, dets, d, note),
-      undo: undoInReview,
+      undo: () => reviewUndo.undo(),
       askName: async (o) => (await import('../../ui/panels/looks-dialogs.ts')).openNameAsk({ ...o, display: name, search: (w) => createGeoAwareSpeciesSearch({ getSuggestions, ...w }) }),
       move: moveInReview,
       together: togetherInReview,
@@ -6500,50 +6526,61 @@ async function checkReviewAvailable() {
   } catch (e) { console.warn('[review] runs', e); }
 }
 
-/** Review decisions of this session, newest last: Ctrl+Z in Review takes them back one by one. */
-const _reviewUndo = [];
-async function undoInReview() {
-  let step;
-  do step = _reviewUndo.pop(); while (step?.done);   // done: already undone from its toast
-  await step?.run();
-  return !!step;
+const UNSAVED = 'Changes in the editor could not be saved. Solve that first, then try again.';
+/** Save the edits of the editor; false when that fails (an edit made meanwhile is saved too). */
+async function saveEdits() {
+  for (let i = 0; i < 3; i++) {
+    await projectAutosaver?.flush();
+    if (!projectAutosaver?.hasUnsavedChanges) return true;
+  }
+  return false;
+}
+
+/** Edits in the editor are stored first: reading the catalog again would put its older labels over them. */
+async function editorStored(otherwise) {
+  if (await saveEdits()) return true;
+  await appAlert(`Changes in the editor could not be saved, so ${otherwise}. Solve that first, then try again.`, { title: 'Review' });
+  return false;
+}
+
+/** Review decisions of this session: Ctrl+Z in Review takes them back one by one. */
+const reviewUndo = new ReviewUndo({
+  ready: () => editorStored('nothing was undone'),
+  refresh: async () => { await reloadProjectRecordings(); await _reviewView?.reload(); },
+});
+
+/** Undo from a toast: in line with the decisions still being stored. */
+function undoFromToast(step) {
+  const run = () => step.run();
+  void (_reviewView ? _reviewView.serial(run) : run())
+    .catch((e) => appAlert(`Could not undo: ${e?.message || e}`, { title: 'Review' }));
 }
 
 /** Changes made by `change` as one step: Ctrl+Z and the toast take them all back, last first. */
-async function togetherInReview(change, what) {
-  const before = new Set(_reviewUndo);
-  try { await change(); } finally {
-    const steps = _reviewUndo.filter((s) => !before.has(s));
-    if (steps.length) {
-      _reviewUndo.splice(-steps.length);
-      const step = { done: false, run: async () => {
-        if (step.done) return;
-        step.done = true;
-        for (const s of steps.reverse()) await s.run();
-      } };
-      _reviewUndo.push(step);
-      showUndoToast(what, step.run);
-    }
-  }
-}
+const togetherInReview = (change, what) => reviewUndo.together(change, (step) => showUndoToast(what, () => undoFromToast(step)));
 
-/** Name a group of a run or move detections to another one, with undo. */
+/** Name a group of a run or move detections to another one, labels made from them with it; with undo. null = refused. */
 async function moveInReview(runId, which, to) {
   const { catalogApi } = await import('../../infrastructure/tauri/catalogApi.ts');
   const root = catalogView?.projectRoot;
-  if (!root) return 0;
+  if (!root || !await editorStored('nothing was renamed')) return null;
+  const [{ invoke }, { planRename }] = await Promise.all([import('@tauri-apps/api/core'), import('../review-logic.ts')]);
   const before = await catalogApi.moveClass(root, runId, which, to);
   if (!before.length) return 0;
-  const step = { done: false, run: async () => {
-    if (step.done) return;
-    step.done = true;
+  const back = async () => {
     const by = new Map();
     for (const [id, cls] of before) { if (!by.has(cls)) by.set(cls, []); by.get(cls).push(id); }
     for (const [cls, ids] of by) await catalogApi.moveClass(root, runId, { ids }, cls);
-    await _reviewView?.refresh();
-  } };
-  _reviewUndo.push(step);
-  showUndoToast(`${before.length} call${before.length === 1 ? '' : 's'} → ${localizeSpeciesName(to, to) || to}`, step.run);
+  };
+  const apply = (p) => (p.add.length ? invoke('catalog_review_apply', { projectRoot: root, setUid: 'own', setName: 'Mine', remove: p.remove, add: p.add, reviews: [] }) : null);
+  let plan;
+  try {
+    plan = planRename(before, await invoke('catalog_labels_for_detections', { projectRoot: root, ids: before.map(([id]) => id) }), to, localizeSpeciesName(to, to) || to);
+    await apply(plan);
+  } catch (e) { await back(); throw e; }   // never the find alone
+  const step = reviewUndo.add(before.map(([id]) => id), async () => { await apply(plan.undo); await back(); }, runId);
+  showUndoToast(`${before.length} call${before.length === 1 ? '' : 's'} → ${localizeSpeciesName(to, to) || to}`, () => undoFromToast(step));
+  await reloadProjectRecordings();   // suggestions in the editor carry the name too
   catalogView?.catalogChanged?.();
   return before.length;
 }
@@ -6552,12 +6589,7 @@ async function moveInReview(runId, which, to) {
 async function decideInReview(logic, invoke, dets, d, note) {
   const root = catalogView?.projectRoot;
   if (!root || !dets.length) return 0;
-  await projectAutosaver?.flush();   // edits in the editor go first; the reload below starts from them
-  if (projectAutosaver?.hasUnsavedChanges) {
-    // the reload would put the catalog's older labels over them
-    await appAlert('Changes in the editor could not be saved, so nothing was decided. Solve that first, then try again.', { title: 'Review' });
-    return 0;
-  }
+  if (!await editorStored('nothing was decided')) return 0;
   const info = await invoke('review_detections', { projectRoot: root, ids: dets.map((x) => x.id) });
   const recOf = new Map(info.map((x) => [x.tile.id, x.tile.recordingId]));
   const reviewOf = new Map(info.map((x) => [x.tile.id, x.review ?? null]));
@@ -6575,16 +6607,8 @@ async function decideInReview(logic, invoke, dets, d, note) {
   await reloadProjectRecordings();
   const n = full.length;
   const what = { accepted: 'Accepted', rejected: 'Rejected', unsure: 'Marked unsure', open: 'Reopened' }[d];
-  const step = { done: false, run: async () => {
-    if (step.done) return;
-    step.done = true;
-    await apply(plan.undo);
-    await reloadProjectRecordings();
-    await _reviewView?.reload();
-  } };
-  _reviewUndo.push(step);
-  if (_reviewUndo.length > 100) _reviewUndo.shift();
-  showUndoToast(`${what} ${n} suggestion${n === 1 ? '' : 's'}`, step.run);
+  const step = reviewUndo.add(full.map((x) => x.id), () => apply(plan.undo), info[0]?.runId ?? null);
+  showUndoToast(`${what} ${n} suggestion${n === 1 ? '' : 's'}`, () => undoFromToast(step));
   catalogView?.catalogChanged?.();
   return touched.length;
 }
@@ -6602,8 +6626,7 @@ async function writeCatalogLabels(add, what) {
   const { invoke } = await import('@tauri-apps/api/core');
   const root = catalogView?.projectRoot;
   if (!root) return;
-  await projectAutosaver?.flush();
-  if (projectAutosaver?.hasUnsavedChanges) throw new Error('Changes in the editor could not be saved, so nothing was imported. Solve that first, then try again.');
+  if (!await saveEdits()) throw new Error(UNSAVED);
   const change = async (rows, remove) => {
     await invoke('catalog_review_apply', { projectRoot: root, setUid: 'own', setName: 'Mine', remove, add: rows, reviews: [] });
     await reloadProjectRecordings();
@@ -6613,14 +6636,18 @@ async function writeCatalogLabels(add, what) {
   };
   await change(add, []);
   selectionMeta.textContent = what;
-  showUndoToast(what, () => void projectAutosaver?.flush().then(() => change([], add.map(([, r]) => r.uid))));
+  showUndoToast(what, () => void (async () => {
+    if (await editorStored('nothing was undone')) await change([], add.map(([, r]) => r.uid));
+  })().catch((e) => appAlert(`Could not undo: ${e?.message || e}`, { title: 'Import' })));
 }
 
 /** A run came or went: facets, suggestions in the editor, Review and the pages that offer runs. */
-function runsChangedInCatalog() {
+function runsChangedInCatalog(deleted = null) {
   catalogView?.catalogChanged();
   void catalogView?.reload();
-  void refreshRunsFromCatalog();
+  if (deleted != null) reviewUndo.forgetRun(deleted);
+  // labels made from a deleted run no longer name its finds: the editor takes them anew
+  void (deleted != null ? reloadProjectRecordings() : refreshRunsFromCatalog());
   void checkReviewAvailable().then(() => _reviewView?.refresh());
 }
 
@@ -6644,8 +6671,7 @@ async function reloadProjectRecordings() {
     const list = labelsOf(entry);
     const others = list.filter((l) => !isOwnLabel(l) && !isRun(l));
     // own labels the catalog does not hold (file not known to it) stay as they are
-    const next = [...others, ...(got.own ?? list.filter(isOwnLabel)), ...(got.run ? got.run.labels : list.filter(isRun))];
-    setLabelsOf(entry, next);
+    setLabelsOf(entry, [...others, ...(got.own ?? list.filter(isOwnLabel)), ...(got.run?.labels ?? [])]);
   });
   syncToPlayer();
   relocalizeAllLabels();
@@ -6797,6 +6823,7 @@ async function installTopMenus(shell) {
     'reset-layout': async () => {
       if (!await appConfirm('Put every panel of this project back where it started? Labels and saved datasets stay; a filter that is not saved as a dataset is cleared.',
         { title: 'Reset panel layout', okLabel: 'Reset layout' })) return;
+      await _reviewView?.drain();
       await shell.resetLayouts();
       window.location.reload();
     },
@@ -6867,8 +6894,6 @@ async function installTopMenus(shell) {
 
 // ── Lite: task queue ("Run BirdNET on view", phase 4) ──
 let runBirdnetOnView = null;
-/** Pages Analyse, Soundscape and Deliver (app/lite/workbench.ts). */
-let workbench = null;
 const WORKBENCH_SPACES = ['analyse', 'soundscape', 'deliver'];
 let _birdnetProgress = null;   // "BirdNET 34 / 160" while a run goes on
 let jobsAnchor = null;       // top-bar button the Tasks chip goes before
@@ -7061,7 +7086,7 @@ async function installCommandPalette(shell, beforeEl, menus) {
         return;
       }
       if (kind === 'cat') { void libraryOpenRow(catalogRows.get(Number(arg))); return; }
-      if (kind === 'space') { void shell.show(arg); return; }
+      if (kind === 'space') { void shell.go(arg); return; }
       if (kind === 'panel') { void shell.reveal(arg); return; }
       if (kind === 'project') { menus.projectActions[arg]?.(menus.menuAt()); return; }
       if (kind === 'settings') { menus.settingsActions[arg]?.(menus.menuAt()); return; }
@@ -7966,6 +7991,7 @@ async function installLiteWindow() {
   updateTitle();
   // Closing: save what is pending first; if that fails, ask before losing it.
   await win.onCloseRequested(async (event) => {
+    await _reviewView?.drain();
     await spaces?.flush();
     if (!projectAutosaver || projectAutosaver.readOnly) return;
     await projectAutosaver.flush({ force: true });
@@ -7975,7 +8001,10 @@ async function installLiteWindow() {
 
 Close anyway and lose them?`,
       { title: 'Unsaved changes', okLabel: 'Close without saving', cancelLabel: 'Keep open' });
-    if (!close) event.preventDefault();
+    if (close) return;
+    event.preventDefault();
+    // It may have been Quit: closing the window later is not.
+    void import('@tauri-apps/api/core').then(({ invoke }) => invoke('quit_cancelled')).catch(() => {});
   });
 }
 

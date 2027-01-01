@@ -23,6 +23,7 @@ export interface ClipPlayerOptions {
 
 export const CHUNK_S = 20;
 const KEEP = 16;           // decoded excerpts kept (tiles: ~0.3 MB each)
+const AHEAD = 2;           // excerpts sounding or waiting: the next one is ready in time, an hour is not in memory
 const MAX_BOOST = 10;      // +20 dB: distant calls become audible, noise-only clips do not blare
 const TARGET_PEAK = 0.7;
 
@@ -46,7 +47,8 @@ const peakOf = (b: AudioBuffer) => {
     return p;
 };
 
-interface Playing { gen: number; h: ClipHandlers; nodes: AudioBufferSourceNode[]; spans: { at: number; t0: number; dur: number }[]; raf: number }
+interface Span { at: number; t0: number; dur: number }
+interface Playing { gen: number; h: ClipHandlers; nodes: AudioBufferSourceNode[]; spans: Span[]; raf: number }
 
 export class ClipPlayer {
     #o: ClipPlayerOptions;
@@ -96,8 +98,14 @@ export class ClipPlayer {
         const vol = ctx.createGain();
         vol.gain.value = this.#o.volume?.() ?? 1;
         vol.connect(ctx.destination);
-        const schedule = async (i: number, at: number): Promise<void> => {
-            const buf = await this.#buffer(chunks[i]);
+        const fail = (e: any) => { if (live()) this.#end(p, { finished: false, error: String(e?.message ?? e) }); };
+        let i = 0, at = 0, loading = false, over = false;
+        /** Next excerpt, unless enough are waiting; an excerpt that has ended makes room for another. */
+        const more = async (): Promise<void> => {
+            if (loading || over || !live() || p.nodes.length >= AHEAD) return;
+            loading = true;
+            const chunk = chunks[i++];
+            const buf = await this.#buffer(chunk).finally(() => { loading = false; });
             if (!live()) return;
             const n = ctx.createBufferSource();
             n.buffer = buf;
@@ -106,24 +114,27 @@ export class ClipPlayer {
             n.connect(g); g.connect(vol);
             const start = Math.max(at, ctx.currentTime);   // late data: a gap instead of an overlap
             n.start(start);
+            at = start + buf.duration;
             p.nodes.push(n);
-            p.spans.push({ at: start, t0: chunks[i].t0, dur: buf.duration });
+            const span: Span = { at: start, t0: chunk.t0, dur: buf.duration };
+            p.spans.push(span);
             // a short excerpt means the file ended
-            const last = i === chunks.length - 1 || buf.duration < chunks[i].t1 - chunks[i].t0 - 0.1;
-            n.onended = () => { if (last && live()) this.#end(p, { finished: true }); };
-            if (!last) {
-                const next = i + 1;
-                this.#buffer(chunks[next]).then(() => { if (live()) return schedule(next, start + buf.duration); })
-                    .catch((e) => { if (live()) this.#end(p, { finished: false, error: String(e?.message ?? e) }); });
-            }
+            const last = i === chunks.length || buf.duration < chunk.t1 - chunk.t0 - 0.1;
+            over = last;
+            n.onended = () => {
+                if (!live()) return;
+                if (last) { this.#end(p, { finished: true }); return; }
+                n.disconnect(); g.disconnect();   // with them the decoded sound can go
+                p.nodes = p.nodes.filter((x) => x !== n);
+                if (p.spans[p.spans.length - 1] !== span) p.spans = p.spans.filter((x) => x.at > span.at);   // the playhead needs one
+                void more().catch(fail);
+            };
+            void more().catch(fail);
         };
         try {
             if (ctx.state === 'suspended') await ctx.resume();
-            await schedule(0, 0);
-        } catch (e: any) {
-            if (live()) this.#end(p, { finished: false, error: String(e?.message ?? e) });
-            return;
-        }
+            await more();
+        } catch (e: any) { fail(e); return; }
         if (live()) this.#tick(p);
     }
 

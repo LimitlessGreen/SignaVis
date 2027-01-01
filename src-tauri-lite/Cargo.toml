@@ -33,10 +33,15 @@ serde      = { version = "1", features = ["derive"] }
 serde_json = "1"
 walkdir    = "2"
 reqwest    = { version = "0.12", default-features = false, features = ["rustls-tls", "rustls-tls-native-roots"] }  # also authorities installed on the computer: institutes have their own
-tokio      = { version = "1", features = ["fs", "sync"] }
+tokio      = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 half       = "2"
 sha2       = "0.10"
+# MCP server, on this computer only.
 tiny_http  = "0.12"
+# Receiver for phones (drop_server.rs); already there through reqwest.
+hyper      = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
 getrandom  = "0.2"
 roxmltree  = "0.21"
 # Receiving BirdNET Live uploads: QR code of the join link, LAN addresses to offer.

@@ -16,7 +16,7 @@ export type SoundBy = 'time' | 'hour' | 'day' | 'month' | 'site';
 export interface IndexField { key: keyof Segment; label: string; unit: string; digits: number; hint: string; level?: boolean }
 
 export const INDEX_FIELDS: IndexField[] = [
-    { key: 'aci', label: 'Acoustic complexity (ACI)', unit: '', digits: 0, hint: 'How much the intensity changes from moment to moment: high with bird song, low with constant noise. Grows with the length of the piece.' },
+    { key: 'aci', label: 'Acoustic complexity (ACI)', unit: '', digits: 0, hint: 'How much the intensity changes from moment to moment: high with bird song, low with constant noise. Per minute of sound, so pieces of different length compare.' },
     { key: 'adi', label: 'Acoustic diversity (ADI)', unit: '', digits: 2, hint: 'Shannon diversity of the share of loud moments per 1 kHz band (0–10 kHz, −50 dB)' },
     { key: 'aei', label: 'Acoustic evenness (AEI)', unit: '', digits: 2, hint: 'Gini index of the same shares: low = all bands equally busy' },
     { key: 'bi', label: 'Bioacoustic index (BI)', unit: '', digits: 1, hint: 'Area of the mean spectrum above its minimum, 2–8 kHz' },
@@ -39,6 +39,17 @@ export function pieces(rows: SoundscapeRow[]): Piece[] {
 const iso = (ms: number) => new Date(ms).toISOString();
 export const clock = (ms: number | null) => (ms == null ? '' : `${iso(ms).slice(0, 10)} ${iso(ms).slice(11, 19)}`);
 
+/** Largest value of a long list (a view has more pieces than a call can take arguments). */
+const largest = (list: Piece[], of: (p: Piece) => number, least = 0) => list.reduce((m, p) => Math.max(m, of(p)), least);
+
+/** Order of two cells of the table; an index that could not be computed (silence) comes last in both directions. */
+export function compareCells(a: string | number | null, b: string | number | null, desc: boolean): number {
+    const none = (v: string | number | null) => v == null || v === '' || Number.isNaN(v);
+    if (none(a) || none(b)) return Number(none(a)) - Number(none(b));
+    const d = typeof a === 'number' && typeof b === 'number' ? a - b : String(a).localeCompare(String(b));
+    return desc ? -d : d;
+}
+
 export interface Group { key: string; label: string; pieces: Piece[] }
 
 /** Pieces in columns. By time: in order, `most` columns at most (gaps between recordings are left out). */
@@ -55,10 +66,10 @@ export function groups(list: Piece[], by: SoundBy, most: number): Group[] {
     if (by === 'hour') for (let i = 0; i < 24; i++) m.set(String(i).padStart(2, '0'), []);
     for (const p of list) {
         if (by !== 'site' && p.ms == null) continue;
-        const k = by === 'site' ? p.site || 'no site' : by === 'hour' ? iso(p.ms!).slice(11, 13) : iso(p.ms!).slice(0, by === 'day' ? 10 : 7);
+        const k = by === 'site' ? p.site : by === 'hour' ? iso(p.ms!).slice(11, 13) : iso(p.ms!).slice(0, by === 'day' ? 10 : 7);
         (m.get(k) ?? m.set(k, []).get(k)!).push(p);
     }
-    return [...m].sort((a, b) => a[0].localeCompare(b[0], 'en', { numeric: true })).map(([key, p]) => ({ key, label: by === 'day' ? key.slice(5) : key, pieces: p }));
+    return [...m].sort((a, b) => a[0].localeCompare(b[0], 'en', { numeric: true })).map(([key, p]) => ({ key, label: by === 'day' ? key.slice(5) : by === 'site' ? key || 'no site' : key, pieces: p }));
 }
 
 /** Labels under columns in time: clock within one day (seconds for pieces under a minute), day and clock within a week, else the day. */
@@ -85,17 +96,26 @@ export function indexOf(g: Group, f: IndexField, cal: number): number | null {
 
 export interface Picture { cols: number; bands: number; /** Hz at the top. */ top: number; data: Float32Array }
 
-/** Mean spectrum per group, bands × groups; recordings with a lower sample rate leave the top empty (NaN). */
+/**
+ * Mean spectrum per group, bands × groups; recordings with a lower sample rate leave the top empty (NaN).
+ * Their bands are narrower: a band of the picture gets the energy of all it covers, split where one ends in between.
+ */
 export function picture(gs: Group[], bands = 128): Picture {
-    const top = Math.max(1, ...gs.flatMap((g) => g.pieces.map((p) => p.nyquist)));
+    const top = largest(gs.flatMap((g) => g.pieces), (p) => p.nyquist, 1);
     const data = new Float32Array(gs.length * bands).fill(NaN);
     gs.forEach((g, x) => {
         const sum = new Float64Array(bands), n = new Uint32Array(bands);
         for (const p of g.pieces) {
-            const own = p.seg.ltsa.length;
-            for (let b = 0; b < bands; b++) {
-                const k = Math.floor((((b + 0.5) / bands) * top) / p.nyquist * own);
-                if (k < own && Number.isFinite(p.seg.ltsa[k])) { sum[b] += 10 ** (p.seg.ltsa[k] / 10); n[b]++; }
+            const own = p.seg.ltsa.length, per = (top / bands / p.nyquist) * own;   // own bands in one of the picture
+            for (let b = 0; b < bands && (b + 0.5) * per < own; b++) {
+                let e = 0, any = false;
+                for (let k = Math.floor(b * per + 1e-9); k < own && k < (b + 1) * per - 1e-9; k++) {
+                    const v = p.seg.ltsa[k];
+                    if (v == null || !Number.isFinite(v)) continue;
+                    e += 10 ** (v / 10) * (Math.min(k + 1, (b + 1) * per) - Math.max(k, b * per));
+                    any = true;
+                }
+                if (any) { sum[b] += e; n[b]++; }
             }
         }
         for (let b = 0; b < bands; b++) if (n[b]) data[x * bands + b] = 10 * Math.log10(sum[b] / n[b]);
@@ -136,7 +156,7 @@ export interface Thirds { labels: string[]; mean: (number | null)[]; l10: (numbe
 
 /** Third-octave spectrum of pieces: energy mean and the levels exceeded by 10 / 50 / 90 % of the pieces. */
 export function thirds(list: Piece[], cal: number): Thirds {
-    const n = Math.max(0, ...list.map((p) => p.seg.thirds.length));
+    const n = largest(list, (p) => p.seg.thirds.length);
     const out: Thirds = { labels: thirdLabels(n), mean: [], l10: [], l50: [], l90: [] };
     for (let b = 0; b < n; b++) {
         const v = list.map((p) => p.seg.thirds[b]).filter((x) => Number.isFinite(x)).sort((a, c) => a - c);
@@ -149,13 +169,13 @@ export function thirds(list: Piece[], cal: number): Thirds {
 
 /** Table of all pieces; `full` adds the third-octave levels. */
 export function soundscapeCsv(list: Piece[], cal: number, full: boolean): string {
-    const n = full ? Math.max(0, ...list.map((p) => p.seg.thirds.length)) : 0;
-    const r = (v: number, d: number) => (Number.isFinite(v) ? Number(v.toFixed(d)) : null);
+    const n = full ? largest(list, (p) => p.seg.thirds.length) : 0;
+    const r = (v: number | null, d: number, add = 0) => (v != null && Number.isFinite(v) ? Number((v + add).toFixed(d)) : null);
     const unit = cal ? 'dB' : 'dB FS';
     return csv([
         ['File', 'Site', 'Date and time', 'Start (s)', 'Length (s)', ...INDEX_FIELDS.map((f) => (f.level ? `${f.label} (${unit})` : f.label)), ...thirdLabels(n).map((l) => `${l} Hz (${unit})`)],
         ...list.map((p) => [p.path, p.site, clock(p.ms), r(p.seg.t0, 2), r(p.seg.seconds, 2),
-            ...INDEX_FIELDS.map((f) => r((p.seg[f.key] as number) + (f.level ? cal : 0), f.level ? 2 : 4)),
-            ...Array.from({ length: n }, (_, b) => (p.seg.thirds[b] == null ? null : r(p.seg.thirds[b] + cal, 1)))]),
+            ...INDEX_FIELDS.map((f) => r(p.seg[f.key] as number | null, f.level ? 2 : 4, f.level ? cal : 0)),
+            ...Array.from({ length: n }, (_, b) => r(p.seg.thirds[b] ?? null, 1, cal))]),
     ]);
 }

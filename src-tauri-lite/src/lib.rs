@@ -142,6 +142,7 @@ pub fn run() {
             launch::take_launch_requests,
             menu::set_recent_items,
             menu::menu_action,
+            menu::quit_cancelled,
             data_cache::prefetch_model,
             geo_grid::geo_grid,
             geo_grid::geo_grid_ep,
@@ -248,12 +249,14 @@ pub fn run() {
             catalog::catalog_track_line,
             catalog::catalog_track_profile,
             catalog::catalog_map_detections,
+            catalog::catalog_track_detections,
             catalog::catalog_detection_grid,
             catalog::catalog_delete_track,
             catalog::catalog_map,
             catalog::catalog_thumbs,
             catalog::catalog_ids_for_paths,
             catalog::catalog_match_files,
+            catalog::catalog_label_keys,
             catalog::catalog_import_run,
             catalog::catalog_delete_run,
             catalog::catalog_move_class,
@@ -340,9 +343,9 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building SignaVis Lite");
     app.run(|_handle, _event| {
-        // Last window closed while receiving in the background: keep running (tray).
+        // Last window closed while receiving in the background: keep running (tray), unless it was Quit.
         if let tauri::RunEvent::ExitRequested { code: None, api, .. } = &_event {
-            if receiver::keeps_app_alive(_handle) { api.prevent_exit(); }
+            if !menu::quitting() && receiver::keeps_app_alive(_handle) { api.prevent_exit(); }
         }
         // macOS hands files from Finder ("Open With") over as an event, not as arguments.
         #[cfg(target_os = "macos")]

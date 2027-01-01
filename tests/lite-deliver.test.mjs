@@ -24,7 +24,7 @@ test('the task holds only what applies to the kind', () => {
 });
 
 test('size follows rate, channels and bits', () => {
-    const p = { files: 1, calls: 1, recordings: 1, seconds: 10, channelSeconds: 20, samplesMono: 320_000, samples: 640_000, examples: [], classes: [] };
+    const p = { files: 1, calls: 1, recordings: 1, seconds: 10, unread: 0, channelSeconds: 20, samplesMono: 320_000, samples: 640_000, examples: [], classes: [] };
     assert.equal(exportBytes(D, p), 1_280_000);
     assert.equal(exportBytes({ ...D, mono: true, format: 'pcm24' }, p), 960_000);
     assert.equal(exportBytes({ ...D, sampleRate: 48_000, format: 'float32' }, p), 3_840_000);

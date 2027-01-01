@@ -6,6 +6,7 @@ export class FindsOverlay {
     #el = document.createElement('div');
     #raf = 0;
     #key = '';
+    #coords: unknown = null;
     #boxes: FindBox[] = [];
     #player: any;
 
@@ -24,9 +25,10 @@ export class FindsOverlay {
     #place() {
         const st = this.#player?._state, c = st?.coords, w = st?.d?.canvasWrapper as HTMLElement | null;
         if (!c || !w || !w.clientWidth) return;
-        const key = `${st.pixelsPerSecond}|${w.scrollLeft}|${w.clientWidth}|${c.canvasHeight}|${c.frequencyToPixelY(1000)}|${c.frequencyToPixelY(8000)}`;
-        if (key === this.#key && this.#el.isConnected) return;
-        this.#key = key;
+        // the player makes new coordinates whenever zoom, size or the frequency axis change
+        const key = `${st.pixelsPerSecond}|${w.scrollLeft}|${w.clientWidth}`;
+        if (c === this.#coords && key === this.#key && this.#el.isConnected) return;
+        this.#key = key; this.#coords = c;
         if (this.#el.parentElement !== w) w.append(this.#el);
         const a = w.scrollLeft - 50, b = w.scrollLeft + w.clientWidth + 50, H = c.canvasHeight;
         this.#el.replaceChildren(...this.#boxes.flatMap((f) => {

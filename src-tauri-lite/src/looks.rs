@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
-use crate::analysis::each;
+use crate::analysis::{each, room};
 use crate::jobs::Progress;
 
 /// Calls that found no group / no name.
@@ -87,7 +87,9 @@ fn looks_of(cat: &Arc<Mutex<Catalog>>, by: &ByRecording, scale: &Scale, floor: f
     let mut out: HashMap<i64, Vec<(Call, Look)>> = HashMap::new();
     let finished = each(cat, &ids, p, |id, path, cancel| {
         let mut l = Looker::default();
-        let whole = audio::duration(path).map_err(err)?.is_none_or(|d| d <= WHOLE_S);
+        let info = audio::info(path).map_err(err)?;
+        let whole = info.seconds.is_none_or(|d| d <= WHOLE_S);
+        let _room = whole.then(|| room(&info, info.seconds.unwrap_or(f64::INFINITY)));
         let all = if whole { Some(audio::read_mono(path, 0.0, f64::INFINITY).map_err(err)?) } else { None };
         let mut out = Vec::new();
         for c in &by[&id] {
@@ -121,9 +123,13 @@ fn enough(n: usize, what: &str) -> Result<(), String> {
 
 fn det(c: &Call, class: String, score: f64) -> runs::Det { runs::Det { t0: c.t0, t1: c.t1, f0: c.f0, f1: c.f1, class, score: (score * 1e4).round() / 1e4 } }
 
-/// Write a new run at once; every recording of the task counts as seen.
-fn keep(cat: &Arc<Mutex<Catalog>>, spec: &runs::RunSpec, ids: &[i64], mut dets: HashMap<i64, Vec<runs::Det>>) -> Result<(), String> {
+/// Write a new run at once; every recording of the task counts as seen. What the same task wrote
+/// before SignaVis was closed in the middle of it goes (`at` tells the tasks apart).
+fn keep(cat: &Arc<Mutex<Catalog>>, spec: &runs::RunSpec, at: i64, ids: &[i64], mut dets: HashMap<i64, Vec<runs::Det>>) -> Result<(), String> {
     let c = &mut *cat.lock().map_err(err)?;
+    let before = c.conn.prepare("SELECT id FROM run WHERE kind = ?1 AND model = ?2 AND json_valid(params_json) AND json_extract(params_json, '$.at') = ?3").map_err(err)?
+        .query_map((&spec.kind, &spec.model, at), |r| r.get(0)).map_err(err)?.collect::<Result<Vec<i64>, _>>().map_err(err)?;
+    for id in before { runs::delete_run(c, id).map_err(err)?; }
     let run = runs::ensure_run(c, spec).map_err(err)?;
     for id in ids { runs::store_results(c, run, *id, &dets.remove(id).unwrap_or_default()).map_err(err)?; }
     Ok(())
@@ -138,8 +144,6 @@ fn parallel<T: Sync, R: Send>(x: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
     })
 }
 
-fn now_ms() -> u128 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis()) }
-
 fn median(mut v: Vec<f64>) -> f64 { aw_analysis::percentile(&mut v, 0.5) }
 fn length_text(s: f64) -> String { if s < 0.1 { format!("{:.0} ms", s * 1000.0) } else if s < 10.0 { format!("{s:.1} s") } else { format!("{s:.0} s") } }
 
@@ -149,7 +153,7 @@ pub(crate) fn run_group(j: GroupJob, cat: &Arc<Mutex<Catalog>>, ids: &[i64], p: 
     p.skip(ids.len() - by.len());
     let scale = scale_of(by.values().flatten(), j.floor_hz);
     let Some(calls) = looks_of(cat, &by, &scale, j.floor_hz, p)? else { return Ok(false) };
-    let only: Vec<Look> = calls.iter().map(|c| c.1.clone()).collect();
+    let (calls, only): (Vec<Call>, Vec<Look>) = calls.into_iter().unzip();
     p.note("comparing the calls…");
     let Some(g) = looks::group(&only, j.cut, j.min_size, &p.cancel) else { return Ok(false) };
     // "Group 03 · 4.1 kHz · 0.3 s": tells the groups apart before they have a name
@@ -159,12 +163,13 @@ pub(crate) fn run_group(j: GroupJob, cat: &Arc<Mutex<Catalog>>, ids: &[i64], p: 
         format!("Group {:0digits$} · {:.1} kHz · {}", k + 1, of(|l| l.freq) / 1000.0, length_text(of(|l| l.seconds)))
     }).collect();
     let mut dets: HashMap<i64, Vec<runs::Det>> = HashMap::new();
-    for (i, (c, _)) in calls.iter().enumerate() {
+    for (i, c) in calls.iter().enumerate() {
         dets.entry(c.recording_id).or_default().push(det(c, g.group[i].map_or(UNGROUPED.into(), |k| names[k].clone()), g.score[i]));
     }
     let spec = runs::RunSpec { kind: "detector".into(), model: format!("Groups: {}", j.name.trim()), model_version: Some("1".into()),
-        params_json: serde_json::json!({ "groups": g.groups, "cut": j.cut, "minSize": j.min_size, "from": j.source, "at": now_ms() as u64 }).to_string() };
-    keep(cat, &spec, &by.keys().copied().collect::<Vec<_>>(), dets)?;
+        params_json: serde_json::json!({ "groups": g.groups, "cut": j.cut, "minSize": j.min_size, "from": j.source, "at": p.created }).to_string() };
+    if p.cancel.load(Ordering::SeqCst) { return Ok(false); }
+    keep(cat, &spec, p.created, &by.keys().copied().collect::<Vec<_>>(), dets)?;
     p.found(g.groups);
     Ok(true)
 }
@@ -195,8 +200,9 @@ pub(crate) fn run_name(j: NameJob, cat: &Arc<Mutex<Catalog>>, ids: &[i64], p: &m
     let checked: Vec<serde_json::Value> = looks::check(&examples, classes.len()).into_iter().zip(&classes).filter(|x| x.0.0 > 0)
         .map(|((n, right), c)| serde_json::json!([c, n, right])).collect();
     let spec = runs::RunSpec { kind: "classifier".into(), model: format!("By my labels: {}", j.name.trim()), model_version: Some("1".into()),
-        params_json: serde_json::json!({ "minScore": j.min_score, "from": j.source, "examples": examples.len(), "calls": calls.len(), "check": checked, "at": now_ms() as u64 }).to_string() };
-    keep(cat, &spec, &by.keys().copied().collect::<Vec<_>>(), dets)?;
+        params_json: serde_json::json!({ "minScore": j.min_score, "from": j.source, "examples": examples.len(), "calls": calls.len(), "check": checked, "at": p.created }).to_string() };
+    if p.cancel.load(Ordering::SeqCst) { return Ok(false); }
+    keep(cat, &spec, p.created, &by.keys().copied().collect::<Vec<_>>(), dets)?;
     p.found(named);
     Ok(true)
 }
@@ -252,6 +258,9 @@ mod tests {
         let g = GroupJob { name: "Energy".into(), source: source.clone(), floor_hz: 250.0, cut: 0.65, min_size: 3 };
         assert!(run_group(g.clone(), &cat, &ids, &mut p).unwrap());
         assert_eq!((p.event().detections, p.event().done), (2, 3));
+        // SignaVis was closed before the task was noted as done: once more, but one result
+        assert!(run_group(g.clone(), &cat, &ids, &mut Progress::silent(job, ids.len())).unwrap());
+        assert_eq!(runs::list_runs(&cat.lock().unwrap()).unwrap().iter().filter(|r| r.model == "Groups: Energy").count(), 1);
         let (calls, _) = result(&cat, "Groups: Energy");
         assert_eq!(calls.len(), 21);
         let of = |up: bool| calls.iter().filter(|c| (((c.t0 / 2.0) as usize) % 2 == 0) == up).map(|c| c.class.clone()).collect::<HashSet<_>>();

@@ -21,7 +21,7 @@
 
 import { TAG_PRESETS } from './label-table.ts';
 import { formatMeasure, freshMeasure } from '../../domain/callMeasurements.ts';
-import { ANNOTA_FIELDS, PROP_FIELDS, cycleYN, formatAnnotaValue, isoDay, ownFieldKeys, toYN, type AnnotaField, type PropField } from '../../domain/labelFields.ts';
+import { ANNOTA_FIELDS, PROP_FIELDS, cycleYN, formatAnnotaValue, isoDay, MAX_OWN_FIELDS, ownFieldKeys, toYN, type AnnotaField, type PropField } from '../../domain/labelFields.ts';
 import { showContextMenu } from '../components/context-menu/context-menu.ts';
 import { LABEL_EXPORT_FORMATS, type LabelExportColumn, type LabelExportFormat } from '../../infrastructure/export/labelTableFormats.ts';
 import { createEditableSelect } from '../components/editable-select/editable-select.ts';
@@ -730,6 +730,8 @@ export class LabelGrid {
     const key = (await appPrompt('Name of the field, e.g. “Behaviour” or “Quality note”. It gets a column here, a row in Properties and a column in exported tables.', '', { title: 'Add a field', okLabel: 'Add' }))?.trim();
     if (!key) return;
     if (!ownFieldKeys([], [key]).length || this.cols.some((c) => c.title.toLowerCase() === key.toLowerCase())) { this.opts.onNotice?.(`There is a column “${key}” already`); return; }
+    if (key === '__proto__') { this.opts.onNotice?.(`“${key}” cannot be the name of a field`); return; }   // no object can hold it
+    if (ownFieldKeys(this.labels.filter((l) => !this.opts.isLocked(l)), this.prefs.own).length >= MAX_OWN_FIELDS) { this.opts.onNotice?.(`At most ${MAX_OWN_FIELDS} own fields: remove one first`); return; }
     this.prefs.own = [...this.prefs.own, key];
     savePrefs(this.prefs, this.storeKey);
     this.syncOwnColumns();
@@ -739,13 +741,14 @@ export class LabelGrid {
   /** Forget an own field that no label uses. */
   private removeOwnField(key: string) {
     this.prefs.own = this.prefs.own.filter((k) => k !== key);
+    if (this.prefs.sortKey === `own:${key}`) { this.prefs.sortKey = 'start'; this.prefs.sortDir = 1; }
     savePrefs(this.prefs, this.storeKey);
-    if (this.prefs.sortKey === `own:${key}`) this.prefs.sortKey = 'start';
     this.cancelEdit();
     this.cursor = null;
     this.cols = COLUMNS;
     this.syncOwnColumns();
     this.applyColumns();
+    this.recompute();
   }
 
   private applyColumns() {

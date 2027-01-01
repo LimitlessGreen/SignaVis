@@ -21,6 +21,22 @@ export const BIRDNET_DEFAULTS: BirdnetParams = { minConfidence: 0.25, overlap: 0
 /** Number with thin spaces between the thousands. */
 export const n = (x: number) => x.toLocaleString('en-US').replace(/,/g, ' ');
 
+/** Tasks that have not ended, so a page knows of its own although another one runs before it. */
+export class OpenJobs {
+    #open = new Map<string, JobEvent>();
+    /** Returns whether the task has ended. */
+    take(e: JobEvent): boolean {
+        const key = `${e.projectRoot}|${e.jobId}`, ended = ['done', 'failed', 'cancelled'].includes(e.status);
+        if (ended) this.#open.delete(key); else this.#open.set(key, e);
+        return ended;
+    }
+    /** The task of these kinds that runs, else the one that waits first. */
+    of(projectRoot: string, ...kinds: string[]): JobEvent | null {
+        const mine = [...this.#open.values()].filter((e) => e.projectRoot === projectRoot && kinds.includes(e.kind || 'birdnet'));
+        return mine.find((e) => e.status === 'running') ?? mine[0] ?? null;
+    }
+}
+
 /** What each kind of task is called, and what it makes. */
 const KINDS: Record<string, { name: string; verb: string; one?: string; many?: string; skipped?: string }> = {
     scan: { name: 'Reading folder', verb: 'read' },

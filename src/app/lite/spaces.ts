@@ -14,7 +14,7 @@ import type { DockviewApi, IContentRenderer } from 'dockview-core';
 import '../../styles/vendor/dockview.css';
 import {
     closedPanels, isVisible, layoutUsable, missingPanels, parseSpacesState, stringifySpacesState,
-    type SpaceDef, type SpacesState, type StoredSpace, GAP, sideWidths, withGaps } from './spaces-state.ts';
+    type SpaceDef, type SpacesState, type StoredSpace, GAP, samePanels, sideWidths, withGaps } from './spaces-state.ts';
 
 export interface PanelDef {
     id: string;
@@ -64,6 +64,8 @@ interface SpaceRuntime {
     hiddenSides?: Map<string, 'left' | 'right'>;
     /** Widths of the side columns before a narrow window shrank them. */
     wanted?: Map<string, number>;
+    /** Widths of the side columns when they were last visible (group ids repeat from space to space). */
+    widths: Map<string, number>;
     /** Panels whose groups fold once the space is shown with a size. */
     foldPending?: string[];
     /** A layout is being put in: the changes it causes are not the user's. */
@@ -121,12 +123,9 @@ export class SpacesShell {
             tab.dataset.space = def.id;
             tab.innerHTML = `${def.icon}<span></span>`;
             tab.querySelector('span')!.textContent = def.title;
-            tab.addEventListener('click', () => {
-                const from = this.#state.active;
-                void this.show(def.id).then(() => { if (from !== def.id) this.#o.onTab?.(def.id); });
-            });
+            tab.addEventListener('click', () => void this.go(def.id));
             this.#tabs.appendChild(tab);
-            this.#spaces.set(def.id, { def, el, tab, api: null, folded: new Map() });
+            this.#spaces.set(def.id, { def, el, tab, api: null, folded: new Map(), widths: new Map() });
         }
         if (o.bar) this.el.prepend(o.bar);
         o.replace.replaceWith(this.el);
@@ -194,6 +193,13 @@ export class SpacesShell {
         s.available = true;
         this.#syncTabs();
         this.#scheduleSave();
+    }
+
+    /** The user goes to a space (tab, key, menu, search): what is selected comes along (`onTab`). */
+    async go(id: string) {
+        const from = this.#state.active;
+        await this.show(id);
+        if (from !== id && this.#state.active === id) this.#o.onTab?.(id);
     }
 
     /** Show a space; builds its layout the first time. */
@@ -290,7 +296,7 @@ export class SpacesShell {
         if (j < 0) return;
         e.preventDefault();
         tabs[j].tab.focus();
-        void this.show(tabs[j].def.id);
+        void this.go(tabs[j].def.id);
     }
 
     #build(sp: SpaceRuntime) {
@@ -314,8 +320,10 @@ export class SpacesShell {
             if (g && !sp.folded.has(g.id)) this.toggleMaximize(g.activePanel?.id);
         });
         api.onDidLayoutChange(() => {
-            if (sp.loading || api.hasMaximizedGroup()) return;   // a maximised panel is a moment, not the layout
+            if (sp.loading) return;
             const st = (this.#state.spaces[sp.def.id] ??= { layout: null });
+            // a maximised panel is a moment, not the layout; a panel closed (or opened) meanwhile is one
+            if (api.hasMaximizedGroup() && samePanels(st.layout, api.panels.map((p) => p.id))) return;
             st.layout = api.toJSON();
             const closed = closedPanels(sp.def, new Set(api.panels.map((p) => p.id)), st.closed);
             if (closed.length) st.closed = closed; else delete st.closed;
@@ -334,6 +342,7 @@ export class SpacesShell {
         if (api.hasMaximizedGroup()) api.exitMaximizedGroup();
         if (api.panels.length) api.clear();
         sp.folded.clear();
+        sp.widths.clear();
         sp.wanted = undefined;
         sp.sizesPending = false;
         const stored = st?.layout;
@@ -422,7 +431,6 @@ export class SpacesShell {
         }
     }
 
-    #widths = new Map<string, number>();   // of the side columns when they were last visible
 
     /** Hide or show the columns left / right of the main panel; returns whether they are shown now. */
     toggleSide(side: 'left' | 'right', show?: boolean): boolean {
@@ -432,8 +440,8 @@ export class SpacesShell {
         const groups = all.filter((x) => x.side === side).map((x) => x.group);
         // hiding hands the room to the neighbours in turn; the main panel is to have it, the other column stays
         for (const { group } of all) {
-            const w = group.api.width, was = this.#widths.get(group.id);
-            if (group.api.isVisible && !(was && Math.abs(was - w) <= 4)) this.#widths.set(group.id, w);   // rounding must not add up
+            const w = group.api.width, was = sp.widths.get(group.id);
+            if (group.api.isVisible && !(was && Math.abs(was - w) <= 4)) sp.widths.set(group.id, w);   // rounding must not add up
         }
         const on = show ?? groups.some((g) => !g.api.isVisible);
         sp.hiddenSides ??= new Map();
@@ -442,7 +450,7 @@ export class SpacesShell {
             g.api.setVisible(on);
         }
         for (const { group } of all) {
-            const w = this.#widths.get(group.id);
+            const w = sp.widths.get(group.id);
             if (w && group.api.isVisible) group.api.setSize({ width: w });
         }
         const st = (this.#state.spaces[sp.def.id] ??= { layout: null });

@@ -139,18 +139,18 @@ pub struct JobEvent {
 }
 
 /// Progress of the running task: events for the page, state in the catalog, cancel.
-pub struct Progress { app: Option<tauri::AppHandle>, ev: JobEvent, last: Instant, pub(crate) cancel: Arc<AtomicBool> }
+pub struct Progress { app: Option<tauri::AppHandle>, ev: JobEvent, last: Instant, pub(crate) cancel: Arc<AtomicBool>, /** When the task was queued (ms): the same after a restart. */ pub(crate) created: i64 }
 
 impl Progress {
     fn new(app: &tauri::AppHandle, project_root: &str, job: &runs::JobInfo, total: usize, cancel: &Arc<AtomicBool>) -> Self {
-        let p = Self { app: Some(app.clone()), last: Instant::now(), cancel: cancel.clone(), ev: JobEvent { project_root: project_root.into(), job_id: job.id,
+        let p = Self { app: Some(app.clone()), last: Instant::now(), cancel: cancel.clone(), created: job.created_at, ev: JobEvent { project_root: project_root.into(), job_id: job.id,
             kind: job.kind.clone(), status: "running".into(), total, ..Default::default() } };
         p.emit();
         p
     }
     #[cfg(test)]
     pub(crate) fn silent(job: i64, total: usize) -> Self {
-        Self { app: None, last: Instant::now(), cancel: Default::default(), ev: JobEvent { job_id: job, total, ..Default::default() } }
+        Self { app: None, last: Instant::now(), cancel: Default::default(), created: 1, ev: JobEvent { job_id: job, total, ..Default::default() } }
     }
     #[cfg(test)]
     pub(crate) fn event(&self) -> &JobEvent { &self.ev }

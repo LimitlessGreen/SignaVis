@@ -287,7 +287,17 @@ export class ReceiveDialog {
           </div>`;
     }
 
+    /** Selector of the control with the focus, to find it again after a redraw. */
+    #focused(): string | null {
+        const a = document.activeElement as HTMLElement | null;
+        if (!a || a === this.el || !this.el.contains(a)) return null;
+        if (a.tagName === 'SUMMARY') return `details:nth-of-type(${[...this.el.querySelectorAll('summary')].indexOf(a) + 1}) > summary`;
+        const keys = ['k', 'bg', 'act', 'id'].filter((k) => a.dataset[k]);
+        return keys.length ? keys.map((k) => `[data-${k}="${CSS.escape(a.dataset[k]!)}"]`).join('') : null;
+    }
+
     #render() {
+        const focused = this.#focused();
         const open = [...this.el.querySelectorAll<HTMLDetailsElement>('details')].map((d) => d.open);
         const s = this.#st;
         const joining = this.#joining();
@@ -339,5 +349,6 @@ export class ReceiveDialog {
           </aside>
           ${this.#inviteHtml()}`;
         this.el.querySelectorAll<HTMLDetailsElement>('details').forEach((d, i) => { d.open = open[i] ?? false; });
+        if (focused) this.el.querySelector<HTMLElement>(focused)?.focus({ preventScroll: true });
     }
 }

@@ -212,7 +212,7 @@ export class NativeProjectStore implements IProjectStore {
 
     /** A run as the editor shows it; what it says about reviews is known from now on. */
     #seeRun(run: RecRun | null, recId: string) {
-        if (!run) return { run: null, same: !this.#shownRun.has(recId) };
+        if (!run) return { run: null, same: !this.#shownRun.delete(recId) };   // the last one is gone: once that is news
         let same = this.#shownRun.get(recId) === run.runUid;
         for (const d of run.dets) {
             const review = d.review === 'rejected' || d.review === 'unsure' ? d.review : null;

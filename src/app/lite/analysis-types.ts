@@ -37,6 +37,8 @@ export interface ExportJob {
 }
 export interface ExportPreview {
     files: number; calls: number; recordings: number; seconds: number;
+    /** Recordings whose files were not read yet: length unknown, so files and seconds are at least these. */
+    unread: number;
     /** Seconds × channels, × sample rate, × both, as recorded. */
     channelSeconds: number; samplesMono: number; samples: number;
     examples: string[]; classes: [string, number][];

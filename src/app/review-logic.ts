@@ -164,6 +164,23 @@ export function planDecision(
     return plan;
 }
 
+/**
+ * Labels made from finds that got the name `to` (`before`: [find, name it had]) go along: renamed in
+ * place, so box, fields and everything else the user set stay. Not those the user named otherwise.
+ */
+export function planRename(before: [number, string][], existing: [number, CatalogLabelRow][], to: string, name: string) {
+    const was = new Map(before);
+    const old = existing.filter(([, r]) => r.polarity === 'present' && r.detectionId != null && r.class === was.get(r.detectionId));
+    const add = old.map(([rec, r]): [number, CatalogLabelRow] => {
+        let l: any = {};
+        try { l = JSON.parse(String(r.extraJson)) || {}; } catch { /* only the columns then */ }
+        const { commonName: _, ...rest } = l;
+        return [rec, { ...r, class: to, extraJson: JSON.stringify({ ...rest, label: name, scientificName: to }) }];
+    });
+    const remove = old.map(([, r]) => r.uid);
+    return { add, remove, undo: { add: old, remove } };
+}
+
 /** Surroundings of a call in its tile and when it is played (s on each side): a short call alone is
  * neither seen nor heard. Windows without a frequency range (BirdNET) are shown as they are. */
 export function tilePad(t: { t0: number; t1: number; f1: number | null }): number {

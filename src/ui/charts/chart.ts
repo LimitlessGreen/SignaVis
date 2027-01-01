@@ -61,6 +61,8 @@ export abstract class Chart<D> {
     }
 
     set(data: D) { this.data = data; this.redraw(); }
+    /** Nothing to show or to save. */
+    clear() { this.data = null; cancelAnimationFrame(this.#frame); this.el.replaceChildren(); }
 
     redraw() {
         cancelAnimationFrame(this.#frame);

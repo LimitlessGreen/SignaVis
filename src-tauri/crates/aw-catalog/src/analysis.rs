@@ -34,6 +34,8 @@ pub struct Call {
     /// Measured and still for this box; `values` is None then when there was nothing to measure.
     pub measured: bool,
     pub values: Option<serde_json::Value>,
+    /// Channel of an own label, from 0.
+    pub channel: Option<i64>,
     /// Fields of an own label (sound type, sex, remarks, the user's own).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tags: Option<serde_json::Map<String, serde_json::Value>>,
@@ -73,8 +75,10 @@ pub fn calls(cat: &Catalog, f: &Filter, source: &Source, v: i64, floor: f64, lim
     let mut st = cat.conn.prepare(&format!(
         "SELECT c.item, c.recording_id, c.t0, c.t1, c.f0, c.f1, c.class, c.score, (SELECT name FROM site s WHERE s.id = r.site_id),
                 (SELECT rel_path FROM asset a WHERE a.id = r.asset_id), r.start_ms, r.local_offset_min, m.box, m.v, m.values_json,
-                CASE WHEN c.item LIKE 'l:%' THEN (SELECT json_extract(extra_json, '$.tags') FROM label l WHERE l.uid = substr(c.item, 3) AND json_valid(extra_json)) END
+                CASE WHEN json_valid(l.extra_json) THEN CASE WHEN json_type(l.extra_json, '$.tags') = 'object' THEN json_extract(l.extra_json, '$.tags') END END,
+                CASE WHEN json_valid(l.extra_json) THEN CASE WHEN json_type(l.extra_json, '$.channel') = 'integer' THEN json_extract(l.extra_json, '$.channel') END END
          FROM ({sql}) c JOIN recording r ON r.id = c.recording_id LEFT JOIN call_measure m ON m.item = c.item
+              LEFT JOIN label l ON c.item LIKE 'l:%' AND l.uid = substr(c.item, 3)
          WHERE c.recording_id IN ({view}) ORDER BY r.start_ms, c.recording_id, c.t0 LIMIT {limit}"))?;
     let rows = st.query_map(params_from_iter(p.iter()), |r| {
         let (t0, t1, f0, f1) = (r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?);
@@ -84,7 +88,7 @@ pub fn calls(cat: &Catalog, f: &Filter, source: &Source, v: i64, floor: f64, lim
         let tags: Option<serde_json::Map<String, serde_json::Value>> = r.get::<_, Option<String>>(15)?.and_then(|j| serde_json::from_str(&j).ok());
         Ok(Call { item: r.get(0)?, recording_id: r.get(1)?, t0, t1, f0, f1, class: r.get(6)?, score: r.get(7)?, site: r.get(8)?, path: r.get(9)?,
             start_ms: r.get(10)?, local_offset_min: r.get(11)?, measured, values: json.and_then(|j| serde_json::from_str(&j).ok()),
-            tags: tags.filter(|t| !t.is_empty()) })
+            channel: r.get(16)?, tags: tags.filter(|t| !t.is_empty()) })
     })?.collect::<std::result::Result<Vec<_>, _>>()?;
     Ok((rows, total))
 }
@@ -95,7 +99,16 @@ pub fn put_measures(cat: &mut Catalog, v: i64, rows: &[(String, String, Option<S
     {
         let mut st = tx.prepare_cached("INSERT OR REPLACE INTO call_measure(item, box, v, values_json) VALUES (?1, ?2, ?3, ?4)")?;
         for (item, key, json) in rows { st.execute(params![item, key, v, json])?; }
-        // what no longer exists (deleted labels, detections of a run computed again)
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// Forget measurements of what no longer exists (deleted labels, detections of a run computed again).
+/// Goes through the whole table: once per task, not per recording.
+pub fn drop_stale_measures(cat: &mut Catalog) -> Result<()> {
+    let tx = cat.conn.transaction()?;
+    {
         tx.execute("DELETE FROM call_measure WHERE item LIKE 'd:%' AND CAST(substr(item, 3) AS INTEGER) NOT IN (SELECT id FROM detection)", [])?;
         tx.execute("DELETE FROM call_measure WHERE item LIKE 'l:%' AND substr(item, 3) NOT IN (SELECT uid FROM label)", [])?;
     }
@@ -252,7 +265,7 @@ mod tests {
         assert_eq!([there(250.0), there(0.0), there(500.0)], [true, false, false]);
         assert_eq!(low_edge(Some(80.0), Some(900.0), 250.0), Some(80.0));
         cat.conn.execute("DELETE FROM label WHERE uid = 'a'", []).unwrap();
-        put_measures(&mut cat, 1, &[]).unwrap();
+        drop_stale_measures(&mut cat).unwrap();
         assert_eq!(cat.conn.query_row("SELECT COUNT(*) FROM call_measure", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
     }
 
@@ -260,13 +273,27 @@ mod tests {
     fn labels_bring_their_fields() {
         let cat = Catalog::open_in_memory().unwrap();
         cat.conn.execute("INSERT INTO recording(id, uid, source) VALUES (1, 'r', 'url')", []).unwrap();
-        for (u, x) in [("a", Some(r#"{"tags":{"Behaviour":"duet"}}"#)), ("b", Some("{}")), ("c", Some("not json")), ("d", None)] {
+        for (u, x) in [("a", Some(r#"{"tags":{"Behaviour":"duet"}}"#)), ("b", Some("{}")), ("c", Some("not json")), ("d", None), ("e", Some(r#"{"tags":1,"channel":"left"}"#)), ("f", Some(r#"{"tags":"x","channel":1}"#))] {
             label(&cat, u, 1, 0.0, 1.0, "Owl", "present");
             cat.conn.execute("UPDATE label SET extra_json = ?2 WHERE uid = ?1", params![u, x]).unwrap();
         }
         let got = calls(&cat, &Filter::default(), &Source::Labels, 1, 0.0, 10).unwrap().0;
-        assert_eq!(got.len(), 4);
+        assert_eq!(got.len(), 6);
+        assert_eq!(got.iter().filter_map(|c| c.channel).collect::<Vec<_>>(), [1]);
         assert!(got.iter().all(|c| c.tags.as_ref().map(|t| t["Behaviour"] == "duet") == (c.item == "l:a").then_some(true)));
+    }
+
+    #[test]
+    fn values_of_a_deleted_detection_go_with_it() {
+        let mut cat = crate::entities::tests::fixture();
+        let run = ensure_run(&cat, &RunSpec { kind: "detector".into(), model: "m".into(), model_version: None, params_json: "{}".into() }).unwrap();
+        let det = Det { t0: 1.0, t1: 2.0, f0: None, f1: None, class: "A".into(), score: 1.0 };
+        store_results(&mut cat, run, 1, &[det]).unwrap();
+        let src = Source::Run { run_id: run, min_score: 0.0 };
+        let first = calls(&cat, &Filter::default(), &src, 1, 0.0, 9).unwrap().0.remove(0);
+        put_measures(&mut cat, 1, &[(first.item, box_key(1.0, 2.0, None, None), Some("{}".into()))]).unwrap();
+        cat.conn.execute("DELETE FROM detection", []).unwrap();
+        assert_eq!(crate::count(&cat, "SELECT COUNT(*) FROM call_measure").unwrap(), 0);
     }
 
     #[test]

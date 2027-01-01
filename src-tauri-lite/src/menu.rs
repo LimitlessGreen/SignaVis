@@ -12,6 +12,7 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 use serde::Deserialize;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use tauri::menu::{Menu, MenuBuilder, MenuItem, MenuItemBuilder, PredefinedMenuItem, Submenu, SubmenuBuilder};
 use tauri::{AppHandle, Emitter, Manager, Runtime};
@@ -124,6 +125,15 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
 #[tauri::command]
 pub fn menu_action<R: Runtime>(app: AppHandle<R>, id: String) { on_event(&app, &id) }
 
+/// The window closes because of Quit: Lite ends with it, also while it receives or fetches in the background.
+static QUITTING: AtomicBool = AtomicBool::new(false);
+
+pub fn quitting() -> bool { QUITTING.load(Ordering::SeqCst) }
+
+/// The window stayed open (unsaved changes): closing it later is no Quit.
+#[tauri::command]
+pub fn quit_cancelled() { QUITTING.store(false, Ordering::SeqCst); }
+
 pub fn on_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
     let win = app.get_webview_window("main");
     let open = |url: &str| {
@@ -135,6 +145,7 @@ pub fn on_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
         // Through the close request, so the page can save first (close guard).
         "quit" => {
             if let Some(w) = win {
+                QUITTING.store(true, Ordering::SeqCst);
                 let _ = w.close();
             } else {
                 app.exit(0);

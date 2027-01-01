@@ -12,7 +12,7 @@
 
 import {
     cellDegForZoom, matchReportText, type CatalogFilter, type FacetValue, type MapData, type DetectionGrid, type MapDetection, type MapDetections,
-    type TrackInfo, type TrackProfile,
+    type TrackDetections, type TrackInfo, type TrackProfile,
 } from '../../../domain/catalog/catalog-types.ts';
 import {
     detectionsOnTrack, fmtDist, HEAT_COLORS, heatColor, fmtDuration, nearestByDist, OTHER_SPECIES_COLOR, profilePath, profileScale,
@@ -65,7 +65,8 @@ export class MapDialog {
     #minScore = 0.5;
     #detGen = 0;
     /** Track whose profile is shown, with its data. */
-    #profile: { track: TrackInfo; color: string; data: TrackProfile } | null = null;
+    #profile: { track: TrackInfo; color: string; data: TrackProfile; dets: TrackDetections | null } | null = null;
+    #profileDetGen = 0;
     #profileW = 0;
     #data: MapData | null = null;
     #tracks: TrackInfo[] = [];
@@ -127,9 +128,7 @@ export class MapDialog {
                 this.#drawDets();
                 void this.#loadHeat();
             } else if (t.dataset.k === 'heat-class') {
-                this.#heatClass = t.value;
-                this.el.querySelector<HTMLElement>('[data-k="heat-measure-f"]')!.hidden = !!t.value;
-                void this.#loadHeat();
+                this.#setHeatClass(t.value);
             } else if (t.dataset.k === 'heat-measure') { this.#heatMeasure = t.value as 'detections' | 'species'; void this.#loadHeat(); }
             else if (t.dataset.k === 'min-score') {
                 this.#minScore = Math.min(1, Math.max(0, (Number(t.value) || 0) / 100));
@@ -177,6 +176,7 @@ export class MapDialog {
     /** Follow a new library filter (panel): points again, area rectangle redrawn. */
     setFilter(filter: CatalogFilter, area: [number, number, number, number] | null, devices?: FacetValue[]) {
         this.#o = { ...this.#o, filter };
+        this.#anyDets = false;
         this.#area = area;
         if (devices) this.#setDevices(devices);
         this.#drawArea();
@@ -253,7 +253,24 @@ export class MapDialog {
              <span class="lib-dot" style="background:#e4572e"></span> ${d.withOwnPosition.toLocaleString()} with own position ·
              ${d.withoutPosition.toLocaleString()} without position`;
         this.el.querySelector<HTMLElement>('[data-act="no-pos"]')!.hidden = !d.withoutPosition;
-        const none = !d.sites.length && !d.withOwnPosition;
+        this.#syncHint();
+        if (!this.#fitted) {
+            const pts: [number, number][] = [...d.sites.map((s) => [s.lat, s.lon] as [number, number]), ...d.cells.map((c) => [c.lat, c.lon] as [number, number])];
+            if (pts.length) {
+                this.#fitted = true;
+                this.#map.fitBounds(L.latLngBounds(pts).pad(0.15), { maxZoom: 15 });
+            }
+        }
+    }
+
+    /** Detections of this filter with a position, at any minimum score asked for so far. */
+    #anyDets = false;
+
+    /** "No positions yet": only when neither recordings nor detections nor a track have any. */
+    #syncHint() {
+        const d = this.#data;
+        if (!d || !this.#map) return;
+        const none = !d.sites.length && !d.withOwnPosition && !this.#anyDets && !this.#tracks.length;
         let hint = this.el.querySelector<HTMLElement>('.lib-map-empty');
         if (none && !hint) {
             hint = document.createElement('div');
@@ -270,13 +287,6 @@ export class MapDialog {
             this.#map.getContainer().parentElement!.appendChild(hint);
         }
         if (hint) hint.hidden = !none;
-        if (!this.#fitted) {
-            const pts: [number, number][] = [...d.sites.map((s) => [s.lat, s.lon] as [number, number]), ...d.cells.map((c) => [c.lat, c.lon] as [number, number])];
-            if (pts.length) {
-                this.#fitted = true;
-                this.#map.fitBounds(L.latLngBounds(pts).pad(0.15), { maxZoom: 15 });
-            }
-        }
     }
 
     async #loadTracks() {
@@ -286,6 +296,7 @@ export class MapDialog {
         try { tracks = await catalogApi.tracks(this.#o.projectRoot); } catch { tracks = []; }
         if (gen !== this.#trackGen) return;   // a newer refresh (e.g. after a delete) owns the list
         this.#tracks = tracks;
+        this.#syncHint();
         this.#layers?.tracks.clearLayers();
         const host = this.el.querySelector<HTMLElement>('[data-k="tracks"]')!;
         host.innerHTML = this.#tracks.length ? `<table class="lib-table lib-table--compact"><tbody>${this.#tracks.map((t, i) => `
@@ -366,7 +377,7 @@ export class MapDialog {
                     const dropped = [r.untimed ? `${r.untimed} without time` : '', r.invalid ? `${r.invalid} with invalid coordinates` : ''].filter(Boolean).join(', ');
                     out.textContent = `${r.points.toLocaleString()} points${dropped ? ` (${dropped} ignored)` : ''}. ${matchReportText(r.match)}`;
                     this.#fitted = false;
-                    await Promise.all([this.#loadTracks(), this.#loadPoints()]);
+                    await this.#reloadPositions();
                     const last = this.#tracks.find((t) => t.id === r.trackId);
                     if (last) this.#zoomTrack(last.id);
                     this.#o.onChanged();
@@ -384,7 +395,7 @@ export class MapDialog {
                     const t = this.#tracks.find((x) => x.id === id);
                     if (!confirm(`Delete track "${t?.name}"? ${t?.recordings ? `${t.recordings} recordings lose the position it gave them.` : ''}`)) return;
                     await catalogApi.deleteTrack(this.#o.projectRoot, id);
-                    await Promise.all([this.#loadTracks(), this.#loadPoints()]);
+                    await this.#reloadPositions();
                     this.#o.onChanged();
                     return;
                 }
@@ -395,9 +406,16 @@ export class MapDialog {
         }
     }
 
-    async #zoomTrack(id: number) {
+    /** A track came or went: recordings moved, and with them their detections. */
+    async #reloadPositions() {
+        await Promise.all([this.#loadTracks(), this.#loadPoints(), this.#loadDets(), this.#loadHeat()]);
+    }
+
+    /** `profile`: only while that profile is open (the view may have been moved since it was closed). */
+    async #zoomTrack(id: number, profile?: number) {
         const L = (window as any).L, map = this.#map;
         const line = await catalogApi.trackLine(this.#o.projectRoot, id).catch(() => []);
+        if (profile != null && profile !== this.#profileGen) return;
         if (L && line.length && map && map === this.#map) map.fitBounds(L.latLngBounds(line).pad(0.1));   // not after close
     }
 
@@ -410,6 +428,8 @@ export class MapDialog {
         if (gen !== this.#detGen || this.#disposed) return;
         const first = !this.#dets;
         this.#dets = d;
+        this.#anyDets ||= d.detections.length > 0;
+        this.#syncHint();
         this.#colors = speciesColors(d.classes);
         // First load: the view also takes in where birds were heard (a walk is wider than its recordings' positions).
         const L = (window as any).L;
@@ -421,7 +441,7 @@ export class MapDialog {
         }
         this.#drawDets();
         this.#drawSpecies();
-        if (this.#profile) this.#drawProfile();
+        void this.#loadProfileDets();
     }
 
     #color(cls: string) { return this.#colors.get(cls) ?? OTHER_SPECIES_COLOR; }
@@ -448,6 +468,13 @@ export class MapDialog {
                 fillColor: this.#color(x.class), fillOpacity: 0.45 + 0.5 * x.score, dashArray: x.ownPosition ? undefined : '2 2',
             }).addTo(lay.dets).bindTooltip(`${esc(this.#name(x.class))} · ${Math.round(x.score * 100)} %`).bindPopup(() => this.#detPopup(x));
         }
+    }
+
+    /** Heatmap of one species, or all ('': then what to count can be chosen). */
+    #setHeatClass(cls: string) {
+        this.#heatClass = cls;
+        this.el.querySelector<HTMLElement>('[data-k="heat-measure-f"]')!.hidden = !!cls;
+        void this.#loadHeat();
     }
 
     /** Heatmap cells (all matching detections, binned on the server); cell size follows the zoom. */
@@ -505,7 +532,7 @@ export class MapDialog {
         if (sel) {
             sel.innerHTML = `<option value="">All species</option>${d.classes.map(([c, n]) => `<option value="${esc(c)}">${esc(this.#name(c))} (${n})</option>`).join('')}`;
             if (d.classes.some(([c]) => c === this.#heatClass)) sel.value = this.#heatClass;
-            else if (this.#heatClass) { this.#heatClass = ''; void this.#loadHeat(); }
+            else if (this.#heatClass) this.#setHeatClass('');
         }
         sum.textContent = !d.total ? 'No detections with a position for this filter.'
             : `${d.total.toLocaleString()} detection${d.total === 1 ? '' : 's'} of ${d.classes.length} species`
@@ -527,11 +554,24 @@ export class MapDialog {
         if (this.#disposed || gen !== this.#profileGen) return;   // closed or another track meanwhile
         const i = this.#tracks.findIndex((t) => t.id === id);
         if (i < 0) return;
-        this.#profile = { track: this.#tracks[i], color: TRACK_COLORS[i % TRACK_COLORS.length], data };
+        this.#profile = { track: this.#tracks[i], color: TRACK_COLORS[i % TRACK_COLORS.length], data, dets: null };
         this.el.classList.add('has-profile');
         this.#drawProfile();
         this.#map?.invalidateSize();
-        this.#zoomTrack(id);
+        void this.#loadProfileDets();
+        void this.#zoomTrack(id, gen);
+    }
+
+    /** Birds along the open profile, as filtered now. */
+    async #loadProfileDets() {
+        const pr = this.#profile;
+        if (!pr) return;
+        const gen = ++this.#profileDetGen;
+        const dets = await catalogApi.trackDetections(this.#o.projectRoot, pr.track.id, this.#o.filter, this.#minScore)
+            .catch(() => ({ detections: [], total: 0, species: 0 }));
+        if (this.#disposed || gen !== this.#profileDetGen || this.#profile !== pr) return;
+        pr.dets = dets;
+        this.#drawProfile();
     }
 
     #closeProfile() {
@@ -555,11 +595,11 @@ export class MapDialog {
         this.#profileW = W;
         const s = profileScale(p, w, h);
         const hasAlt = p.minAlt != null;
-        const on = detectionsOnTrack(p, this.#dets?.detections ?? []);
-        const nSpecies = new Set(on.map((x) => x.det.class)).size;
+        const on = detectionsOnTrack(p, pr.dets?.detections ?? []);
         const stats = [fmtDist(p.lengthM), fmtDuration(p.durationMs),
             ...(hasAlt ? [`↑ ${Math.round(p.ascentM ?? 0)} m`, `↓ ${Math.round(p.descentM ?? 0)} m`, `${Math.round(p.minAlt!)}–${Math.round(p.maxAlt!)} m`] : ['no heights in the track']),
-            `${on.length} detection${on.length === 1 ? '' : 's'}${nSpecies ? ` · ${nSpecies} species` : ''}`];
+            ...(pr.dets ? [`${pr.dets.total.toLocaleString()} detection${pr.dets.total === 1 ? '' : 's'}${pr.dets.species ? ` of ${pr.dets.species} species` : ''}`
+                + (pr.dets.total > on.length ? ` (the best ${on.length.toLocaleString()} are marked)` : '')] : [])];
         const yTicks = hasAlt ? ticks(s.lo, s.hi, 3) : [];
         const xTicks = ticks(0, p.lengthM, Math.max(2, Math.floor(w / 90)));
         sec.hidden = false;

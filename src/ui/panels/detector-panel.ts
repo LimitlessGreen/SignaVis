@@ -36,6 +36,8 @@ const KINDS: [DetectorKind, string, string][] = [
     ['template', 'Template', 'Looks like a call you marked: for calls that always sound the same'],
 ];
 
+const NO_RECORDING = 'Open a recording of the project to try the detector on.';
+
 /** What to try when nothing is found. */
 const NOTHING: Record<Detector['kind'], string> = {
     energy: 'Try a narrower band around the call, or fewer dB above the background.',
@@ -74,9 +76,12 @@ export class DetectorPanel {
         this.#renderResult();
         if (!this.#on) return;
         const id = (await this.#api.recording().catch(() => null))?.id ?? null;
-        if (id === this.#shownFor) return;
-        // the finds belong to the recording before
-        this.#api.show([]);
+        if (id === this.#shownFor || !this.#on) return;
+        // the finds belong to the recording before, also those still being looked for
+        this.#shownFor = null;
+        this.#clear(id != null);
+        // still loading, or none of the project: this is called again when it is there
+        if (id == null) { this.#msg = NO_RECORDING; this.#renderResult(); return; }
         if (this.#call && id !== this.#templateRec) this.#call = null;
         this.#later(0);
     }
@@ -181,8 +186,9 @@ export class DetectorPanel {
     // ── finds in the open recording ───────────────────────────────────
 
     #later(ms = 250) {
-        if (!this.#on) { this.#renderResult(); return; }
         clearTimeout(this.#timer);
+        this.#gen++;   // what is still being looked for belongs to the call and settings before
+        if (!this.#on) { this.#renderResult(); return; }
         this.#timer = window.setTimeout(() => void this.#preview(), ms);
     }
 
@@ -192,15 +198,15 @@ export class DetectorPanel {
         this.el.classList.add('is-busy');
         try {
             const rec = await this.#api.recording();
-            if (!rec) throw new Error('Open a recording of the project to try the detector on.');
+            if (!rec) throw new Error(NO_RECORDING);
             this.#shownFor = rec.id;
             let finds: Find[] = [];
             if (this.#kind !== 'template') finds = await this.#api.detect(rec.id, this.#params());
             else if (this.#call) {
-                const got = await this.#api.template(rec.id, this.#call, this.#minScore);
+                const call = this.#call, got = await this.#api.template(rec.id, call, this.#minScore);
                 if (gen !== this.#gen) return;
                 const t = got.template;
-                this.#template = { ...t, from: `${this.#call.name || 'call'} at ${this.#call.start.toFixed(1)} s in ${rec.name}` };
+                this.#template = { ...t, from: `${call.name || 'call'} at ${call.start.toFixed(1)} s in ${rec.name}` };
                 finds = got.matches.map((m) => ({ ...m, f0: t.f0, f1: t.f1 }));
                 this.#templateRec = rec.id;
             } else if (this.#template) this.#msg = 'The kept template runs on the view; mark a call to try it here.';
@@ -218,7 +224,16 @@ export class DetectorPanel {
     }
     #templateRec = -1;
 
-    stop() { this.#on = false; this.#gen++; this.#finds = []; this.#api.show([]); this.#renderResult(); }
+    /** Forget the finds and whatever is still looking for some. */
+    #clear(more = false) {
+        clearTimeout(this.#timer);
+        this.#gen++;
+        this.#finds = []; this.#at = -1;
+        this.el.classList.toggle('is-busy', more);
+        this.#api.show([]);
+        this.#renderResult();
+    }
+    stop() { this.#on = false; this.#shownFor = null; this.#clear(); }
 
     #renderResult() {
         const n = this.#finds.length, view = this.#api.count();

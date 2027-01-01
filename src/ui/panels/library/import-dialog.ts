@@ -10,7 +10,7 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import {
-    emptyProfile, firstFolderAsSite, fixedClockLabel, formatBytes, profileFromFile, profileFromSuggestions, profileToFile, syncMappings,
+    emptyProfile, firstFolderAsSite, withoutFolderSite, fixedClockLabel, formatBytes, profileFromFile, profileFromSuggestions, profileToFile, syncMappings,
     type BnlDavInput, type BnlDavProbe, type BnlImportReport, type BnlScan, type FieldRole, type ImportResult, type OnlineSource, type Preview, type ProfileSpec, type Suggestion,
 } from '../../../domain/catalog/catalog-types.ts';
 import { catalogApi, pickFolder } from '../../../infrastructure/tauri/catalogApi.ts';
@@ -86,6 +86,8 @@ export class ImportDialog {
     #davInterval = 15;
     /** Connected online folders of this project. */
     #online: OnlineSource[] = [];
+    #onlineSeq = 0;
+    #onlineTimer: ReturnType<typeof setTimeout> | null = null;
 
     constructor(o: ImportDialogOptions) {
         this.#o = o;
@@ -96,7 +98,7 @@ export class ImportDialog {
         this.el.addEventListener('change', (e) => this.#onInput(e));
         void catalogApi.profiles(o.projectRoot).then((p) => {
             this.#saved = p;
-            if (p[0] && !this.#touched) this.#profile = structuredClone(p[0]);
+            if (p[0] && !this.#touched) this.#useProfile(structuredClone(p[0]));
             this.#render();
         }).catch(() => {});
         if (o.start === 'webdav') this.#dav = { ...loadDavSource(o.projectRoot), password: '' };
@@ -104,9 +106,21 @@ export class ImportDialog {
         this.#render();
     }
 
-    async #loadOnline() {
-        try { this.#online = await catalogApi.onlineSources(this.#o.projectRoot); } catch { this.#online = []; }
-        if (this.#dav) this.#renderOnline();
+    /** Another profile: what the folder names were before belongs to the old one. */
+    #useProfile(p: ProfileSpec) { this.#profile = p; this.#beforeSite = null; }
+
+    async #loadOnline(polling = false) {
+        const seq = ++this.#onlineSeq;
+        let online: OnlineSource[];
+        try { online = await catalogApi.onlineSources(this.#o.projectRoot); } catch { online = polling ? this.#online : []; }
+        if (seq !== this.#onlineSeq) return;
+        const changed = JSON.stringify(online) !== JSON.stringify(this.#online);
+        this.#online = online;
+        if (this.#dav && (changed || !polling)) this.#renderOnline();
+        // Fetching in the background: look again until it is done ("Fetch now" is off meanwhile).
+        if (this.#onlineTimer) clearTimeout(this.#onlineTimer);
+        this.#onlineTimer = online.some((c) => c.fetching)
+            ? setTimeout(() => { if (this.el.isConnected) void this.#loadOnline(true); }, 2000) : null;
     }
 
     /** List of connected folders (right side of the online-folder form). */
@@ -160,7 +174,7 @@ export class ImportDialog {
         }
         // No profile yet: start from the suggestions (they are only a proposal, all editable).
         if (!this.#profile.patterns.length && this.#suggestions.length) {
-            this.#profile = profileFromSuggestions(this.#profile, this.#suggestions);
+            this.#useProfile(profileFromSuggestions(this.#profile, this.#suggestions));
         }
         this.#render();
         await this.#runPreview(false);
@@ -247,9 +261,11 @@ export class ImportDialog {
             await this.#davSync(this.#davSynced);
         } else if (act === 'dav-forget') {
             if (!this.#dav) return;
-            await catalogApi.birdnetLiveDavForget(this.#dav.address, this.#dav.user).catch(() => {});
-            if (this.#davProbe) this.#davProbe.hasStoredPassword = false;
-            this.#status = 'Stored password removed.';
+            try {
+                await catalogApi.birdnetLiveDavForget(this.#dav.address, this.#dav.user);
+                if (this.#davProbe) this.#davProbe.hasStoredPassword = false;
+                this.#status = 'Stored password removed.';
+            } catch (err) { this.#status = `The password is still stored: ${err}`; }
             this.#render();
         } else if (act === 'bnl-import') {
             await this.#importBirdnetLive();
@@ -257,14 +273,17 @@ export class ImportDialog {
             this.#bnl = null;
             this.#status = 'Scanning folder…';
             this.#render();
-            try { this.#suggestions = await catalogApi.suggest(this.#source, true); } catch { this.#suggestions = []; }
-            if (!this.#profile.patterns.length && this.#suggestions.length) this.#profile = profileFromSuggestions(this.#profile, this.#suggestions);
+            const scan = ++this.#scanSeq;
+            const sug = await catalogApi.suggest(this.#source, true).catch(() => []);
+            if (scan !== this.#scanSeq) return;   // another folder was chosen meanwhile
+            this.#suggestions = sug;
+            if (!this.#profile.patterns.length && this.#suggestions.length) this.#useProfile(profileFromSuggestions(this.#profile, this.#suggestions));
             this.#status = '';
             this.#render();
             await this.#runPreview(false);
         } else if (act === 'use-suggestions') {
             this.#touched = true;
-            this.#profile = profileFromSuggestions(this.#profile, this.#suggestions);
+            this.#useProfile(profileFromSuggestions(this.#profile, this.#suggestions));
             this.#render();
             await this.#runPreview(false);
         } else if (act === 'profile-export') {
@@ -285,7 +304,7 @@ export class ImportDialog {
                 if (!f) return;
                 try {
                     this.#touched = true;
-                    this.#profile = profileFromFile(await f.text());
+                    this.#useProfile(profileFromFile(await f.text()));
                     this.#status = `Loaded profile “${this.#profile.name}”.`;
                     this.#render();
                     await this.#runPreview(false);
@@ -372,14 +391,14 @@ export class ImportDialog {
             case 'tables': this.#importTables = (t as HTMLInputElement).checked; return;
             case 'folderSite': {
                 const on = (t as HTMLInputElement).checked;
-                const next = on ? firstFolderAsSite(p) : this.#beforeSite;
-                this.#beforeSite = on ? p : null;
+                const next = on ? firstFolderAsSite(p) : this.#beforeSite && withoutFolderSite(p, this.#beforeSite);
+                this.#beforeSite = on && next ? p : null;
                 if (next) { this.#profile = next; this.#render(); }
                 break;
             }
             case 'saved': {
                 const s = this.#saved.find((x) => x.name === t.value);
-                if (s) { this.#profile = structuredClone(s); this.#render(); }
+                if (s) { this.#useProfile(structuredClone(s)); this.#render(); }
                 break;
             }
             default: return;

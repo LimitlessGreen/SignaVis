@@ -140,7 +140,7 @@ async fn run_one(app: &AppHandle, id: &str, auto: bool) -> Result<Fetched, Strin
 }
 
 /// "2 files could not be fetched: <first reason>"
-fn problem(failed: &[(String, String)], what: &str) -> Option<String> {
+pub(crate) fn problem(failed: &[(String, String)], what: &str) -> Option<String> {
     let (f, e) = failed.first()?;
     Some(format!("{} {} {what}: {f}: {e}", failed.len(), if failed.len() == 1 { "file" } else { "files" }))
 }

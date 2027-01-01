@@ -114,7 +114,8 @@ fn here(conn: &Connection, link: i64, uid: Option<&str>) -> Result<Vec<Here>> {
             Some(run) => Some(DetRef { run, t0: r.get(14)?, t1: r.get(15)?, class: r.get(16)? }),
             None => r.get::<_, Option<String>>(19)?.and_then(|j| serde_json::from_str(&j).ok()),
         };
-        let extra = serde_json::from_str::<Value>(&r.get::<_, String>(12)?).ok().filter(Value::is_object).unwrap_or_else(|| json!({}));
+        let mut extra = serde_json::from_str::<Value>(&r.get::<_, String>(12)?).ok().filter(Value::is_object).unwrap_or_else(|| json!({}));
+        if det.is_some() { if let Some(id) = extra.pointer_mut("/adoptedFrom/id").filter(|i| i.is_null()) { *id = NO_DET.into(); } }   // emptied with the link
         let label = Label { recording: r.get(2)?, t0: r.get(3)?, t1: r.get(4)?, f0: r.get(5)?, f1: r.get(6)?, class: r.get(7)?, polarity: r.get(8)?, source: r.get(9)?,
             layer: r.get(10)?, annotator: r.get(11)?, det, extra: neutral(extra) };
         out.push(Here { uid: r.get(0)?, created_at: r.get(1)?, stamp: stamp(&label), label, rev: r.get(17)?, sent: r.get(18)? });

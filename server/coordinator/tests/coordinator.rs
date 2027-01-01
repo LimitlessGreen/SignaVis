@@ -710,6 +710,20 @@ async fn people_share_their_labels() {
     let r = ben.sync().await;
     assert_eq!((r.results, r.labels_tied, r.labels_sent), (2, 3, 0), "{r:?}");
 
+    // Ben deletes the run: his labels stay and lose their finds, which is no change either; connected again, he gets both back
+    {
+        let mut c = ben.cat.lock().unwrap();
+        let run = c.conn.query_row("SELECT id FROM run", [], |r| r.get(0)).unwrap();
+        aw_catalog::runs::delete_run(&mut c, run).unwrap();
+        c.conn.execute("UPDATE label SET updated_at = updated_at + 1", []).unwrap();
+    }
+    let r = ben.sync().await;
+    assert!(r.is_empty(), "{r:?}");
+    let state: aw_catalog::server::State = serde_json::from_value(s.get(&format!("/projects/{p}/state")).await).unwrap();
+    aw_catalog::server::connect(&ben.cat.lock().unwrap(), &s.base, &state, None, "m").unwrap();
+    let r = ben.sync().await;
+    assert_eq!((r.results, r.labels_tied, r.labels_sent), (2, 3, 0), "{r:?}");
+
     // a new recording with a label reaches Ben with the labels first
     s.write("rec/S1/20240503_000000.wav", 1.0);
     s.scan(&root).await;

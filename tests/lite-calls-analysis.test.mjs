@@ -33,6 +33,8 @@ test('summary as in R', () => {
     assert.deepEqual([s.n, s.mean, s.median, s.q3], [4, 3.75, 3, 5]);
     assert.ok(Math.abs(s.sd - 3.095696) < 1e-6);
     assert.equal(summary([null]), null);
+    const w = summary([0, 1, 2, 3, 100]);
+    assert.deepEqual([w.low, w.high], [0, 3], 'whiskers end at values that are there');
     const p = perClass([call(), call({ class: 'Crane', t1: 3 })], col('duration'), ['Crane', 'Owl', 'Gull']);
     assert.deepEqual(p.map((x) => x.s?.median ?? null), [2, 0.5, null]);
 });

@@ -7,7 +7,7 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import { AudioWaveform, ChartSpline, PackageOpen } from 'lucide-static';
-import { chipText, endText, makesDetections, type JobEvent } from './jobs.ts';
+import { OpenJobs, chipText, endText, makesDetections, type JobEvent } from './jobs.ts';
 import { runLabel } from '../review-logic.ts';
 import { rangeShare, teachers, type GroupChoice, type NameChoice } from './looks.ts';
 import type { AnalyseView } from '../../ui/panels/analyse/analyse-view.ts';
@@ -31,7 +31,7 @@ export interface WorkbenchApp {
     /** Open a passage in Annotate. */
     open(recordingId: number, t0: number, t1: number): void;
     save(name: string, data: string | Blob, mime: string): Promise<unknown>;
-    /** Edits of the open recording go to the catalog first. */
+    /** Edits of the open recording go to the catalog first; throws when they could not be saved. */
     flush(): Promise<unknown>;
     reveal(panel: string): void;
     status(text: string): void;
@@ -46,8 +46,8 @@ export interface WorkbenchApp {
     layer(): string;
     /** Own labels of the catalog changed at once, with undo. */
     writeLabels(rows: [number, LabelRow][], what: string): Promise<void>;
-    /** A run was added or removed. */
-    runsChanged(): void;
+    /** A run was added, or removed (its id). */
+    runsChanged(deleted?: number): void;
     alert(text: string, title: string): Promise<unknown>;
     confirm(text: string, title: string, ok: string): Promise<boolean>;
     addLabels(labels: { start: number; end: number; freqMin?: number; freqMax?: number; label: string }[], what: string): number;
@@ -55,7 +55,7 @@ export interface WorkbenchApp {
 
 export class Workbench {
     #o: WorkbenchApp;
-    #job: JobEvent | null = null;
+    #jobs = new OpenJobs();
     #analyse: Promise<AnalyseView> | null = null;
     #sound: Promise<SoundscapeView> | null = null;
     #detector: Promise<DetectorPanel> | null = null;
@@ -78,7 +78,10 @@ export class Workbench {
         const v = this.#view();
         await catalogApi.analysisStart(v.projectRoot, v.filter || {}, this.#label(), kind, params);
     }
-    #busy(...kinds: string[]) { return this.#job && kinds.includes(this.#job.kind || '') ? (this.#job.status === 'queued' ? 'Waiting for the task before…' : chipText(this.#job)) : null; }
+    #busy(...kinds: string[]) {
+        const e = this.#jobs.of(this.#o.view()?.projectRoot ?? '', ...kinds);
+        return e && (e.status === 'queued' ? 'Waiting for the task before…' : chipText(e));
+    }
 
     spaces(): SpaceDef[] {
         return [
@@ -134,7 +137,7 @@ export class Workbench {
                 viewKey: () => JSON.stringify(o.view()?.filter || {}),
                 runs: () => this.#runs(),
                 calls: async (source, floorHz, limit) => { await o.flush(); return catalogApi.analysisCalls(...at(), source, floorHz, limit); },
-                activity: (source, top) => catalogApi.analysisActivity(...at(), source, top),
+                activity: async (source, top) => { await o.flush(); return catalogApi.analysisActivity(...at(), source, top); },
                 measure: (source, floorHz) => this.start('measure', { source, floorHz }),
                 measuring: () => this.#busy('measure'),
                 showEmpty: (runId, minScore) => { clips.stop(); const v = this.#view(); void v.setFilter({ ...v.filter, finds: { runId, minScore, some: false } }); o.reveal('lib-recordings'); },
@@ -166,6 +169,7 @@ export class Workbench {
             const { DeliverView } = await import('../../ui/panels/deliver/deliver-view.ts');
             const o = this.#o;
             return new DeliverView({
+                viewKey: () => JSON.stringify([o.view()?.projectRoot, o.view()?.filter || {}]),
                 viewText: () => { const n = o.view()?.total ?? 0; return `From ${this.#label()} (${n.toLocaleString('en-US').replace(/,/g, ' ')} recording${n === 1 ? '' : 's'}). The filter above sets the view.`; },
                 runs: () => this.#runs(),
                 // tables carry the measurements the page Analyse shows
@@ -241,7 +245,7 @@ export class Workbench {
     async deleteRun(id: number, label: string) {
         const o = this.#o;
         if (!await o.confirm(`Delete the run “${label}” with all its suggestions and what was decided on them? Labels you accepted stay.`, 'Delete run', 'Delete')) return;
-        try { await catalogApi.deleteRun(this.#view().projectRoot, id); o.runsChanged(); this.refresh(); o.status(`Run “${label}” deleted`); } catch (e) { await o.alert(String((e as Error)?.message || e), 'Delete run'); }
+        try { await o.flush(); await catalogApi.deleteRun(this.#view().projectRoot, id); o.runsChanged(id); this.refresh(); o.status(`Run “${label}” deleted`); } catch (e) { await o.alert(String((e as Error)?.message || e), 'Delete run'); }
     }
 
     /** File › Import › Tables of calls: Raven, Audacity, Kaleidoscope, BirdNET, CSV. */
@@ -252,7 +256,7 @@ export class Workbench {
             await importTables(files, {
                 root, openName: root ? null : o.openName(),
                 match: (names) => catalogApi.matchFiles(root!, names),
-                own: async () => { await o.flush(); return (await catalogApi.analysisCalls(root!, {}, { kind: 'labels' }, 0, 10_000_000)).calls; },
+                own: async (ids) => { await o.flush(); return catalogApi.labelKeys(root!, ids); },
                 resolve: o.resolve, layer: o.layer,
                 addLabels: (rows, what) => o.writeLabels(rows, what),
                 addToOpen: (labels, what) => { o.addLabels(labels, `${what} table`); },
@@ -310,8 +314,7 @@ export class Workbench {
     }
 
     jobChanged(e: JobEvent) {
-        const ended = ['done', 'failed', 'cancelled'].includes(e.status);
-        if (!ended) this.#job = e; else if (this.#job?.jobId === e.jobId) this.#job = null;
+        const ended = this.#jobs.take(e);
         void this.#analyse?.then((v) => v.jobChanged(ended && (e.kind === 'measure' || makesDetections(e.kind))));
         if (e.kind === 'export') void this.#deliver?.then((v) => v.jobChanged(ended ? endText(e) : null));
         if (e.kind === 'soundscape') void this.#sound?.then((v) => v.jobChanged(ended));

@@ -6,7 +6,7 @@
 // - thirds:  third-octave levels of the pieces shown
 // - table:   every piece, opens in Annotate
 
-import { INDEX_FIELDS, clock, groups, indexOf, limits, picture, pieces, relative, soundscapeCsv, thirds, timeLabels, type Group, type Piece, type SoundBy } from '../../../app/lite/soundscape.ts';
+import { INDEX_FIELDS, clock, compareCells, groups, indexOf, limits, picture, pieces, relative, soundscapeCsv, thirds, timeLabels, type Group, type Piece, type SoundBy } from '../../../app/lite/soundscape.ts';
 import { fileName } from '../../../app/lite/calls-analysis.ts';
 import type { SoundscapeRow } from '../../../app/lite/analysis-types.ts';
 import { h, num, seriesVar } from '../../charts/chart.ts';
@@ -121,13 +121,13 @@ export class SoundscapeView {
             if (gen !== this.#gen) return;
             this.#all = pieces(got.rows); this.#have = got.rows.length; this.#total = got.total;
             this.#error = '';
+            const have = new Set(this.#all.map((x) => x.site));
+            for (const s of this.#sites.keys()) if (!have.has(s)) this.#sites.delete(s);
         } catch (e) {
             if (gen !== this.#gen) return;
             this.#all = []; this.#have = 0; this.#total = this.#api.count();
             this.#error = String((e as Error)?.message || e);
         }
-        const have = new Set(this.#all.map((x) => x.site));
-        for (const s of this.#sites.keys()) if (!have.has(s)) this.#sites.delete(s);
         this.#renderSource();
         this.#draw();
     }
@@ -187,7 +187,7 @@ export class SoundscapeView {
         const f = this.#field;
         this.#groups = groups(list, by, 600);
         const gs = this.#groups;
-        const full = (i: number) => { const g = gs[i], n = g.pieces.length; return `${by === 'time' ? clock(g.pieces[0]?.ms ?? null) || g.label : g.key}${by === 'hour' ? ':00' : ''} · ${n === 1 ? fileName(g.pieces[0].path) : `${num(n)} pieces`}`; };
+        const full = (i: number) => { const g = gs[i], n = g.pieces.length; return `${by === 'time' ? clock(g.pieces[0]?.ms ?? null) || g.label : by === 'site' ? g.label : g.key}${by === 'hour' ? ':00' : ''} · ${n === 1 ? fileName(g.pieces[0].path) : `${num(n)} pieces`}`; };
         const times = by === 'time' ? timeLabels(gs) : null;
         const label = (i: number) => times?.[i] ?? gs[i].label;
         if (!list.length) {
@@ -202,9 +202,9 @@ export class SoundscapeView {
             const undated = list.filter((x) => x.ms == null).length;
             this.#note.textContent = `${times && days.size === 1 ? `${[...days][0]}. ` : ''}${by === 'time' ? 'Pieces in the order of time, gaps between recordings left out; click opens one.' : 'Mean of all pieces in a column.'}${undated && by !== 'time' && by !== 'site' ? ` ${num(undated)} pieces without a date left out.` : ''}`;
         }
-        // index: coloured sites side by side (not when sites are the columns)
-        const chosen = [...this.#sites].filter(([, slot]) => slot > 0);
-        const each = chosen.length > 1 && by !== 'site' && by !== 'time';
+        // index: coloured sites side by side (not when sites are the columns); with more sites than colours all together
+        const chosen = [...this.#sites];
+        const each = chosen.length > 1 && chosen.every(([, slot]) => slot > 0) && by !== 'site' && by !== 'time';
         const lists = each ? chosen.map(([site, slot]) => ({ name: site || 'no site', slot, at: new Map(groups(list.filter((x) => x.site === site), by, 600).map((g) => [g.key, g])) }))
             : [{ name: '', slot: chosen[0]?.[1] || 1, at: new Map(gs.map((g) => [g.key, g])) }];
         this.#index.set({
@@ -249,8 +249,8 @@ export class SoundscapeView {
         let list = this.#shown();
         if (this.#sort) {
             const { col, desc } = this.#sort, isNum = col === 't0' || INDEX_FIELDS.some((f) => f.key === col);
-            const v = (x: Piece) => (isNum ? (x.seg as any)[col] as number : this.#text(x, col));
-            list = [...list].sort((a, b) => { const p = v(a), q = v(b); return (typeof p === 'number' ? p - (q as number) : p.localeCompare(q as string)) * (desc ? -1 : 1); });
+            const v = (x: Piece) => (isNum ? (x.seg as any)[col] as number | null : this.#text(x, col));
+            list = [...list].sort((a, b) => compareCells(v(a), v(b), desc));
         }
         this.#table.setRows(list);
         this.#table.el.classList.toggle('is-empty', !list.length);

@@ -25,7 +25,7 @@ use crate::catalog::CatalogState;
 use crate::jobs::{JobsState, Progress};
 
 /// Versions of the definitions: raise them when values change, then everything is computed again.
-pub const MEASURE_V: i64 = 2;
+pub const MEASURE_V: i64 = 3;
 pub const SOUNDSCAPE_V: i64 = 1;
 
 /// Longer recordings are analysed in passages of this length (s).
@@ -76,7 +76,7 @@ pub async fn analysis_start(
     match kind.as_str() {
         "measure" => { serde_json::from_str::<MeasureJob>(&json).map_err(bad)?; }
         "soundscape" => { serde_json::from_str::<SoundscapeJob>(&json).map_err(bad)?; }
-        "detect" => { serde_json::from_str::<DetectJob>(&json).map_err(bad)?; }
+        "detect" => check_detect(&serde_json::from_str(&json).map_err(bad)?)?,
         "template" => { serde_json::from_str::<TemplateJob>(&json).map_err(bad)?; }
         "group" => { serde_json::from_str::<crate::looks::GroupJob>(&json).map_err(bad)?; }
         "name" => { serde_json::from_str::<crate::looks::NameJob>(&json).map_err(bad)?; }
@@ -105,38 +105,57 @@ pub(crate) fn run(kind: &str, params: &str, cat: &Arc<Mutex<Catalog>>, ids: &[i6
 fn workers() -> usize { std::thread::available_parallelism().map_or(4, |n| n.get()).saturating_sub(2).clamp(1, 8) }
 
 /// `work` on every recording, several at a time; `keep` stores a result (one at a time, returns what to count).
-/// An error of one recording is noted and the task goes on. Ok(false) = cancelled.
+/// An error of one recording is noted and the task goes on. Ok(false) = cancelled: what was finished by then is kept.
 pub(crate) fn each<T: Send>(
     cat: &Arc<Mutex<Catalog>>, ids: &[i64], p: &mut Progress,
+    work: impl Fn(i64, &Path, &AtomicBool) -> Result<T, String> + Sync,
+    keep: impl FnMut(&mut Catalog, i64, T) -> Result<usize, String>,
+) -> Result<bool, String> { each_of(cat, ids, p, false, work, keep) }
+
+/// Which audio a recording stands for: another one after an import found the file changed.
+fn audio_mark(c: &Catalog, id: i64) -> Result<(Option<i64>, Option<i64>), String> {
+    c.conn.query_row("SELECT a.size, a.mtime FROM recording r LEFT JOIN asset a ON a.id = r.asset_id WHERE r.id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)
+}
+
+/// As `each`; `outdated`: also keep what was made from audio that has been replaced meanwhile (files that are written already).
+pub(crate) fn each_of<T: Send>(
+    cat: &Arc<Mutex<Catalog>>, ids: &[i64], p: &mut Progress, outdated: bool,
     work: impl Fn(i64, &Path, &AtomicBool) -> Result<T, String> + Sync,
     mut keep: impl FnMut(&mut Catalog, i64, T) -> Result<usize, String>,
 ) -> Result<bool, String> {
     let cancel = p.cancel.clone();
     let next = std::sync::atomic::AtomicUsize::new(0);
-    let (tx, rx) = std::sync::mpsc::sync_channel::<(i64, Option<String>, Result<T, String>)>(workers());
+    let (tx, rx) = std::sync::mpsc::sync_channel::<(i64, Option<String>, (Option<i64>, Option<i64>), Result<T, String>)>(workers());
     std::thread::scope(|s| {
         for _ in 0..workers().min(ids.len().max(1)) {
             let (tx, next, work, cancel, cat) = (tx.clone(), &next, &work, &cancel, cat.clone());
             s.spawn(move || {
                 while !cancel.load(Ordering::SeqCst) {
                     let Some(&id) = ids.get(next.fetch_add(1, Ordering::SeqCst)) else { break };
-                    let path = crate::server_source::local_file(&cat, id);
+                    // the mark first: audio replaced while the file is fetched counts as replaced
+                    let (path, mark) = match cat.lock().map_err(err).and_then(|c| audio_mark(&c, id)) {
+                        Ok(m) => (crate::server_source::local_file(&cat, id), m),
+                        Err(e) => (Err(e), (None, None)),
+                    };
                     let name = path.as_ref().ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
                     let r = path.and_then(|p| {
                         // a broken file must not take the whole task down
                         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(id, &p, cancel))).unwrap_or_else(|_| Err("analysis failed on this file".into()))
                     });
-                    if cancel.load(Ordering::SeqCst) || tx.send((id, name, r)).is_err() { break; }
+                    if tx.send((id, name, mark, r)).is_err() { break; }
                 }
             });
         }
         drop(tx);
         let mut failed = None;
-        for (id, name, r) in rx {
-            if failed.is_some() { continue; }
+        for (id, name, mark, r) in rx {
+            // work given up on cancel says so as an error: that is none of the recording
+            if failed.is_some() || (r.is_err() && cancel.load(Ordering::SeqCst)) { continue; }
             let kept = (|| -> Result<(), String> {
                 let mut c = cat.lock().map_err(err)?;
                 match r {
+                    // an import took in a new file and cleared the old values: these would come back for good
+                    Ok(_) if !outdated && audio_mark(&c, id)? != mark => p.error(&c, id, "the file was replaced while it was analysed; start the task again")?,
                     Ok(v) => { let n = keep(&mut c, id, v)?; p.found(n); }
                     Err(e) => p.error(&c, id, &e)?,
                 }
@@ -148,10 +167,42 @@ pub(crate) fn each<T: Send>(
     })
 }
 
+/// Memory for decoded audio, shared by everything that reads at the same time: many workers with long
+/// passages at a high sample rate would take more than the computer has.
+pub(crate) struct Budget { free: Mutex<u64>, back: std::sync::Condvar }
+static AUDIO_MEMORY: Budget = Budget { free: Mutex::new(AUDIO_BYTES), back: std::sync::Condvar::new() };
+const AUDIO_BYTES: u64 = 3 << 30;
+pub(crate) struct Share<'a>(&'a Budget, u64);
+
+impl Budget {
+    /// Wait for room; who needs more than there is gets all of it and works alone.
+    fn take(&self, bytes: u64) -> Share<'_> {
+        let want = bytes.min(AUDIO_BYTES);
+        let mut free = self.free.lock().unwrap_or_else(|e| e.into_inner());
+        while *free < want { free = self.back.wait(free).unwrap_or_else(|e| e.into_inner()); }
+        *free -= want;
+        Share(self, want)
+    }
+}
+
+impl Drop for Share<'_> {
+    fn drop(&mut self) {
+        *self.0.free.lock().unwrap_or_else(|e| e.into_inner()) += self.1;
+        self.0.back.notify_all();
+    }
+}
+
+/// Room for `seconds` of this file: all channels as read, the mix, and as much again for what is computed from it.
+pub(crate) fn room(i: &audio::Info, seconds: f64) -> Share<'static> {
+    AUDIO_MEMORY.take((seconds * i.rate as f64 * 4.0 * (i.channels.unwrap_or(2) as f64 + 2.0)) as u64)   // ∞ → all
+}
+
 /// Mono passages (start, samples, rate) of a recording: all of it, or one after another with `overlap`
 /// seconds more on both sides when it is long.
 fn passages(path: &Path, step: f64, overlap: f64, cancel: &AtomicBool, mut f: impl FnMut(f64, f64, &[f32], u32) -> Result<(), String>) -> Result<(), String> {
-    let total = audio::duration(path).map_err(err)?;
+    let info = audio::info(path).map_err(err)?;
+    let total = info.seconds;
+    let _room = room(&info, total.map_or(f64::INFINITY, |d| d.min(step * 1.5 + 2.0 * overlap)));
     if total.is_none_or(|d| d <= step * 1.5) {
         let (x, sr) = audio::read_mono(path, 0.0, f64::INFINITY).map_err(err)?;
         if x.is_empty() { return Err("no audio".into()); }
@@ -183,11 +234,14 @@ fn run_measure(j: MeasureJob, cat: &Arc<Mutex<Catalog>>, ids: &[i64], p: &mut Pr
     }
     let todo: Vec<i64> = ids.iter().copied().filter(|i| by_rec.contains_key(i)).collect();
     p.skip(ids.len() - todo.len());
+    store::drop_stale_measures(&mut *cat.lock().map_err(err)?).map_err(err)?;
     each(cat, &todo, p, |id, path, cancel| {
         let calls = &by_rec[&id];
         let mut m = measure::Measurer::default();
         let mut out = Vec::with_capacity(calls.len());
-        let whole = audio::duration(path).map_err(err)?.is_none_or(|d| d <= PASSAGE_S * 1.5);
+        let info = audio::info(path).map_err(err)?;
+        let whole = info.seconds.is_none_or(|d| d <= PASSAGE_S * 1.5);
+        let _room = whole.then(|| room(&info, info.seconds.unwrap_or(f64::INFINITY)));
         let all = if whole { Some(audio::read_mono(path, 0.0, f64::INFINITY).map_err(err)?) } else { None };
         for c in calls {
             if cancel.load(Ordering::SeqCst) { return Err("cancelled".into()); }
@@ -244,19 +298,29 @@ pub async fn analysis_activity(state: tauri::State<'_, CatalogState>, project_ro
 
 // ── Soundscape ────────────────────────────────────────────────────────
 
+/// Length of the pieces (s) as computed and stored; who asks for the rows means the same.
+fn piece_length(s: f64) -> f64 { if s.is_finite() { s.clamp(10.0, 3600.0) } else { 60.0 } }
+
+/// Sample rate and pieces of a recording; `passage`: a whole number of pieces.
+fn soundscape_file(path: &Path, seg: f64, passage: f64, cancel: &AtomicBool) -> Result<(u32, Vec<indices::Segment>), String> {
+    let (mut out, mut rate) = (Vec::new(), 0);
+    passages(path, passage, 0.0, cancel, |t, _, x, sr| {
+        rate = sr;
+        // a short rest is left out of a recording, and a passage that is only that rest with it
+        let keep = |s: &indices::Segment| t == 0.0 || s.seconds + 0.5 / sr as f64 >= seg / 2.0;
+        out.extend(indices::segments(x, sr, seg).into_iter().filter(keep).map(|mut s| { s.t0 += t; s }));
+        Ok(())
+    })?;
+    Ok((rate, out))
+}
+
 fn run_soundscape(j: SoundscapeJob, cat: &Arc<Mutex<Catalog>>, ids: &[i64], p: &mut Progress) -> Result<bool, String> {
-    let seg = j.segment_s.clamp(10.0, 3600.0);
+    let seg = piece_length(j.segment_s);
     let todo = store::soundscape_missing(&*cat.lock().map_err(err)?, seg, SOUNDSCAPE_V, ids).map_err(err)?;
     p.skip(ids.len() - todo.len());
     each(cat, &todo, p, |_, path, cancel| {
-        let mut out = Vec::new();
-        let mut rate = 0;
         // passages end on piece borders
-        passages(path, (PASSAGE_S / seg).ceil().max(1.0) * seg, 0.0, cancel, |t, _, x, sr| {
-            rate = sr;
-            out.extend(indices::segments(x, sr, seg).into_iter().map(|mut s| { s.t0 += t; s }));
-            Ok(())
-        })?;
+        let (rate, out) = soundscape_file(path, seg, (PASSAGE_S / seg).ceil().max(1.0) * seg, cancel)?;
         if cancel.load(Ordering::SeqCst) { return Err("cancelled".into()); }
         Ok((rate, segments_json(&out)))
     }, |c, id, (rate, json)| { store::put_soundscape(c, id, seg, SOUNDSCAPE_V, rate, &json).map_err(err)?; Ok(1) })
@@ -286,31 +350,58 @@ pub struct Soundscape { rows: Vec<store::SoundscapeRow>, total: i64 }
 pub async fn soundscape_rows(state: tauri::State<'_, CatalogState>, project_root: String, filter: Filter, segment_s: f64) -> Result<Soundscape, String> {
     let cat = state.get(&project_root)?;
     blocking(move || {
-        let (rows, total) = store::soundscape(&*cat.lock().map_err(err)?, &filter, segment_s, SOUNDSCAPE_V).map_err(err)?;
+        let (rows, total) = store::soundscape(&*cat.lock().map_err(err)?, &filter, piece_length(segment_s), SOUNDSCAPE_V).map_err(err)?;
         Ok(Soundscape { rows, total })
     }).await
 }
 
 // ── Detectors ─────────────────────────────────────────────────────────
 
+/// Add what was found in the passage that starts at `a` and ends at `b` to what the passages before found.
+/// Both see the border, each with its own frames and background, so the start of the same signal can lie a
+/// little before it for one and after it for the other: look back half a second, and take once what covers
+/// more than half of something found already.
+fn join_passages<T>(out: &mut Vec<T>, found: Vec<T>, a: f64, b: f64, span: impl Fn(&T) -> (f64, f64)) {
+    let before = out.len();
+    for x in found {
+        let (t0, t1) = span(&x);
+        if t0 < a - 0.5 || t0 >= b { continue; }
+        // only the last ones can reach over the border
+        let twice = out[..before].iter().rev().take(50).any(|y| {
+            let (u0, u1) = span(y);
+            t1.min(u1) - t0.max(u0) > 0.5 * (t1 - t0).min(u1 - u0)
+        });
+        if !twice { out.push(x); }
+    }
+}
+
+/// Longest signal a detector may be set to (s): that much more is read around every passage.
+const LONGEST_S: f64 = 600.0;
+
+fn check_detect(j: &DetectJob) -> Result<(), String> {
+    if j.params.max_duration.is_nan() || j.params.max_duration > LONGEST_S { return Err(format!("the longest signal can be at most {LONGEST_S:.0} s")); }
+    Ok(())
+}
+
 /// Signals of a whole recording; passages overlap so that a signal on a border is found once and whole.
-fn detect_file(path: &Path, params: &detect::Params, cancel: &AtomicBool) -> Result<Vec<detect::Signal>, String> {
-    let margin = params.max_duration.clamp(1.0, 60.0) + params.noise_block.min(60.0);
+fn detect_file(path: &Path, params: &detect::Params, passage: f64, cancel: &AtomicBool) -> Result<Vec<detect::Signal>, String> {
+    // a signal that starts before the border is seen to its end
+    let margin = params.max_duration.clamp(1.0, LONGEST_S) + params.noise_block.min(60.0);
     let mut out = Vec::new();
-    passages(path, PASSAGE_S, margin, cancel, |a, b, x, sr| {
+    passages(path, passage, margin, cancel, |a, b, x, sr| {
         let from = if a > 0.0 { (a - margin).max(0.0) } else { 0.0 };
-        out.extend(detect::detect(x, sr, params).into_iter().map(|mut s| { s.t0 += from; s.t1 += from; s }).filter(|s| s.t0 >= a && s.t0 < b));
+        join_passages(&mut out, detect::detect(x, sr, params).into_iter().map(|mut s| { s.t0 += from; s.t1 += from; s }).collect(), a, b, |s| (s.t0, s.t1));
         Ok(())
     })?;
     Ok(out)
 }
 
-fn match_file(path: &Path, t: &template::Template, min_score: f64, cancel: &AtomicBool) -> Result<Vec<template::Match>, String> {
+fn match_file(path: &Path, t: &template::Template, min_score: f64, passage: f64, cancel: &AtomicBool) -> Result<Vec<template::Match>, String> {
     let margin = t.seconds + 1.0;
     let mut out = Vec::new();
-    passages(path, PASSAGE_S, margin, cancel, |a, b, x, sr| {
+    passages(path, passage, margin, cancel, |a, b, x, sr| {
         let from = if a > 0.0 { (a - margin).max(0.0) } else { 0.0 };
-        out.extend(template::find(x, sr, t, min_score).into_iter().map(|mut m| { m.t0 += from; m.t1 += from; m }).filter(|m| m.t0 >= a && m.t0 < b));
+        join_passages(&mut out, template::find(x, sr, t, min_score).into_iter().map(|mut m| { m.t0 += from; m.t1 += from; m }).collect(), a, b, |m| (m.t0, m.t1));
         Ok(())
     })?;
     Ok(out)
@@ -325,12 +416,13 @@ fn detector_run(cat: &Arc<Mutex<Catalog>>, ids: &[i64], model: String, params: s
 }
 
 fn run_detect(j: DetectJob, cat: &Arc<Mutex<Catalog>>, ids: &[i64], p: &mut Progress) -> Result<bool, String> {
+    check_detect(&j)?;
     let name = j.name.trim().to_string();
     let model = if j.params.level_db.is_some() { "Amplitude detector" } else { "Energy detector" };
     let (run, todo) = detector_run(cat, ids, format!("{model}: {name}"), serde_json::json!({ "name": name, "params": j.params }))?;
     p.skip(ids.len() - todo.len());
     each(cat, &todo, p, |_, path, cancel| {
-        let s = detect_file(path, &j.params, cancel)?;
+        let s = detect_file(path, &j.params, PASSAGE_S, cancel)?;
         if cancel.load(Ordering::SeqCst) { return Err("cancelled".into()); }
         Ok(s)
     }, |c, id, s| {
@@ -342,7 +434,7 @@ fn run_detect(j: DetectJob, cat: &Arc<Mutex<Catalog>>, ids: &[i64], p: &mut Prog
 
 fn run_template(j: TemplateJob, cat: &Arc<Mutex<Catalog>>, ids: &[i64], p: &mut Progress) -> Result<bool, String> {
     let t = &j.template;
-    if t.bands == 0 || t.data.is_empty() || t.data.len() % t.bands != 0 { return Err("damaged template".into()); }
+    if !t.is_sound() { return Err("damaged template".into()); }
     let name = j.name.trim().to_string();
     // the template itself is part of the settings, as a short key
     let sum = t.data.iter().fold(0xcbf29ce484222325u64, |h, v| (h ^ v.to_bits() as u64).wrapping_mul(0x100000001b3));
@@ -350,7 +442,7 @@ fn run_template(j: TemplateJob, cat: &Arc<Mutex<Catalog>>, ids: &[i64], p: &mut 
         "template": format!("{sum:016x}"), "f0": t.f0, "f1": t.f1, "seconds": t.seconds }))?;
     p.skip(ids.len() - todo.len());
     each(cat, &todo, p, |_, path, cancel| {
-        let m = match_file(path, t, j.min_score, cancel)?;
+        let m = match_file(path, t, j.min_score, PASSAGE_S, cancel)?;
         if cancel.load(Ordering::SeqCst) { return Err("cancelled".into()); }
         Ok(m)
     }, |c, id, m| {
@@ -379,7 +471,7 @@ fn locate(cat: &Arc<Mutex<Catalog>>, r: &FileRef) -> Result<PathBuf, String> {
 #[tauri::command]
 pub async fn detect_preview(state: tauri::State<'_, CatalogState>, project_root: String, file: FileRef, params: detect::Params) -> Result<Vec<detect::Signal>, String> {
     let cat = state.get(&project_root)?;
-    blocking(move || detect_file(&locate(&cat, &file)?, &params, &AtomicBool::new(false))).await
+    blocking(move || detect_file(&locate(&cat, &file)?, &params, PASSAGE_S, &AtomicBool::new(false))).await
 }
 
 /// Template from a box in a recording, with what it finds in the same recording.
@@ -399,7 +491,7 @@ pub async fn template_preview(state: tauri::State<'_, CatalogState>, project_roo
         let (x, sr) = audio::read_mono(&path, from, t1 + 10.0).map_err(err)?;
         let template = template::make(&x, sr, t0 - from, t1 - from, f0.unwrap_or(0.0), f1.unwrap_or(0.0))
             .ok_or("this box cannot be a template: it is too small, or nothing in it stands out from its surroundings")?;
-        let matches = match_file(&path, &template, min_score, &AtomicBool::new(false))?;
+        let matches = match_file(&path, &template, min_score, PASSAGE_S, &AtomicBool::new(false))?;
         Ok(TemplatePreview { template, matches })
     }).await
 }
@@ -487,7 +579,7 @@ pub(crate) mod tests {
         let path = dir.0.join("A_20240501_040000.wav");
         let p = detect::Params { freq_min: 3000.0, freq_max: 5000.0, ..Default::default() };
         let never = AtomicBool::new(false);
-        let whole = detect_file(&path, &p, &never).unwrap();
+        let whole = detect_file(&path, &p, PASSAGE_S, &never).unwrap();
         let mut parts = Vec::new();
         // border at 5.2 s: inside the first call
         passages(&path, 5.2, 3.0, &never, |a, b, x, sr| {
@@ -498,5 +590,112 @@ pub(crate) mod tests {
         assert_eq!(whole.len(), 2);
         assert_eq!(parts.len(), 2, "{parts:?}");
         assert!(whole.iter().zip(&parts).all(|(a, b)| (a.t0 - b.t0).abs() < 0.02));
+    }
+
+    fn sound(path: &Path, seconds: f64, calls: &[(f64, f64)]) {
+        let mut seed = 5u32;
+        let x: Vec<f32> = (0..(24_000.0 * seconds) as usize).map(|k| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let t = k as f64 / 24_000.0;
+            let on = calls.iter().any(|c| t >= c.0 && t < c.1);
+            (if on { 0.1 * (2.0 * std::f64::consts::PI * 4000.0 * t).sin() } else { 0.0 } + 0.01 * (seed as f64 / 4_294_967_296.0 - 0.5)) as f32
+        }).collect();
+        audio::write_wav(path, &[x], 24_000, audio::SampleFormat::Pcm16, None).unwrap();
+    }
+
+    /// Every border between passages lies on, just before or just behind the start of a call, or inside one.
+    #[test]
+    fn calls_on_passage_borders_are_found_once() {
+        let dir = Tmp::new("borders");
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let p = dir.0.join("a.wav");
+        let calls: Vec<(f64, f64)> = [7.0 - 0.004, 14.0, 21.0 + 0.004, 28.0 - 0.2, 35.0 - 0.01, 42.0 + 0.01, 49.0 - 0.002, 56.0 + 0.002].iter().map(|t| (*t, t + 0.4)).collect();
+        sound(&p, 65.0, &calls);
+        let go = AtomicBool::new(false);
+        for noise_block in [10.0, 1.3, 2.7] {
+            let params = detect::Params { freq_min: 3000.0, freq_max: 5000.0, max_duration: 1.0, noise_block, ..Default::default() };
+            for passage in [7.0, 3.5] {
+                let d = detect_file(&p, &params, passage, &go).unwrap();
+                assert_eq!(d.iter().map(|s| (s.t0 * 20.0).round() / 20.0).collect::<Vec<_>>(), calls.iter().map(|c| (c.0 * 20.0).round() / 20.0).collect::<Vec<_>>(), "{noise_block} {passage}");
+            }
+        }
+        let (x, sr) = audio::read_mono(&p, 10.0, 20.0).unwrap();
+        let t = template::make(&x, sr, 3.95, 4.45, 3000.0, 5000.0).unwrap();
+        for passage in [7.0, 7.01, 6.993] { assert_eq!(match_file(&p, &t, 0.6, passage, &go).unwrap().len(), calls.len(), "{passage}"); }
+    }
+
+    /// A signal of almost two minutes that starts just before a border has its whole length.
+    #[test]
+    fn long_signals_over_a_border_are_whole() {
+        let dir = Tmp::new("long");
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let p = dir.0.join("a.wav");
+        sound(&p, 260.0, &[(95.0, 204.0)]);
+        let params = detect::Params { freq_min: 3000.0, freq_max: 5000.0, max_duration: 120.0, level_db: Some(-40.0), ..Default::default() };
+        let go = AtomicBool::new(false);
+        let (whole, parts) = (detect_file(&p, &params, 1000.0, &go).unwrap(), detect_file(&p, &params, 100.0, &go).unwrap());
+        assert_eq!((whole.len(), parts.len()), (1, 1), "{parts:?}");
+        assert!((whole[0].t1 - 204.0).abs() < 0.2 && (whole[0].t1 - parts[0].t1).abs() < 0.05, "{whole:?} {parts:?}");
+        assert!(check_detect(&DetectJob { name: "x".into(), params: detect::Params { max_duration: 1e4, ..params } }).is_err());
+    }
+
+    /// An import finds the file replaced while the old one is being analysed.
+    #[test]
+    fn results_of_replaced_audio_are_dropped() {
+        let dir = Tmp::new("replaced");
+        let (cat, ids) = project(&dir.0);
+        let job = runs::create_job(&cat.lock().unwrap(), "soundscape", "{}", "{}").unwrap();
+        for (outdated, kept, errors) in [(false, 1, 1), (true, 2, 0)] {
+            let mut p = Progress::silent(job, 2);
+            let mut got = 0;
+            each_of(&cat, &ids[..2], &mut p, outdated, |id, _, _| {
+                if id == ids[0] { cat.lock().unwrap().conn.execute("UPDATE asset SET mtime = mtime + 5 WHERE id = (SELECT asset_id FROM recording WHERE id = ?1)", [id]).unwrap(); }
+                Ok(())
+            }, |_, _, _| { got += 1; Ok(1) }).unwrap();
+            assert_eq!((got, p.event().errors), (kept, errors));
+        }
+    }
+
+    #[test]
+    fn a_short_rest_stays_out_even_when_it_is_a_passage_of_its_own() {
+        let dir = Tmp::new("rest");
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let p = dir.0.join("a.wav");
+        sound(&p, 43.0, &[]);
+        let starts = |passage| soundscape_file(&p, 10.0, passage, &AtomicBool::new(false)).unwrap().1.iter().map(|s| s.t0).collect::<Vec<_>>();
+        assert_eq!(starts(20.0), [0.0, 10.0, 20.0, 30.0]);
+        assert_eq!(starts(20.0), starts(100.0), "as in one go");
+        assert_eq!((piece_length(5.0), piece_length(90.0), piece_length(1e9)), (10.0, 90.0, 3600.0));
+    }
+
+    /// Cancel comes while the first recording is finished but not stored yet.
+    #[test]
+    fn what_was_finished_when_cancel_came_is_kept() {
+        let dir = Tmp::new("cancel-kept");
+        let (cat, ids) = project(&dir.0);
+        let job = runs::create_job(&cat.lock().unwrap(), "export", "{}", "{}").unwrap();
+        let mut p = Progress::silent(job, 1);
+        let mut kept = Vec::new();
+        let finished = each(&cat, &ids[..1], &mut p, |id, _, cancel| { cancel.store(true, Ordering::SeqCst); Ok(id) }, |_, id, v| { kept.push((id, v)); Ok(1) }).unwrap();
+        assert!(!finished);
+        assert_eq!(kept, [(ids[0], ids[0])]);
+        let mut p = Progress::silent(job, 1);
+        each(&cat, &ids[..1], &mut p, |_, _, cancel| -> Result<(), String> { cancel.store(true, Ordering::SeqCst); Err("cancelled".into()) }, |_, _, _| Ok(1)).unwrap();
+        assert_eq!(p.event().errors, 0, "given up is not a fault of the recording");
+    }
+
+    #[test]
+    fn memory_for_audio_is_shared() {
+        let b = Budget { free: Mutex::new(AUDIO_BYTES), back: std::sync::Condvar::new() };
+        let a = b.take(u64::MAX);
+        assert_eq!((a.1, *b.free.lock().unwrap()), (AUDIO_BYTES, 0));
+        std::thread::scope(|s| {
+            let t = s.spawn(|| b.take(10).1);
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            assert!(!t.is_finished(), "waits for room");
+            drop(a);
+            assert_eq!(t.join().unwrap(), 10);
+        });
+        assert_eq!(*b.free.lock().unwrap(), AUDIO_BYTES);
     }
 }

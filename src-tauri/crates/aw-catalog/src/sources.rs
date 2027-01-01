@@ -135,15 +135,13 @@ pub fn list(cat: &Catalog) -> Result<Vec<SourceInfo>> {
         config: r.get::<_, Option<String>>(6)?.and_then(|s| serde_json::from_str(&s).ok()),
         last_run_ms: r.get(7)?, last_error: r.get(8)?, recordings: r.get(9)?, last_import_ms: r.get(10)?, last_import_recordings: 0,
     }))?.collect::<std::result::Result<_, _>>()?;
-    for s in &mut out {
-        if let Some(t) = s.last_import_ms {
-            // One import can write several batches (one per BirdNET Live session).
-            s.last_import_recordings = cat.conn.query_row(
-                "SELECT COUNT(*) FROM source_recording sr JOIN import_batch b ON b.id = sr.import_id
-                 WHERE sr.source_id = ?1 AND (b.created_at = ?2 OR b.run_key IN (SELECT n.run_key FROM import_batch n
-                   JOIN source_recording y ON y.import_id = n.id WHERE y.source_id = ?1 AND n.created_at = ?2))", params![s.id, t], |r| r.get(0))?;
-        }
-    }
+    // The newest batch and the others of the same import call (one per BirdNET Live session).
+    let mut newest = cat.conn.prepare(
+        "SELECT COUNT(*) FROM source_recording sr JOIN import_batch b ON b.id = sr.import_id,
+                (SELECT n.id, n.run_key FROM source_recording y JOIN import_batch n ON n.id = y.import_id
+                 WHERE y.source_id = ?1 ORDER BY n.created_at DESC, n.id DESC LIMIT 1) last
+         WHERE sr.source_id = ?1 AND (b.id = last.id OR b.run_key = last.run_key)")?;
+    for s in &mut out { s.last_import_recordings = newest.query_row([s.id], |r| r.get(0))?; }
     Ok(out)
 }
 
@@ -241,6 +239,11 @@ mod tests {
         cat.conn.execute("UPDATE import_batch SET run_key = 'k' WHERE id IN (SELECT id FROM import_batch ORDER BY id DESC LIMIT 2)", []).unwrap();
         let last = facets(&cat, &Filter::default()).unwrap().last_import.unwrap();
         assert_eq!((last.recordings, last.ids.len(), last.source_id), (2, 2, Some(moor)));
+        assert_eq!(list(&cat).unwrap()[0].last_import_recordings, 2, "the two batches of one call");
+        // in the same millisecond: still two imports
+        cat.conn.execute("UPDATE import_batch SET run_key = NULL, created_at = (SELECT MAX(created_at) FROM import_batch)", []).unwrap();
+        assert_eq!(list(&cat).unwrap()[0].last_import_recordings, 1);
+        cat.conn.execute("UPDATE import_batch SET run_key = 'k' WHERE id IN (SELECT id FROM import_batch ORDER BY id DESC LIMIT 2)", []).unwrap();
         // an empty rescan does not move the source's last import
         let before = list(&cat).unwrap()[0].last_import_ms;
         std::thread::sleep(std::time::Duration::from_millis(5));

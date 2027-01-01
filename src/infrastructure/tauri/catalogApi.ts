@@ -3,7 +3,7 @@
 import type {
     CatalogCursor, CatalogFilter, CatalogPage, CatalogSort, Facets, HashProgress, HeatCell, ImportResult, Integrity, Preview, ProfileSpec, RootInfo, Suggestion, SiteInfo, ClockReport, ClockPeriod, ClockShift, DeviceInfo,
     SiteFields, DeviceFields, DeploymentInfo, DeriveReport, TagInfo, Selection, BulkEdit, BulkReport, RecordingDetail, CatalogStats,
-    MapData, MapDetections, DetectionGrid, TrackProfile, TrackInfo, MatchReport, TrackImport, DatasetInfo, DatasetEdit, Membership, BnlScan, BnlImportReport, BnlDavInput, BnlDavProbe, BnlDavSync, OnlineSource, DropStatus, DropNewInvite, DropImported, SourceInfo, ReceiverSettings, ReceiverSettingsPatch,
+    MapData, MapDetections, DetectionGrid, TrackDetections, TrackProfile, TrackInfo, MatchReport, TrackImport, DatasetInfo, DatasetEdit, Membership, BnlScan, BnlImportReport, BnlDavInput, BnlDavProbe, BnlDavSync, OnlineSource, DropStatus, DropNewInvite, DropImported, SourceInfo, ReceiverSettings, ReceiverSettingsPatch,
 } from '../../domain/catalog/catalog-types.ts';
 import type { ThumbResult, ThumbSpec } from '../../domain/catalog/thumb-grid.ts';
 
@@ -107,6 +107,8 @@ export const catalogApi = {
     trackProfile: (projectRoot: string, trackId: number) => call<TrackProfile>('catalog_track_profile', { projectRoot, trackId }),
     mapDetections: (projectRoot: string, filter: CatalogFilter, minScore: number, limit = 5000) =>
         call<MapDetections>('catalog_map_detections', { projectRoot, filter, minScore, limit }),
+    trackDetections: (projectRoot: string, trackId: number, filter: CatalogFilter, minScore: number, limit = 2000) =>
+        call<TrackDetections>('catalog_track_detections', { projectRoot, trackId, filter, minScore, limit }),
     detectionGrid: (projectRoot: string, filter: CatalogFilter, minScore: number, cls: string | null, cellDeg: number) =>
         call<DetectionGrid>('catalog_detection_grid', { projectRoot, filter, minScore, class: cls, cellDeg }),
     deleteTrack: (projectRoot: string, trackId: number) => call<void>('catalog_delete_track', { projectRoot, trackId }),
@@ -147,6 +149,8 @@ export const catalogApi = {
         call<ExportPreview>('export_preview', { projectRoot, filter, what, name }),
     /** Recordings meant by names or paths in other programs' tables. */
     matchFiles: (projectRoot: string, files: string[]) => call<(number | null)[]>('catalog_match_files', { projectRoot, files }),
+    /** Every label of these recordings, points in time and "not here" included. */
+    labelKeys: (projectRoot: string, ids: number[]) => call<{ recordingId: number; t0: number; t1: number; f0: number | null; f1: number | null; class: string; polarity: string }[]>('catalog_label_keys', { projectRoot, ids }),
     deleteRun: (projectRoot: string, runId: number) => call<number>('catalog_delete_run', { projectRoot, runId }),
     /** Name a class of a run, or move single detections; gives [id, class before]. */
     moveClass: (projectRoot: string, runId: number, which: { class: string } | { ids: number[] }, to: string) =>
