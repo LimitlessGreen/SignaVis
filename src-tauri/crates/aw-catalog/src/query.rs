@@ -1,7 +1,7 @@
 //! Library queries: filter, keyset-paged listing, facets, calendar heatmap.
 
 use crate::{Catalog, Result};
-use rusqlite::{ToSql, params_from_iter};
+use rusqlite::{OptionalExtension, ToSql, params_from_iter};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -49,6 +49,10 @@ pub struct Filter {
     pub sun: Option<crate::sun::SunWindow>,
     /// Review state: "new" (never opened), "open", "done", "todo" (not done).
     pub review: Option<String>,
+    /// Recordings any of these sources delivered (origin: folder, online folder, phones).
+    pub source_ids: Vec<i64>,
+    /// Recordings that came with these import batches ("Last import": one import run can be several batches).
+    pub import_ids: Vec<i64>,
 }
 
 /// Nesting limit for dynamic datasets that refer to other datasets (also stops cycles).
@@ -64,7 +68,7 @@ pub(crate) const LOCAL_DAY: &str = "date(((r.start_ms + COALESCE(r.local_offset_
 #[derive(Clone, Copy, PartialEq)]
 /// Filter part to leave out: a facet counts under the rest, so its own other values stay visible.
 /// `Time` leaves out both period and time of day (the calendar shows them dimmed instead).
-pub(crate) enum Skip { None, Site, Device, Tag, Dataset, Period, Hour, Time }
+pub(crate) enum Skip { None, Site, Device, Tag, Dataset, Period, Hour, Time, Source }
 
 pub(crate) fn where_clause(cat: &Catalog, f: &Filter, skip: Skip) -> Result<(String, Vec<Box<dyn ToSql>>)> {
     where_depth(cat, f, skip, 0)
@@ -99,6 +103,17 @@ fn where_depth(cat: &Catalog, f: &Filter, skip: Skip, depth: usize) -> Result<(S
         let q = vec!["?"; f.tag_ids.len()].join(",");
         push(format!("EXISTS (SELECT 1 FROM recording_tag x WHERE x.recording_id = r.id AND x.tag_id IN ({q}))"),
             f.tag_ids.iter().map(|v| Box::new(*v) as Box<dyn ToSql>).collect(), &mut p);
+    }
+    if skip != Skip::Source && !f.source_ids.is_empty() {
+        let q = vec!["?"; f.source_ids.len()].join(",");
+        push(format!("EXISTS (SELECT 1 FROM source_recording x WHERE x.recording_id = r.id AND x.source_id IN ({q}))"),
+            f.source_ids.iter().map(|v| Box::new(*v) as Box<dyn ToSql>).collect(), &mut p);
+    }
+    if !f.import_ids.is_empty() {
+        let q = vec!["?"; f.import_ids.len()].join(",");
+        let ids = || f.import_ids.iter().map(|v| Box::new(*v) as Box<dyn ToSql>);
+        push(format!("(a.import_id IN ({q}) OR EXISTS (SELECT 1 FROM source_recording x WHERE x.recording_id = r.id AND x.import_id IN ({q})))"),
+            ids().chain(ids()).collect(), &mut p);
     }
     if let Some([s, wst, n, e]) = f.bbox {
         let lon_cond = if wst <= e { format!("{POS_LON} BETWEEN ? AND ?") } else { format!("({POS_LON} >= ? OR {POS_LON} <= ?)") };
@@ -279,7 +294,27 @@ pub struct Facets {
     pub hours: Vec<i64>,
     /// Mean position [lat, lon] of the recordings with a position (own, else the site's); for sun times.
     pub center: Option<[f64; 2]>,
+    /// Origins under the filter without its own source selection.
+    pub sources: Vec<SourceFacet>,
+    /// Newest import batch in the whole catalog (for the "Last import" entry).
+    pub last_import: Option<LastImport>,
 }
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceFacet { pub id: i64, pub name: String, pub kind: String, pub count: i64 }
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LastImport {
+    /// Batches of the run (a BirdNET Live import writes one per session).
+    pub ids: Vec<i64>,
+    /// When the run started.
+    pub created_ms: i64,
+    pub recordings: i64,
+    pub source_id: Option<i64>,
+}
+
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -342,7 +377,41 @@ pub fn facets(cat: &Catalog, f: &Filter) -> Result<Facets> {
         let (lat, lon): (Option<f64>, Option<f64>) = cat.conn.query_row(&sql, params_from_iter(p.iter()), |r| Ok((r.get(0)?, r.get(1)?)))?;
         lat.zip(lon).map(|(a, b)| [a, b])
     };
-    Ok(Facets { total, bytes, seconds, first_ms, last_ms, no_start, review_open, review_done, sites, devices, tags, days, hours, center })
+    let sources = {
+        let (w, p) = where_clause(cat, f, Skip::Source)?;
+        let sql = format!("SELECT s.id, s.name, s.kind, COUNT(DISTINCT r.id) {FROM} JOIN source_recording x ON x.recording_id = r.id
+            JOIN source s ON s.id = x.source_id WHERE {w} GROUP BY s.id ORDER BY s.created_at, s.id");
+        let mut st = cat.conn.prepare(&sql)?;
+        st.query_map(params_from_iter(p.iter()), |r| Ok(SourceFacet { id: r.get(0)?, name: r.get(1)?, kind: r.get(2)?, count: r.get(3)? }))?
+            .collect::<std::result::Result<Vec<_>, _>>()?
+    };
+    let last_import = last_import(cat)?;
+    Ok(Facets { total, bytes, seconds, first_ms, last_ms, no_start, review_open, review_done, sites, devices, tags, days, hours, center, sources, last_import })
+}
+
+/// Newest import that brought recordings (new, or seen again from another source): the newest such
+/// batch and the others of the same import call.
+pub fn last_import(cat: &Catalog) -> Result<Option<LastImport>> {
+    const BROUGHT: &str = "(EXISTS (SELECT 1 FROM asset a WHERE a.import_id = b.id) OR EXISTS (SELECT 1 FROM source_recording x WHERE x.import_id = b.id))";
+    let newest: Option<(i64, i64, Option<i64>, Option<String>)> = cat.conn.query_row(
+        &format!("SELECT b.id, b.created_at, b.source_id, b.run_key FROM import_batch b WHERE {BROUGHT} ORDER BY b.created_at DESC, b.id DESC LIMIT 1"),
+        [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).optional()?;
+    let Some((id, mut created_ms, source_id, run_key)) = newest else { return Ok(None) };
+    let mut ids = vec![id];
+    if let Some(k) = run_key {
+        let rows: Vec<(i64, i64)> = cat.conn.prepare(
+            &format!("SELECT b.id, b.created_at FROM import_batch b WHERE b.run_key = ?1 AND {BROUGHT} ORDER BY b.created_at DESC, b.id DESC"))?
+            .query_map([&k], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<std::result::Result<_, _>>()?;
+        created_ms = rows.last().map_or(created_ms, |r| r.1);
+        ids = rows.into_iter().map(|r| r.0).collect();
+    }
+    let recordings = facets_count(cat, &Filter { import_ids: ids.clone(), ..Default::default() })?;
+    Ok(Some(LastImport { ids, created_ms, recordings, source_id }))
+}
+
+fn facets_count(cat: &Catalog, f: &Filter) -> Result<i64> {
+    let (w, p) = where_clause(cat, f, Skip::None)?;
+    Ok(cat.conn.query_row(&format!("SELECT COUNT(*) {FROM} WHERE {w}"), params_from_iter(p.iter()), |r| r.get(0))?)
 }
 
 pub fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
