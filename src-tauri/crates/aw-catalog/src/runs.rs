@@ -115,10 +115,18 @@ pub(crate) fn last_detection_id(conn: &rusqlite::Connection) -> Result<i64> {
     Ok(conn.query_row("SELECT COALESCE(MAX(id), 0) FROM detection", [], |r| r.get(0))?)
 }
 
+/// Labels that accepted these detections lose the link, also in the label as the app keeps it: the id
+/// may be given to another detection one day, which the label would then belong to.
+fn detach(conn: &rusqlite::Connection, ids: &str, p: &[&dyn rusqlite::ToSql]) -> Result<()> {
+    conn.execute(&format!("UPDATE label SET extra_json = CASE WHEN json_valid(extra_json) THEN CASE WHEN json_type(extra_json, '$.adoptedFrom.id') IS NOT NULL
+                             THEN json_set(extra_json, '$.adoptedFrom.id', NULL) ELSE extra_json END ELSE extra_json END,
+                           detection_id = NULL WHERE detection_id IN ({ids})"), p)?;
+    Ok(())
+}
+
 /// Drop a run's detections of one recording up to `last`; labels that accepted them lose the link.
 pub(crate) fn drop_detections(conn: &rusqlite::Connection, run_id: i64, recording_id: i64, last: i64) -> Result<()> {
-    conn.execute("UPDATE label SET detection_id = NULL WHERE detection_id IN
-                  (SELECT id FROM detection WHERE run_id = ?1 AND recording_id = ?2 AND id <= ?3)", params![run_id, recording_id, last])?;
+    detach(conn, "SELECT id FROM detection WHERE run_id = ?1 AND recording_id = ?2 AND id <= ?3", params![run_id, recording_id, last])?;
     conn.execute("DELETE FROM detection WHERE run_id = ?1 AND recording_id = ?2 AND id <= ?3", params![run_id, recording_id, last])?;
     Ok(())
 }
@@ -149,7 +157,7 @@ pub fn store_results(cat: &mut Catalog, run_id: i64, recording_id: i64, dets: &[
 /// one of them stay. Returns the number of detections removed.
 pub fn delete_run(cat: &mut Catalog, run_id: i64) -> Result<usize> {
     let tx = cat.conn.transaction()?;
-    tx.execute("UPDATE label SET detection_id = NULL WHERE detection_id IN (SELECT id FROM detection WHERE run_id = ?1)", [run_id])?;
+    detach(&tx, "SELECT id FROM detection WHERE run_id = ?1", params![run_id])?;
     tx.execute("UPDATE label SET run_id = NULL WHERE run_id = ?1", [run_id])?;
     tx.execute("DELETE FROM call_measure WHERE item IN (SELECT 'd:' || id FROM detection WHERE run_id = ?1)", [run_id])?;
     let n = tx.execute("DELETE FROM detection WHERE run_id = ?1", [run_id])?;
@@ -402,9 +410,11 @@ mod fk_tests {
         let det: i64 = cat.conn.query_row("SELECT id FROM detection", [], |r| r.get(0)).unwrap();
         cat.conn.execute("INSERT INTO call_measure(item, box, v) VALUES ('d:' || ?1, 'b', 1), ('l:a', 'b', 1)", [det]).unwrap();
         cat.conn.execute("INSERT INTO label_set(uid, name, kind, created_at, updated_at) VALUES ('own', 'Mine', 'annotation', 0, 0)", []).unwrap();
-        cat.conn.execute("INSERT INTO label(uid, label_set_id, recording_id, t0, t1, class, polarity, source, run_id, detection_id, created_at, updated_at)
-                          VALUES ('a', last_insert_rowid(), ?1, 0, 3, 'x', 'present', 'accepted', ?2, ?3, 0, 0)", params![rec, run, det]).unwrap();
+        cat.conn.execute("INSERT INTO label(uid, label_set_id, recording_id, t0, t1, class, polarity, source, run_id, detection_id, extra_json, created_at, updated_at)
+                          VALUES ('a', last_insert_rowid(), ?1, 0, 3, 'x', 'present', 'accepted', ?2, ?3, json_object('adoptedFrom', json_object('id', 'det:' || ?3, 'setId', 'run:u'), 'tags', json('{}')), 0, 0)", params![rec, run, det]).unwrap();
         assert_eq!(delete_run(&mut cat, run).unwrap(), 1);
+        // the app saves the label as it has it: the id must not lead to a later detection that gets it
+        assert_eq!(cat.conn.query_row("SELECT extra_json FROM label", [], |r| r.get::<_, String>(0)).unwrap(), r#"{"adoptedFrom":{"id":null,"setId":"run:u"},"tags":{}}"#);
         let left: (i64, i64, i64, Option<i64>) = cat.conn.query_row("SELECT (SELECT COUNT(*) FROM run), (SELECT COUNT(*) FROM call_measure), (SELECT COUNT(*) FROM label), run_id FROM label",
             [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap();
         assert_eq!(left, (0, 1, 1, None));

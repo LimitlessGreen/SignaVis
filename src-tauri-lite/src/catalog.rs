@@ -762,13 +762,13 @@ pub async fn review_open_ids(state: tauri::State<'_, CatalogState>, project_root
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct DetInfo { tile: rv::Tile, class: String, run_uid: String, review: Option<String> }
+pub struct DetInfo { tile: rv::Tile, class: String, run_id: i64, run_uid: String, review: Option<String> }
 
 #[tauri::command]
 pub async fn review_detections(state: tauri::State<'_, CatalogState>, project_root: String, ids: Vec<i64>) -> Result<Vec<DetInfo>, String> {
     let cat = state.get(&project_root)?;
     blocking(move || Ok(rv::by_ids(&*cat.lock().map_err(err)?, &ids, &machine_name()).map_err(err)?
-        .into_iter().map(|d| DetInfo { tile: d.tile, class: d.class, run_uid: d.run_uid, review: d.review }).collect())).await
+        .into_iter().map(|d| DetInfo { tile: d.tile, class: d.class, run_id: d.run_id, run_uid: d.run_uid, review: d.review }).collect())).await
 }
 
 /// Spectrogram tiles of detections (file found through the catalog; window padded by `pad_s`).

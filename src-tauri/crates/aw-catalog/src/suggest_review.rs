@@ -158,7 +158,7 @@ pub fn open_ids(cat: &Catalog, f: &Filter, run_id: i64, class: &str, band: Band)
 
 /// A detection with what a decision needs: class, run uid and the stored review
 /// (also when a present label makes it "accepted").
-pub struct DetRow { pub tile: Tile, pub class: String, pub run_uid: String, pub review: Option<String> }
+pub struct DetRow { pub tile: Tile, pub class: String, pub run_id: i64, pub run_uid: String, pub review: Option<String> }
 
 /// Detections by id (for building labels of accepted ones); unknown ids are left out.
 pub fn by_ids(cat: &Catalog, ids: &[i64], machine: &str) -> Result<Vec<DetRow>> {
@@ -166,14 +166,14 @@ pub fn by_ids(cat: &Catalog, ids: &[i64], machine: &str) -> Result<Vec<DetRow>> 
         "SELECT d.id, d.recording_id, d.t0, d.t1, d.f0, d.f1, d.score, d.class, u.uid, r.start_ms, r.local_offset_min,
            (SELECT name FROM site s WHERE s.id = r.site_id),
            (SELECT loc.path || '/' || a.rel_path FROM asset a JOIN root_location loc ON loc.root_id = a.root_id AND loc.machine = ?2
-             WHERE a.id = r.asset_id), d.review, {STATE}
+             WHERE a.id = r.asset_id), d.review, {STATE}, d.run_id
          FROM detection d JOIN run u ON u.id = d.run_id JOIN recording r ON r.id = d.recording_id WHERE d.id = ?1"))?;
     let mut out = Vec::with_capacity(ids.len());
     for id in ids {
         let row = st.query_row(rusqlite::params![id, machine], |r| Ok(DetRow { tile: Tile {
             id: r.get(0)?, recording_id: r.get(1)?, t0: r.get(2)?, t1: r.get(3)?, f0: r.get(4)?, f1: r.get(5)?, score: r.get(6)?,
             state: r.get(14)?, start_ms: r.get(9)?, local_offset_min: r.get(10)?, site: r.get(11)?, path: r.get(12)?,
-        }, class: r.get(7)?, run_uid: r.get(8)?, review: r.get(13)? }));
+        }, class: r.get(7)?, run_id: r.get(15)?, run_uid: r.get(8)?, review: r.get(13)? }));
         match row {
             Ok(x) => out.push(x),
             Err(rusqlite::Error::QueryReturnedNoRows) => {}

@@ -433,10 +433,10 @@ fn table_text(table: Table, r: &Rec, file: &str, path: &str, nyquist: Option<f64
         let score = c.score.map_or(String::new(), |s| format!("{s:.4}"));
         let (date, begin) = clock(r, c.t0).unwrap_or_default();
         let mut cells = if table == Table::Raven {
-            vec![(i + 1).to_string(), "Spectrogram 1".into(), "1".into(), format!("{:.6}", c.t0), format!("{:.6}", c.t1), hz(c.f0.or(Some(0.0))), hz(c.f1.or(nyquist)),
+            vec![(i + 1).to_string(), "Spectrogram 1".into(), (c.channel.unwrap_or(0).max(0) + 1).to_string(), format!("{:.6}", c.t0), format!("{:.6}", c.t1), hz(c.f0.or(Some(0.0))), hz(c.f1.or(nyquist)),
                 class, score, line(file), line(path), format!("{:.6}", c.t0), date, begin]
         } else {
-            vec![csv(file), csv(r.site.as_deref().unwrap_or_default()), date, begin, csv(&c.class), score, format!("{:.4}", c.t0), format!("{:.4}", c.t1), hz(c.f0), hz(c.f1)]
+            vec![csv(file), csv(r.site.as_deref().unwrap_or_default()), date, begin, csv(&c.class), score, format!("{:.4}", c.t0), format!("{:.4}", c.t1), hz(c.f0), hz(c.f1), csv(path)]
         };
         cells.extend(fields.iter().map(|k| {
             let v = c.tags.as_ref().and_then(|t| t.get(k)).map_or(String::new(), |v| v.as_str().map_or(v.to_string(), str::to_string));
@@ -449,15 +449,28 @@ fn table_text(table: Table, r: &Rec, file: &str, path: &str, nyquist: Option<f64
     out
 }
 
+/// Titles of the labels' own fields; one that the table has already gets a number ("Sex 2").
+fn field_titles(table: Table, fixed: &[&str], fields: &[String]) -> Vec<String> {
+    let mut used: HashSet<String> = fixed.iter().copied().chain(MEASURES.iter().map(|m| m.1)).map(str::to_lowercase).collect();
+    // the presets first: theirs is the plain name
+    let preset = |k: &str| match k { "soundType" => Some("Sound Type"), "sex" => Some("Sex"), "lifeStage" => Some("Life Stage"), "remarks" => Some("Remarks"), _ => None };
+    used.extend(fields.iter().filter_map(|k| preset(k)).map(str::to_lowercase));
+    fields.iter().map(|k| {
+        if let Some(t) = preset(k) { return t.to_string(); }
+        let name = line(k);
+        let title = (1..).map(|n| if n == 1 { name.clone() } else { format!("{name} {n}") }).find(|t| used.insert(t.to_lowercase())).unwrap_or_default();
+        if table == Table::Csv { csv(&title) } else { title }
+    }).collect()
+}
+
 fn table_head(table: Table, fields: &[String], measured: bool) -> String {
     let (cells, sep): (&[&str], &str) = match table {
         Table::Audacity => return String::new(),
         Table::Raven => (&["Selection", "View", "Channel", "Begin Time (s)", "End Time (s)", "Low Freq (Hz)", "High Freq (Hz)", "Species", "Confidence", "Begin File", "Begin Path",
             "File Offset (s)", "Begin Date", "Begin Clock Time"], "\t"),
-        Table::Csv => (&["recording", "site", "date", "time", "species", "score", "start_s", "end_s", "low_hz", "high_hz"], ","),
+        Table::Csv => (&["recording", "site", "date", "time", "species", "score", "start_s", "end_s", "low_hz", "high_hz", "path"], ","),
     };
-    let field = |k: &String| match k.as_str() { "soundType" => "Sound Type".into(), "sex" => "Sex".into(), "lifeStage" => "Life Stage".into(), "remarks" => "Remarks".into(), k if table == Table::Csv => csv(k), k => line(k) };
-    cells.iter().map(|s| s.to_string()).chain(fields.iter().map(field)).chain(MEASURES.iter().filter(|_| measured).map(|(_, n, _)| n.to_string())).collect::<Vec<_>>().join(sep) + "\n"
+    cells.iter().map(|s| s.to_string()).chain(field_titles(table, cells, fields)).chain(MEASURES.iter().filter(|_| measured).map(|(_, n, _)| n.to_string())).collect::<Vec<_>>().join(sep) + "\n"
 }
 
 /// Write the calls as tables; needs no audio, so recordings on another computer are fine.
@@ -483,7 +496,8 @@ fn tables(j: &ExportJob, table: Table, cat: &Arc<Mutex<Catalog>>, todo: &[i64], 
         let mut calls: Vec<&store::Call> = by_rec[&id].iter().filter_map(|i| i.call.as_ref()).collect();
         calls.sort_by(|a, b| a.t0.total_cmp(&b.t0).then(a.t1.total_cmp(&b.t1)));
         let file = calls.first().and_then(|c| c.path.as_deref()).map_or(r.stem.clone(), |x| x.rsplit(['/', '\\']).next().unwrap_or(x).to_string());
-        let full = path.map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
+        // files of the same name in several folders: the path tells them apart, also without the files here
+        let full = path.map(|x| x.to_string_lossy().into_owned()).unwrap_or_else(|| calls.first().and_then(|c| c.path.clone()).filter(|_| table == Table::Csv).unwrap_or_default());
         let with = if table == Table::Csv { any } else { measured(&by_rec[&id]) };
         let text = table_text(table, r, &file, &full, nyquist, &calls, &fields, with);
         if table == Table::Csv { one += &text; } else {
@@ -709,6 +723,18 @@ mod tests {
     }
 
     #[test]
+    fn no_two_columns_of_a_table_have_one_name() {
+        let fields = ["Path", "Sound Type", "channel", "peak freq (hz)", "sex", "sound type", "soundType"].map(String::from);
+        for (table, sep) in [(Table::Raven, '\t'), (Table::Csv, ',')] {
+            let head = table_head(table, &fields, true).trim_end().to_lowercase();
+            let all: Vec<&str> = head.split(sep).collect();
+            assert_eq!(all.iter().collect::<HashSet<_>>().len(), all.len(), "{head}");
+            assert!(head.contains(&format!("{sep}sound type 2{sep}")) && head.contains(&format!("{sep}peak freq (hz) 2{sep}")), "{head}");
+        }
+        assert!(table_head(Table::Raven, &["Sound Type".into()], false).ends_with("\tSound Type\n"), "alone it keeps its name");
+    }
+
+    #[test]
     fn calls_as_tables() {
         let dir = Tmp::new("tables");
         let (cat, ids) = project(&dir.0);
@@ -747,8 +773,9 @@ mod tests {
         assert_eq!((go(Table::Csv, "{recording}"), go(Table::Csv, "all calls")), (1, 1));
         let t = std::fs::read_to_string(out.join("calls.csv")).unwrap();
         assert_eq!(t.lines().count(), 5, "{t}");
-        assert_eq!(t.lines().next().unwrap().split(',').count(), 36);
-        assert!(t.lines().skip(1).all(|l| l.split(',').nth(10).unwrap().parse::<f64>().is_ok_and(|f| (3000.0..5000.0).contains(&f))), "peak frequency: {t}");
+        assert_eq!(t.lines().next().unwrap().split(',').count(), 37);
+        assert!(t.lines().skip(1).all(|l| Path::new(l.split(',').nth(10).unwrap()).is_file()), "the path of each file: {t}");
+        assert!(t.lines().skip(1).all(|l| l.split(',').nth(11).unwrap().parse::<f64>().is_ok_and(|f| (3000.0..5000.0).contains(&f))), "peak frequency: {t}");
         assert!(out.join("all calls.csv").is_file());
     }
 

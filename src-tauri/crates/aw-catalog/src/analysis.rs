@@ -34,6 +34,8 @@ pub struct Call {
     /// Measured and still for this box; `values` is None then when there was nothing to measure.
     pub measured: bool,
     pub values: Option<serde_json::Value>,
+    /// Channel of an own label, from 0.
+    pub channel: Option<i64>,
     /// Fields of an own label (sound type, sex, remarks, the user's own).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tags: Option<serde_json::Map<String, serde_json::Value>>,
@@ -73,8 +75,10 @@ pub fn calls(cat: &Catalog, f: &Filter, source: &Source, v: i64, floor: f64, lim
     let mut st = cat.conn.prepare(&format!(
         "SELECT c.item, c.recording_id, c.t0, c.t1, c.f0, c.f1, c.class, c.score, (SELECT name FROM site s WHERE s.id = r.site_id),
                 (SELECT rel_path FROM asset a WHERE a.id = r.asset_id), r.start_ms, r.local_offset_min, m.box, m.v, m.values_json,
-                CASE WHEN c.item LIKE 'l:%' THEN (SELECT json_extract(extra_json, '$.tags') FROM label l WHERE l.uid = substr(c.item, 3) AND json_valid(extra_json)) END
+                CASE WHEN json_valid(l.extra_json) THEN CASE WHEN json_type(l.extra_json, '$.tags') = 'object' THEN json_extract(l.extra_json, '$.tags') END END,
+                CASE WHEN json_valid(l.extra_json) THEN CASE WHEN json_type(l.extra_json, '$.channel') = 'integer' THEN json_extract(l.extra_json, '$.channel') END END
          FROM ({sql}) c JOIN recording r ON r.id = c.recording_id LEFT JOIN call_measure m ON m.item = c.item
+              LEFT JOIN label l ON c.item LIKE 'l:%' AND l.uid = substr(c.item, 3)
          WHERE c.recording_id IN ({view}) ORDER BY r.start_ms, c.recording_id, c.t0 LIMIT {limit}"))?;
     let rows = st.query_map(params_from_iter(p.iter()), |r| {
         let (t0, t1, f0, f1) = (r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?);
@@ -84,7 +88,7 @@ pub fn calls(cat: &Catalog, f: &Filter, source: &Source, v: i64, floor: f64, lim
         let tags: Option<serde_json::Map<String, serde_json::Value>> = r.get::<_, Option<String>>(15)?.and_then(|j| serde_json::from_str(&j).ok());
         Ok(Call { item: r.get(0)?, recording_id: r.get(1)?, t0, t1, f0, f1, class: r.get(6)?, score: r.get(7)?, site: r.get(8)?, path: r.get(9)?,
             start_ms: r.get(10)?, local_offset_min: r.get(11)?, measured, values: json.and_then(|j| serde_json::from_str(&j).ok()),
-            tags: tags.filter(|t| !t.is_empty()) })
+            channel: r.get(16)?, tags: tags.filter(|t| !t.is_empty()) })
     })?.collect::<std::result::Result<Vec<_>, _>>()?;
     Ok((rows, total))
 }
@@ -269,12 +273,13 @@ mod tests {
     fn labels_bring_their_fields() {
         let cat = Catalog::open_in_memory().unwrap();
         cat.conn.execute("INSERT INTO recording(id, uid, source) VALUES (1, 'r', 'url')", []).unwrap();
-        for (u, x) in [("a", Some(r#"{"tags":{"Behaviour":"duet"}}"#)), ("b", Some("{}")), ("c", Some("not json")), ("d", None)] {
+        for (u, x) in [("a", Some(r#"{"tags":{"Behaviour":"duet"}}"#)), ("b", Some("{}")), ("c", Some("not json")), ("d", None), ("e", Some(r#"{"tags":1,"channel":"left"}"#)), ("f", Some(r#"{"tags":"x","channel":1}"#))] {
             label(&cat, u, 1, 0.0, 1.0, "Owl", "present");
             cat.conn.execute("UPDATE label SET extra_json = ?2 WHERE uid = ?1", params![u, x]).unwrap();
         }
         let got = calls(&cat, &Filter::default(), &Source::Labels, 1, 0.0, 10).unwrap().0;
-        assert_eq!(got.len(), 4);
+        assert_eq!(got.len(), 6);
+        assert_eq!(got.iter().filter_map(|c| c.channel).collect::<Vec<_>>(), [1]);
         assert!(got.iter().all(|c| c.tags.as_ref().map(|t| t["Behaviour"] == "duet") == (c.item == "l:a").then_some(true)));
     }
 
