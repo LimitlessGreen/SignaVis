@@ -307,7 +307,7 @@ export class LibraryView {
             if (p.error) { this.#setStats(`Import of phone uploads failed: ${p.error}`); return; }
             if (p.report?.sessions) {
                 this.#setStats(`${p.origin ?? 'Phone uploads'}: ${bnlImportSummary(p.report)}`);
-                this.#afterImport();
+                this.#afterImport({ keepPicks: true });   // not asked for: what is selected stays
             }
         }).then((u) => { if (this.#disposed) u(); else this.#unlistenDrop = u; }).catch(() => {});
         this.#applyView();
@@ -1371,9 +1371,9 @@ export class LibraryView {
         if (path) void dlg.useFolder(path);
     }
 
-    #afterImport() {
+    #afterImport(opts: { keepPicks?: boolean } = {}) {
         this.#v.catalogChanged();
-        void this.reload();
+        void this.reload(opts);
         // Headers + fingerprints of new files in the background (renames are recognised on the next import).
         void catalogApi.hashStart(this.#o.projectRoot).catch(() => {}).finally(() => void this.#loadIntegrity());
     }

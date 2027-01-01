@@ -29,12 +29,11 @@ export function nearestByDist(pts: ProfilePoint[], distM: number): number {
     return lo > 0 && distM - pts[lo - 1].distM <= pts[lo].distM - distM ? lo - 1 : lo;
 }
 
-/** Detections made on the track: within its time span (plus `slackMs`), each with its distance along it. */
-export function detectionsOnTrack(p: TrackProfile, dets: MapDetection[], slackMs = 60_000): { det: MapDetection; distM: number }[] {
+/** The detections of a track (`trackDetections`), each with its distance along it, in that order. */
+export function detectionsOnTrack(p: TrackProfile, dets: MapDetection[]): { det: MapDetection; distM: number }[] {
     const pts = p.points;
     if (!pts.length) return [];
-    const t0 = pts[0].tMs - slackMs, t1 = pts[pts.length - 1].tMs + slackMs;
-    return dets.filter((d) => d.tMs != null && d.tMs >= t0 && d.tMs <= t1)
+    return dets.filter((d) => d.tMs != null)
         .map((det) => ({ det, distM: pts[nearestByTime(pts, det.tMs!)].distM }))
         .sort((a, b) => a.distM - b.distM);
 }

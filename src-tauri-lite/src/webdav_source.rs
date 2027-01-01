@@ -58,6 +58,11 @@ pub fn resolve_source(input: &str) -> Result<ResolvedSource, String> {
     let rest = rest.split(['#', '?']).next().unwrap_or("");
     let (host, path) = rest.split_once('/').map_or((rest, ""), |(h, p)| (h, p));
     if host.is_empty() { return Err("The address has no host".into()); }
+    // The address is stored with the project and shown; a password in it would be too.
+    if host.contains('@') {
+        return Err("The address must not contain a user name or password: enter them in the fields below it".into());
+    }
+    if let Err(e) = reqwest::Url::parse(&format!("{scheme}://{host}/")) { return Err(format!("Not a valid address: {e}")); }
     if scheme == "http" && !is_lan_host(host) {
         return Err("Plain http is only allowed for hosts in the local network; use https".into());
     }
@@ -83,7 +88,7 @@ pub fn resolve_source(input: &str) -> Result<ResolvedSource, String> {
     Ok(ResolvedSource { url, user: None, name, kind: "webdav", fallback_url: None })
 }
 
-fn host_name(host: &str) -> String { host.rsplit_once('@').map_or(host, |(_, h)| h).split(':').next().unwrap_or(host).to_string() }
+fn host_name(host: &str) -> String { host.split(':').next().unwrap_or(host).to_string() }
 
 /// Same rule as the BirdNET Live app: private IPv4, link-local, localhost, .local/.lan.
 fn is_lan_host(host: &str) -> bool {
@@ -161,10 +166,13 @@ fn is_session(rel: &str) -> bool { aw_catalog::birdnet_live::classify_zip(rel).i
 
 /// Files of a BirdNET Live folder worth mirroring: session ZIPs and device registrations.
 fn wanted(rel: &str) -> bool {
-    let name = rel.rsplit('/').next().unwrap_or(rel);
-    is_session(rel)
-        || (name.to_ascii_lowercase().ends_with(".json") && (rel.starts_with(".birdnet-live/") || name.starts_with(".birdnet-live__")))
+    is_session(rel) || is_registration(rel)
 }
+
+fn is_registration(rel: &str) -> bool { aw_catalog::birdnet_live::registration_code(rel).is_some() }
+
+/// Most bytes of a file worth fetching: the importer reads no larger registration.
+fn max_bytes(rel: &str) -> u64 { if is_registration(rel) { aw_catalog::birdnet_live::MAX_REGISTRATION } else { u64::MAX } }
 
 /// Only descend into the registration folder and device folders.
 fn descend(rel: &str, depth: usize) -> bool {
@@ -284,7 +292,8 @@ impl Remote {
         Ok(out)
     }
 
-    async fn download(&self, rel: &str, dest: &Path) -> Result<u64, String> {
+    /// Fetch `rel` into `dest`; more than `max` bytes are an error and leave nothing behind.
+    async fn download(&self, rel: &str, dest: &Path, max: u64) -> Result<u64, String> {
         use tokio::io::AsyncWriteExt;
         let url = self.url_of(rel);
         let mut res = self.req(reqwest::Method::GET, &url).send().await.map_err(|e| format!("{rel}: {e}"))?;
@@ -295,8 +304,13 @@ impl Remote {
         let mut f = tokio::fs::File::create(&tmp).await.map_err(|e| e.to_string())?;
         let mut n = 0u64;
         while let Some(chunk) = res.chunk().await.map_err(|e| format!("{rel}: {e}"))? {
-            f.write_all(&chunk).await.map_err(|e| e.to_string())?;
             n += chunk.len() as u64;
+            if n > max {
+                drop(f);
+                let _ = tokio::fs::remove_file(&tmp).await;
+                return Err(too_large(max));
+            }
+            f.write_all(&chunk).await.map_err(|e| e.to_string())?;
         }
         f.flush().await.map_err(|e| e.to_string())?;
         drop(f);
@@ -304,6 +318,8 @@ impl Remote {
         Ok(n)
     }
 }
+
+fn too_large(max: u64) -> String { format!("larger than the {} KB a registration can have; not fetched", max >> 10) }
 
 // ── Keychain ─────────────────────────────────────────────────────────────
 
@@ -446,7 +462,9 @@ pub async fn sync(project_root: &Path, input: &SourceInput) -> Result<SyncResult
     for f in &files {
         let Some(local) = safe_join(&mirror, &f.rel).filter(|l| no_links(&mirror, l)) else { out.failed.push((f.rel.clone(), "unsafe path".into())); continue };
         if !changed(f, manifest.get(&f.rel), &local) { out.unchanged += 1; continue; }
-        match p.remote.download(&f.rel, &local).await {
+        let max = max_bytes(&f.rel);
+        if f.size.is_some_and(|n| n > max) { out.failed.push((f.rel.clone(), too_large(max))); continue; }
+        match p.remote.download(&f.rel, &local, max).await {
             Ok(n) => {
                 out.downloaded += 1; out.bytes += n;
                 manifest.insert(f.rel.clone(), ManifestEntry { size: f.size, etag: f.etag.clone(), modified: f.modified.clone() });
@@ -506,6 +524,56 @@ mod tests {
         assert!(resolve_source("http://192.168.1.20:8080/drop/").is_ok());
         assert!(resolve_source("http://nas.local/drop").is_ok());
         assert!(resolve_source("ftp://x/").is_err());
+    }
+
+    #[test]
+    fn refuses_a_password_in_the_address() {
+        for a in ["https://lead:secret@cloud.example.org/dav/", "https://lead@cloud.example.org/dav/", "http://u:p@192.168.1.20/drop/",
+                  "https://u:p@cloud.example.org/s/Tok", "HTTPS://u:p@cloud.example.org?x=/", "https://u:p%40x@cloud.example.org/"] {
+            let e = resolve_source(a).unwrap_err();
+            assert!(e.contains("user name or password") && !e.contains("secret"), "{a}: {e}");
+        }
+        assert!(resolve_source("https://u:pa/ss@cloud.example.org/").is_err(), "no address either way");
+        // Nextcloud user names are often mail addresses
+        let s = resolve_source("https://cloud.example.org/remote.php/dav/files/lead@example.org/Field").unwrap();
+        assert_eq!(s.url, "https://cloud.example.org/remote.php/dav/files/lead@example.org/Field/");
+    }
+
+    /// A server that lists an oversized registration, or one that is longer than it says.
+    #[test]
+    fn oversized_registrations_are_not_fetched() {
+        use std::io::{Read, Write};
+        let big = aw_catalog::birdnet_live::MAX_REGISTRATION as usize + 1;
+        let listing = |href: &str, files: &[(&str, usize)]| format!(r#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>{href}</d:href></d:response>{}</d:multistatus>"#,
+            files.iter().map(|(n, len)| format!(r#"<d:response><d:href>{href}{n}</d:href><d:propstat><d:prop><d:getcontentlength>{len}</d:getcontentlength><d:getetag>"1"</d:getetag></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"#)).collect::<String>());
+        let root = listing("/dav/", &[(".birdnet-live__1a2b3c4d.json", big), (".birdnet-live__2a2b3c4d.json", 20), (".birdnet-live__3a2b3c4d.json", 20)]);
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/dav/", l.local_addr().unwrap());
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let log = asked.clone();
+        std::thread::spawn(move || for c in l.incoming() {
+            let mut c = c.unwrap();
+            let (mut req, mut b) = (Vec::new(), [0u8; 4096]);
+            while !req.windows(4).any(|w| w == b"\r\n\r\n") { match c.read(&mut b) { Ok(n) if n > 0 => req.extend(&b[..n]), _ => break } }
+            let line = String::from_utf8_lossy(&req).lines().next().unwrap_or("").to_string();
+            let (status, body) = if line.starts_with("PROPFIND") { ("207 Multi-Status", root.clone().into_bytes()) }
+                else if line.contains("3a2b3c4d") { ("200 OK", b"{\"participant\":\"A\"}".to_vec()) }
+                else { ("200 OK", vec![b' '; big]) };
+            log.lock().unwrap().push(line);
+            let _ = write!(c, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+            let _ = c.write_all(&body);
+        });
+        let proj = std::env::temp_dir().join(format!("svwd-big-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&proj);
+        std::fs::create_dir_all(&proj).unwrap();
+        let input = SourceInput { address: url, user: None, password: None, remember: false };
+        let r = tauri::async_runtime::block_on(sync(&proj, &input)).unwrap();
+        assert_eq!((r.downloaded, r.failed.len()), (1, 2), "{r:?}");
+        let mut left: Vec<String> = std::fs::read_dir(&r.mirror).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        assert_eq!(left, [".birdnet-live__3a2b3c4d.json", ".sync.json"]);
+        assert!(!asked.lock().unwrap().iter().any(|l| l.contains("1a2b3c4d")), "the listing already says it is too large");
+        std::fs::remove_dir_all(&proj).unwrap();
     }
 
     const MULTI: &str = r#"<?xml version="1.0"?>

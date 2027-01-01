@@ -242,6 +242,7 @@ fn handle(st: &mut State, cmd: &str, a: Args) -> R {
         "catalog_tracks" => j(serde_json::to_value(aw_catalog::geo::tracks(st.cat(&a.project_root)?).map_err(e)?)),
         "catalog_track_line" => j(serde_json::to_value(aw_catalog::geo::track_line(st.cat(&a.project_root)?, a.track_id.ok_or("trackId missing")?, 2000).map_err(e)?)),
         "catalog_track_profile" => j(serde_json::to_value(aw_catalog::geo::track_profile(st.cat(&a.project_root)?, a.track_id.ok_or("trackId missing")?, 2000).map_err(e)?)),
+        "catalog_track_detections" => j(serde_json::to_value(aw_catalog::geo::track_detections(st.cat(&a.project_root)?, a.track_id.ok_or("trackId missing")?, &a.filter, a.min_score.unwrap_or(0.0), a.limit.unwrap_or(2000)).map_err(e)?)),
         "catalog_map_detections" => j(serde_json::to_value(aw_catalog::geo::map_detections(st.cat(&a.project_root)?, &a.filter, a.min_score.unwrap_or(0.0), a.limit.unwrap_or(5000) as i64).map_err(e)?)),
         "catalog_detection_grid" => j(serde_json::to_value(aw_catalog::geo::detection_grid(st.cat(&a.project_root)?, &a.filter, a.min_score.unwrap_or(0.0), a.class.as_deref(), a.cell_deg.unwrap_or(0.001)).map_err(e)?)),
         "catalog_delete_track" => { aw_catalog::geo::delete_track(st.cat(&a.project_root)?, a.track_id.ok_or("trackId missing")?).map_err(e)?; Ok(Value::Null) }

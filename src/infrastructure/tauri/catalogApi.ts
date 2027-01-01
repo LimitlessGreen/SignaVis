@@ -3,7 +3,7 @@
 import type {
     CatalogCursor, CatalogFilter, CatalogPage, CatalogSort, Facets, HashProgress, HeatCell, ImportResult, Integrity, Preview, ProfileSpec, RootInfo, Suggestion, SiteInfo, ClockReport, ClockPeriod, ClockShift, DeviceInfo,
     SiteFields, DeviceFields, DeploymentInfo, DeriveReport, TagInfo, Selection, BulkEdit, BulkReport, RecordingDetail, CatalogStats,
-    MapData, MapDetections, DetectionGrid, TrackProfile, TrackInfo, MatchReport, TrackImport, DatasetInfo, DatasetEdit, Membership, BnlScan, BnlImportReport, BnlDavInput, BnlDavProbe, BnlDavSync, OnlineSource, DropStatus, DropNewInvite, DropImported, SourceInfo, ReceiverSettings, ReceiverSettingsPatch,
+    MapData, MapDetections, DetectionGrid, TrackDetections, TrackProfile, TrackInfo, MatchReport, TrackImport, DatasetInfo, DatasetEdit, Membership, BnlScan, BnlImportReport, BnlDavInput, BnlDavProbe, BnlDavSync, OnlineSource, DropStatus, DropNewInvite, DropImported, SourceInfo, ReceiverSettings, ReceiverSettingsPatch,
 } from '../../domain/catalog/catalog-types.ts';
 import type { ThumbResult, ThumbSpec } from '../../domain/catalog/thumb-grid.ts';
 
@@ -105,6 +105,8 @@ export const catalogApi = {
     trackProfile: (projectRoot: string, trackId: number) => call<TrackProfile>('catalog_track_profile', { projectRoot, trackId }),
     mapDetections: (projectRoot: string, filter: CatalogFilter, minScore: number, limit = 5000) =>
         call<MapDetections>('catalog_map_detections', { projectRoot, filter, minScore, limit }),
+    trackDetections: (projectRoot: string, trackId: number, filter: CatalogFilter, minScore: number, limit = 2000) =>
+        call<TrackDetections>('catalog_track_detections', { projectRoot, trackId, filter, minScore, limit }),
     detectionGrid: (projectRoot: string, filter: CatalogFilter, minScore: number, cls: string | null, cellDeg: number) =>
         call<DetectionGrid>('catalog_detection_grid', { projectRoot, filter, minScore, class: cls, cellDeg }),
     deleteTrack: (projectRoot: string, trackId: number) => call<void>('catalog_delete_track', { projectRoot, trackId }),

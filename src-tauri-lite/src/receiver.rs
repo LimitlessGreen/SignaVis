@@ -38,11 +38,35 @@ pub struct ReceiverSettings {
     pub notify: bool,
     /// Stop after this many days without an upload (0 = never).
     pub pause_after_days: u32,
+    /// Days without an upload so far.
+    pub quiet: Quiet,
+}
+
+/// Days on which Lite received and nothing came. Counted over restarts; days on which Lite did not run do not
+/// count, as no phone could upload then.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Quiet {
+    days: u32,
+    /// Day counted last ("2027-01-31", UTC); empty: counting starts with the next one.
+    day: String,
+}
+
+impl Quiet {
+    /// Count `today`; `active`: time of the newest upload or invite. True if something changed.
+    fn count(&mut self, active: Option<&str>, today: &str) -> bool {
+        let before = self.clone();
+        let active = active.and_then(|a| a.get(..10));
+        if self.day.is_empty() || active.is_some_and(|a| a >= self.day.as_str()) { self.days = 0; }
+        if !self.day.is_empty() && self.day != today && active != Some(today) { self.days += 1; }
+        self.day = today.into();
+        *self != before
+    }
 }
 
 impl Default for ReceiverSettings {
     fn default() -> Self {
-        Self { enabled: false, host: None, port: 8787, projects: vec![], keep_in_background: true, start_at_login: false, notify: true, pause_after_days: 14 }
+        Self { enabled: false, host: None, port: 8787, projects: vec![], keep_in_background: true, start_at_login: false, notify: true, pause_after_days: 14, quiet: Quiet::default() }
     }
 }
 
@@ -95,7 +119,7 @@ pub fn on_startup(app: &AppHandle, background: bool) -> bool {
 
 fn status_line(app: &AppHandle) -> String {
     let rx = match crate::drop_server::running_info(app) {
-        Some((host, port, n, _)) => format!("Receiving at {host}:{port} · {n} {}", if n == 1 { "project" } else { "projects" }),
+        Some((host, port, n)) => format!("Receiving at {host}:{port} · {n} {}", if n == 1 { "project" } else { "projects" }),
         None => "Not receiving".into(),
     };
     let online = crate::online_sources::load(app).iter().filter(|c| c.interval_min > 0).count();
@@ -160,9 +184,11 @@ pub fn on_imported(app: &AppHandle, ev: &crate::drop_server::ImportedEvent) {
 fn spawn_watchdog(app: AppHandle) {
     std::thread::Builder::new().name("receiver-watchdog".into()).spawn(move || loop {
         std::thread::sleep(Duration::from_secs(600));
-        let s = load(&app);
+        let mut s = load(&app);
         if s.pause_after_days == 0 { continue; }
-        if !crate::drop_server::stop_if_quiet(&app, Duration::from_secs(s.pause_after_days as u64 * 86_400)) { continue; }
+        let Some(active) = crate::drop_server::last_activity(&app) else { continue };
+        if s.quiet.count(active.as_deref(), &crate::drop_server::now_iso()[..10]) { let _ = save(&app, &s); }
+        if s.quiet.days <= s.pause_after_days || !crate::drop_server::stop_if_quiet(&app, &active) { continue; }
         let mut s = load(&app);
         s.enabled = false;
         let _ = save(&app, &s);
@@ -194,7 +220,10 @@ pub fn receiver_set_settings(app: AppHandle, patch: SettingsPatch) -> Result<Rec
     let mut s = load(&app);
     if let Some(v) = patch.keep_in_background { s.keep_in_background = v; }
     if let Some(v) = patch.notify { s.notify = v; }
-    if let Some(v) = patch.pause_after_days { s.pause_after_days = v; }
+    if let Some(v) = patch.pause_after_days {
+        if s.pause_after_days == 0 { s.quiet = Quiet::default(); }   // not counted while off
+        s.pause_after_days = v;
+    }
     if let Some(v) = patch.start_at_login {
         let al = app.autolaunch();
         let r = if v { al.enable() } else { al.disable() };
@@ -203,4 +232,36 @@ pub fn receiver_set_settings(app: AppHandle, patch: SettingsPatch) -> Result<Rec
     }
     save(&app, &s)?;
     Ok(s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quiet_days_add_up_over_restarts() {
+        let mut q = Quiet::default();
+        assert!(q.count(None, "2027-01-30"));
+        assert_eq!(q.days, 0, "the first day is not a full one");
+        assert!(!q.count(None, "2027-01-30"), "nothing to store until tomorrow");
+        q.count(None, "2027-01-31");
+        // restart: what was stored goes on
+        let mut q: Quiet = serde_json::from_str(&serde_json::to_string(&q).unwrap()).unwrap();
+        q.count(None, "2027-02-01");
+        assert_eq!(q.days, 2);
+        // Lite was off for weeks: one more day, not all of them
+        q.count(Some("2027-01-29T10:00:00Z"), "2027-03-20");
+        assert_eq!(q.days, 3);
+        // an upload starts over, also one of the day counted last, seen only tomorrow
+        q.count(Some("2027-03-20T23:00:00Z"), "2027-03-21");
+        assert_eq!(q.days, 1);
+        q.count(Some("2027-03-21T08:00:00Z"), "2027-03-21");
+        assert_eq!(q.days, 0);
+    }
+
+    #[test]
+    fn older_settings_start_counting() {
+        let s: ReceiverSettings = serde_json::from_str(r#"{"enabled":true,"port":8787,"pauseAfterDays":14}"#).unwrap();
+        assert_eq!((s.quiet, s.pause_after_days), (Quiet::default(), 14));
+    }
 }
