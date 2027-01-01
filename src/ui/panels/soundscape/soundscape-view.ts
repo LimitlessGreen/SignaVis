@@ -6,7 +6,7 @@
 // - thirds:  third-octave levels of the pieces shown
 // - table:   every piece, opens in Annotate
 
-import { INDEX_FIELDS, clock, groups, indexOf, limits, picture, pieces, relative, soundscapeCsv, thirds, timeLabels, type Group, type Piece, type SoundBy } from '../../../app/lite/soundscape.ts';
+import { INDEX_FIELDS, clock, compareCells, groups, indexOf, limits, picture, pieces, relative, soundscapeCsv, thirds, timeLabels, type Group, type Piece, type SoundBy } from '../../../app/lite/soundscape.ts';
 import { fileName } from '../../../app/lite/calls-analysis.ts';
 import type { SoundscapeRow } from '../../../app/lite/analysis-types.ts';
 import { h, num, seriesVar } from '../../charts/chart.ts';
@@ -249,8 +249,8 @@ export class SoundscapeView {
         let list = this.#shown();
         if (this.#sort) {
             const { col, desc } = this.#sort, isNum = col === 't0' || INDEX_FIELDS.some((f) => f.key === col);
-            const v = (x: Piece) => (isNum ? (x.seg as any)[col] as number : this.#text(x, col));
-            list = [...list].sort((a, b) => { const p = v(a), q = v(b); return (typeof p === 'number' ? p - (q as number) : p.localeCompare(q as string)) * (desc ? -1 : 1); });
+            const v = (x: Piece) => (isNum ? (x.seg as any)[col] as number | null : this.#text(x, col));
+            list = [...list].sort((a, b) => compareCells(v(a), v(b), desc));
         }
         this.#table.setRows(list);
         this.#table.el.classList.toggle('is-empty', !list.length);

@@ -7,7 +7,7 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import { AudioWaveform, ChartSpline, PackageOpen } from 'lucide-static';
-import { chipText, endText, makesDetections, type JobEvent } from './jobs.ts';
+import { OpenJobs, chipText, endText, makesDetections, type JobEvent } from './jobs.ts';
 import { runLabel } from '../review-logic.ts';
 import { rangeShare, teachers, type GroupChoice, type NameChoice } from './looks.ts';
 import type { AnalyseView } from '../../ui/panels/analyse/analyse-view.ts';
@@ -55,7 +55,7 @@ export interface WorkbenchApp {
 
 export class Workbench {
     #o: WorkbenchApp;
-    #job: JobEvent | null = null;
+    #jobs = new OpenJobs();
     #analyse: Promise<AnalyseView> | null = null;
     #sound: Promise<SoundscapeView> | null = null;
     #detector: Promise<DetectorPanel> | null = null;
@@ -78,7 +78,10 @@ export class Workbench {
         const v = this.#view();
         await catalogApi.analysisStart(v.projectRoot, v.filter || {}, this.#label(), kind, params);
     }
-    #busy(...kinds: string[]) { return this.#job && kinds.includes(this.#job.kind || '') ? (this.#job.status === 'queued' ? 'Waiting for the task before…' : chipText(this.#job)) : null; }
+    #busy(...kinds: string[]) {
+        const e = this.#jobs.of(this.#o.view()?.projectRoot ?? '', ...kinds);
+        return e && (e.status === 'queued' ? 'Waiting for the task before…' : chipText(e));
+    }
 
     spaces(): SpaceDef[] {
         return [
@@ -252,7 +255,7 @@ export class Workbench {
             await importTables(files, {
                 root, openName: root ? null : o.openName(),
                 match: (names) => catalogApi.matchFiles(root!, names),
-                own: async () => { await o.flush(); return (await catalogApi.analysisCalls(root!, {}, { kind: 'labels' }, 0, 10_000_000)).calls; },
+                own: async (ids) => { await o.flush(); return catalogApi.labelKeys(root!, ids); },
                 resolve: o.resolve, layer: o.layer,
                 addLabels: (rows, what) => o.writeLabels(rows, what),
                 addToOpen: (labels, what) => { o.addLabels(labels, `${what} table`); },
@@ -310,8 +313,7 @@ export class Workbench {
     }
 
     jobChanged(e: JobEvent) {
-        const ended = ['done', 'failed', 'cancelled'].includes(e.status);
-        if (!ended) this.#job = e; else if (this.#job?.jobId === e.jobId) this.#job = null;
+        const ended = this.#jobs.take(e);
         void this.#analyse?.then((v) => v.jobChanged(ended && (e.kind === 'measure' || makesDetections(e.kind))));
         if (e.kind === 'export') void this.#deliver?.then((v) => v.jobChanged(ended ? endText(e) : null));
         if (e.kind === 'soundscape') void this.#sound?.then((v) => v.jobChanged(ended));

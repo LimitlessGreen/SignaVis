@@ -521,7 +521,11 @@ fn one_name(template: &str) -> String {
     if template.contains('{') { "calls".into() } else { table_name(template, &Rec::default()) }
 }
 
-fn csv(s: &str) -> String { if s.contains([',', '"', '\n']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s.into() } }
+/// A cell of text; what a spreadsheet would run as a formula gets an apostrophe (numbers stay numbers).
+fn csv(s: &str) -> String {
+    let s = if s.starts_with(['=', '+', '-', '@', '\t', '\r']) && s.parse::<f64>().is_err() { format!("'{s}") } else { s.to_string() };
+    if s.contains([',', '"', '\n', '\r']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s }
+}
 
 fn write_table(names: &Names, dir: &Path, rows: &[Row]) -> Result<(), String> {
     let opt = |x: Option<f64>, d: usize| x.map_or(String::new(), |v| format!("{v:.d$}"));
@@ -694,6 +698,14 @@ mod tests {
         let len = |n: &str| audio::duration(&out.join(n)).unwrap().unwrap();
         assert_eq!([len("A_20240501_040000_0001.wav"), len("A_20240501_040000_0003.wav")], [8.0, 4.0]);
         assert!(check(job(Path::new("relative"), What::Recordings { split_s: 0.0 })).is_err());
+    }
+
+    #[test]
+    fn text_of_a_table_is_no_formula() {
+        assert_eq!(["=1+1", "@SUM(A1)", "-x", "+49 1", "\t=1"].map(csv), ["'=1+1", "'@SUM(A1)", "'-x", "'+49 1", "'\t=1"]);
+        assert_eq!(["-3", "+2.5", "Strix aluco", "a,b", "say \"x\"", "a\rb", ""].map(csv), ["-3", "+2.5", "Strix aluco", "\"a,b\"", "\"say \"\"x\"\"\"", "\"a\rb\"", ""]);
+        assert_eq!(csv("=A1,B1"), "\"'=A1,B1\"");
+        assert!(table_head(Table::Csv, &["=x".into()], false).contains(",'=x"));
     }
 
     #[test]

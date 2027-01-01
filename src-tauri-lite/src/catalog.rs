@@ -636,6 +636,13 @@ pub async fn catalog_match_files(state: tauri::State<'_, CatalogState>, project_
     blocking(move || aw_catalog::match_files(&*cat.lock().map_err(err)?, &files).map_err(err)).await
 }
 
+/// Time, name and polarity of every label of these recordings (is a row of a table there already?).
+#[tauri::command]
+pub async fn catalog_label_keys(state: tauri::State<'_, CatalogState>, project_root: String, ids: Vec<i64>) -> Result<Vec<aw_catalog::labels::LabelKey>, String> {
+    let cat = state.get(&project_root)?;
+    blocking(move || aw_catalog::labels::keys(&*cat.lock().map_err(err)?, &ids).map_err(err)).await
+}
+
 /// Remove a run and its detections (labels stay).
 #[tauri::command]
 pub async fn catalog_delete_run(state: tauri::State<'_, CatalogState>, project_root: String, run_id: i64) -> Result<usize, String> {

@@ -73,10 +73,11 @@ export class DetectorPanel {
     async changed() {
         this.#renderResult();
         if (!this.#on) return;
+        const gen = this.#gen;
         const id = (await this.#api.recording().catch(() => null))?.id ?? null;
-        if (id === this.#shownFor) return;
-        // the finds belong to the recording before
-        this.#api.show([]);
+        if (id === this.#shownFor || gen !== this.#gen) return;
+        // the finds belong to the recording before, also those still being looked for
+        this.#clear(true);
         if (this.#call && id !== this.#templateRec) this.#call = null;
         this.#later(0);
     }
@@ -218,7 +219,16 @@ export class DetectorPanel {
     }
     #templateRec = -1;
 
-    stop() { this.#on = false; this.#gen++; this.#finds = []; this.#api.show([]); this.#renderResult(); }
+    /** Forget the finds and whatever is still looking for some. */
+    #clear(more = false) {
+        clearTimeout(this.#timer);
+        this.#gen++;
+        this.#finds = []; this.#at = -1;
+        this.el.classList.toggle('is-busy', more);
+        this.#api.show([]);
+        this.#renderResult();
+    }
+    stop() { this.#on = false; this.#shownFor = null; this.#clear(); }
 
     #renderResult() {
         const n = this.#finds.length, view = this.#api.count();

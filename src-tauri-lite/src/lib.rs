@@ -241,6 +241,7 @@ pub fn run() {
             catalog::catalog_thumbs,
             catalog::catalog_ids_for_paths,
             catalog::catalog_match_files,
+            catalog::catalog_label_keys,
             catalog::catalog_import_run,
             catalog::catalog_delete_run,
             catalog::catalog_move_class,

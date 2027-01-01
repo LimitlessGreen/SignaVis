@@ -58,3 +58,10 @@ test('CSV: BirdNET, semicolons with decimal commas, quotes', () => {
 test('the name of a table tells its recording', () => {
     assert.deepEqual(['x/A_2024.Table.1.selections.txt', 'A.selections.txt', 'A.BirdNET.selection.table.txt', 'A.BirdNET.results.csv', 'A_labels.txt', 'A.b.txt'].map(audioNameOf), ['A_2024', 'A', 'A', 'A', 'A', 'A.b']);
 });
+
+test('fields that hold only numbers stay, measurements do not', () => {
+    const t = readCallTable('Selection\tView\tChannel\tBegin Time (s)\tEnd Time (s)\tLow Freq (Hz)\tHigh Freq (Hz)\tDelta Freq (Hz)\tPFC Num Turns\tSpecies\tRating\tBehaviour\tNumber of notes\tEmpty\n1\tSpectrogram 1\t1\t1\t2\t500\t900\t400\t3\tStrix aluco\t2\tduet\t7\t\n');
+    assert.deepEqual([t.nameColumns, t.extraColumns], [['Species', 'Behaviour'], ['Rating', 'Behaviour', 'Number of notes']], 'a number is no name');
+    const own = readCallTable('file,recording,site,date,time,species,score,start_s,end_s,low_hz,high_hz,clip_start_s,clip_length_s,sample_rate\na.wav,a,S1,2024-05-01,04:00:00,Strix aluco,0.9,1,2,500,900,0,3,48000\n');
+    assert.deepEqual(own.extraColumns, []);
+});

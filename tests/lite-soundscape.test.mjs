@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { INDEX_FIELDS, groups, indexOf, limits, meanDb, pieces, picture, relative, soundscapeCsv, thirdLabels, thirds, timeLabels } from '../src/app/lite/soundscape.ts';
+import { INDEX_FIELDS, compareCells, groups, indexOf, limits, meanDb, pieces, picture, relative, soundscapeCsv, thirdLabels, thirds, timeLabels } from '../src/app/lite/soundscape.ts';
 
 const seg = (t0, o = {}) => ({ t0, seconds: 60, aci: 100, adi: 2, aei: 0.1, bi: 5, ndsi: 0.5, h: 0.8, hf: 0.9, ht: 0.9, leq: -40, l10: -35, l50: -42, l90: -50, peak: -10, thirds: [-60, -50], ltsa: [-50, -60, -70, -80], ...o });
 const row = (o = {}) => ({ recordingId: 1, site: 'A', path: 'a.wav', startMs: Date.UTC(2024, 4, 1, 21, 59), localOffsetMin: 120, sampleRate: 48000, segments: [seg(0), seg(60, { aci: 300, leq: -20 })], ...o });
@@ -62,4 +62,21 @@ test('columns in time are named by what tells them apart', () => {
     assert.deepEqual(at(1, 2), ['05-01 05:30', '05-02 05:30']);
     assert.equal(at(1, 2, 3, 4, 5, 6, 7, 8)[0], '2024-05-01');
     assert.deepEqual(timeLabels(groups(pieces([row({ startMs: null, segments: [seg(0)] })]), 'time', 600)), ['no date']);
+});
+
+test('an index that could not be computed stays empty and comes last', () => {
+    // silence has no NDSI: NaN arrives as null
+    const p = pieces([row({ segments: [seg(0, { ndsi: null, leq: null }), seg(60), seg(120, { ndsi: -0.5 })] })]);
+    const lines = soundscapeCsv(p, 94, false).split('\r\n'), at = (name) => lines[0].split(',').findIndex((x) => x.includes(name));
+    assert.deepEqual([at('NDSI'), at('Leq')].map((i) => lines[1].split(',')[i]), ['', '']);
+    assert.equal(lines[2].split(',')[at('Leq')], '54');
+    for (const [desc, want] of [[false, [-0.5, 0.5, null]], [true, [0.5, -0.5, null]]]) assert.deepEqual(p.map((x) => x.seg.ndsi).sort((a, b) => compareCells(a, b, desc)), want);
+    assert.deepEqual(['b', '', 'a'].sort((a, b) => compareCells(a, b, false)), ['a', 'b', '']);
+});
+
+test('months of pieces fit', () => {
+    const many = pieces([row({ segments: Array.from({ length: 200_000 }, (_, i) => seg(i * 60)) })]);
+    assert.equal(picture(groups(many, 'hour', 0), 4).top, 24000);
+    assert.equal(thirds(many, 0).labels.length, 2);
+    assert.equal(soundscapeCsv(many, 0, true).split('\r\n').length, 200_002);
 });

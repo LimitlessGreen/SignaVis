@@ -61,6 +61,11 @@ const NAMES = ['manual id', 'species', 'scientific name', 'scientificname', 'lat
 /** Known columns that mean nothing for a label (measurements are taken again from the audio). */
 const IGNORED = ['begin date', 'begin clock time', 'end clock time', 'end date', 'date', 'time', 'date 12', 'time 12', 'hour', 'hour 12', 'outdir', 'out file', 'out file fs', 'out file zc', 'label id', 'set', 'site', 'week', 'lat', 'lon', 'latitude', 'longitude', 'sensitivity', 'min conf', 'overlap', 'species list', 'model', 'device', 'files', 'organid', 'userid', 'orgid', 'nvid', 'review orgid', 'review userid'];
 
+/** Columns of numbers that were measured (most name their unit) or only number the rows. */
+const isMeasured = (title: string, key: string) => /[[(].*[\])]/.test(title)
+    || /\b(freq|frequency|time|power|energy|entropy|amp|amplitude|samples?|delta|bandwidth|bw|dur|duration|length|start|end|snr|rms|q[13]|peak|pfc|slope|hz|khz|db)\b/.test(key)
+    || /^(#|nr|no|n|number|index|id|row|selec)?$/.test(key);
+
 /** Split a line of delimited text; quotes as in CSV. */
 export function splitLine(line: string, sep: string): string[] {
     if (!line.includes('"')) return line.split(sep).map((x) => x.trim());
@@ -142,7 +147,7 @@ export function readCallTable(text: string): CallTable | null {
     if (views) for (const c of body) { const id = at(c, 'selection'), v = at(c, 'view'); if (!seen.has(id) || (/spectrogram/i.test(v) && !/spectrogram/i.test(seen.get(id)!))) seen.set(id, v); }
 
     // Kaleidoscope gives bat frequencies in kHz
-    const highest = 'f1' in col ? Math.max(0, ...body.map((c) => num(at(c, 'f1')) ?? 0)) : 0;
+    const highest = 'f1' in col ? body.reduce((m, c) => Math.max(m, num(at(c, 'f1')) ?? 0), 0) : 0;
     const khz = highest > 0 && (kaleidoscope && highest < 500 || /khz/i.test(head[col.f1] ?? '')) ? 1000 : 1;
 
     // a table that names only the first channel says nothing (programs write it for mono too)
@@ -175,9 +180,12 @@ export function readCallTable(text: string): CallTable | null {
     // columns with text in them
     const used = new Set(Object.values(col)), textual = (t: string) => rows.some((r) => { const v = r.cells[t]; return v && Number.isNaN(Number(v)); });
     const known = head.filter((_, i) => NAMES.includes(keys[i])).sort((a, b) => NAMES.indexOf(norm(a)) - NAMES.indexOf(norm(b))).filter((t) => rows.some((r) => r.cells[t]));
-    const other = head.filter((t, i) => t && !used.has(i) && !NAMES.includes(keys[i]) && !IGNORED.includes(keys[i]) && textual(t));
-    const nameColumns = [...known, ...other];
-    return { format, rows, skipped, nameColumns, extraColumns: other };
+    // a second column for the file says nothing new
+    const own = head.filter((t, i) => t && !used.has(i) && !NAMES.includes(keys[i]) && !IGNORED.includes(keys[i]) && !TITLES.file.includes(keys[i]) && !TITLES.path.includes(keys[i]));
+    const other = own.filter(textual);
+    // ratings and counts are fields too, measurements are not
+    const numbers = kaleidoscope ? [] : own.filter((t) => !isMeasured(t, norm(t)) && !textual(t) && rows.some((r) => r.cells[t]));
+    return { format, rows, skipped, nameColumns: [...known, ...other], extraColumns: head.filter((t) => other.includes(t) || numbers.includes(t)) };
 }
 
 /** Name of a row: the chosen column, else the next one that has something. */

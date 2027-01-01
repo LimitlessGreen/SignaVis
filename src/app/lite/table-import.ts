@@ -51,11 +51,11 @@ export interface ImportOptions {
     layer?: string;
     now?: Date;
 }
-export interface Placed<T> { items: Map<number, T[]>; count: number; unknown: number; unnamed: number; unknownFiles: string[] }
+export interface Placed<T> { items: Map<number, T[]>; count: number; unknown: number; unnamed: number; /** Rows that say a species is not there: no suggestion. */ absent: number; unknownFiles: string[] }
 
 /** Rows by recording. `at`: catalog id per audio file. */
-function place<T>(r: ReadResult, at: Map<string, number | null>, column: string, make: (row: TableRow, name: string, f: ReadFile) => T): Placed<T> {
-    const out: Placed<T> = { items: new Map(), count: 0, unknown: 0, unnamed: 0, unknownFiles: [] };
+function place<T>(r: ReadResult, at: Map<string, number | null>, column: string, make: (row: TableRow, name: string, f: ReadFile) => T | null): Placed<T> {
+    const out: Placed<T> = { items: new Map(), count: 0, unknown: 0, unnamed: 0, absent: 0, unknownFiles: [] };
     const lost = new Set<string>();
     for (const f of r.files) for (const row of f.table.rows) {
         const file = fileOf(f, row), id = at.get(file);
@@ -63,7 +63,9 @@ function place<T>(r: ReadResult, at: Map<string, number | null>, column: string,
         const name = rowName(row, f.table, column);
         if (!name) { out.unnamed++; continue; }
         const list = out.items.get(id) ?? [];
-        list.push(make(row, name, f));
+        const item = make(row, name, f);
+        if (item == null) { out.absent++; continue; }
+        list.push(item);
         out.items.set(id, list);
         out.count++;
     }
@@ -94,11 +96,12 @@ export const labelRows = (p: Placed<any>): [number, LabelRow][] => [...p.items].
 export interface ImportedDet { t0: number; t1: number; f0: number | null; f1: number | null; class: string; score: number }
 /** Rows as detections; without a score they count as sure. */
 export const placeDetections = (r: ReadResult, at: Map<string, number | null>, o: ImportOptions): Placed<ImportedDet> =>
-    place(r, at, o.column, (row, name) => ({ t0: row.t0, t1: row.t1, f0: row.f0, f1: row.f1, class: o.resolve(name)?.scientific ?? name, score: Math.min(1, Math.max(0, row.score ?? 1)) }));
+    place(r, at, o.column, (row, name) => (row.absent ? null
+        : { t0: row.t0, t1: row.t1, f0: row.f0, f1: row.f1, class: o.resolve(name)?.scientific ?? name, score: Math.min(1, Math.max(0, row.score ?? 1)) }));
 
-/** Is a label already there? Same time (to 10 ms) and name: importing a table twice adds nothing. */
-export const sameKey = (l: { t0?: number; t1?: number; start?: number; end?: number; class?: string; scientificName?: string; label?: string }) =>
-    `${Math.round((l.t0 ?? l.start ?? 0) * 100)}|${Math.round((l.t1 ?? l.end ?? 0) * 100)}|${l.class ?? l.scientificName ?? l.label ?? ''}`;
+/** Is a label already there? Same time (to 10 ms), name and polarity: importing a table twice adds nothing. */
+export const sameKey = (l: { t0?: number; t1?: number; start?: number; end?: number; class?: string; scientificName?: string; label?: string; polarity?: string }) =>
+    `${Math.round((l.t0 ?? l.start ?? 0) * 100)}|${Math.round((l.t1 ?? l.end ?? 0) * 100)}|${l.class ?? l.scientificName ?? l.label ?? ''}${l.polarity === 'absent' ? '|absent' : ''}`;
 
 /** "Raven 3 tables", "Kaleidoscope" … for the head of the dialog and the name of a run. */
 export function sourceText(r: ReadResult): string {
@@ -115,8 +118,8 @@ export interface ImportHost {
     /** Without a catalog everything goes to the open recording (null: none). */
     openName: string | null;
     match(files: string[]): Promise<(number | null)[]>;
-    /** Own labels that are there. */
-    own(): Promise<{ recordingId: number; t0: number; t1: number; class: string }[]>;
+    /** Labels these recordings have, points in time and "not here" included. */
+    own(ids: number[]): Promise<{ recordingId: number; t0: number; t1: number; class: string; polarity: string }[]>;
     resolve: ImportOptions['resolve'];
     layer(): string;
     addLabels(rows: [number, LabelRow][], what: string): Promise<void>;
@@ -145,12 +148,12 @@ export async function importTables(files: File[], h: ImportHost): Promise<void> 
     if (c.as === 'run') {
         const p = placeDetections(read, at, o);
         await h.addRun(c.run, [...p.items]);
-        h.say(`${some(p.count, 'suggestion')} imported as “${c.run}”`);
+        h.say(`${some(p.count, 'suggestion')} imported as “${c.run}”${p.absent ? `, ${p.absent} marked as absent left out` : ''}`);
         return;
     }
     const p = placeLabels(read, at, o);
     if (!h.root) { h.addToOpen([...p.items.values()].flat(), what); return; }
-    const have = new Set((await h.own()).map((l) => `${l.recordingId}|${sameKey(l)}`));
+    const have = new Set((await h.own([...p.items.keys()])).map((l) => `${l.recordingId}|${sameKey(l)}`));
     const rows = labelRows(p), fresh = rows.filter(([id, r]) => !have.has(`${id}|${sameKey(r)}`));
     const twice = rows.length - fresh.length;
     if (!fresh.length) { h.say(`All ${some(twice, 'label')} are there already`); return; }

@@ -151,7 +151,7 @@ pub(crate) fn run_group(j: GroupJob, cat: &Arc<Mutex<Catalog>>, ids: &[i64], p: 
     p.skip(ids.len() - by.len());
     let scale = scale_of(by.values().flatten(), j.floor_hz);
     let Some(calls) = looks_of(cat, &by, &scale, j.floor_hz, p)? else { return Ok(false) };
-    let only: Vec<Look> = calls.iter().map(|c| c.1.clone()).collect();
+    let (calls, only): (Vec<Call>, Vec<Look>) = calls.into_iter().unzip();
     p.note("comparing the calls…");
     let Some(g) = looks::group(&only, j.cut, j.min_size, &p.cancel) else { return Ok(false) };
     // "Group 03 · 4.1 kHz · 0.3 s": tells the groups apart before they have a name
@@ -161,7 +161,7 @@ pub(crate) fn run_group(j: GroupJob, cat: &Arc<Mutex<Catalog>>, ids: &[i64], p: 
         format!("Group {:0digits$} · {:.1} kHz · {}", k + 1, of(|l| l.freq) / 1000.0, length_text(of(|l| l.seconds)))
     }).collect();
     let mut dets: HashMap<i64, Vec<runs::Det>> = HashMap::new();
-    for (i, (c, _)) in calls.iter().enumerate() {
+    for (i, c) in calls.iter().enumerate() {
         dets.entry(c.recording_id).or_default().push(det(c, g.group[i].map_or(UNGROUPED.into(), |k| names[k].clone()), g.score[i]));
     }
     let spec = runs::RunSpec { kind: "detector".into(), model: format!("Groups: {}", j.name.trim()), model_version: Some("1".into()),

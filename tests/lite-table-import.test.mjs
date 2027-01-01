@@ -31,3 +31,22 @@ test('text of old programs', () => {
     assert.equal(decodeText(new Uint8Array([0x4d, 0xfc, 0x6c]).buffer), 'Mül');
     assert.equal(decodeText(new Uint8Array([0xff, 0xfe, 0x41, 0]).buffer), 'A');
 });
+
+test('a row that says a species is absent is no suggestion', () => {
+    const t = readTables([{ name: 'x.csv', bytes: bytes('Start (s),End (s),Species,Presence,File\n0,3,Turdus merula,absent,b.wav\n3,6,Turdus merula,present,b.wav\n') }]);
+    const at = new Map([['b.wav', 2]]), d = placeDetections(t, at, o);
+    assert.deepEqual([d.count, d.absent, d.items.get(2).map((x) => x.t0)], [1, 1, [3]]);
+    assert.deepEqual(placeLabels(t, at, o).items.get(2).map((l) => l.polarity), ['absent', undefined], 'as a label it stays what it is');
+});
+
+test('a table of many thousand rows', () => {
+    const rows = Array.from({ length: 200_000 }, (_, i) => `${i},${i + 1},1000,5000,Parus major`).join('\n');
+    const [{ table }] = readTables([{ name: 'x.csv', bytes: bytes(`Start (s),End (s),Low Freq (Hz),High Freq (Hz),Species\n${rows}`) }]).files;
+    assert.deepEqual([table.rows.length, table.rows.at(-1).f1], [200_000, 5000]);
+});
+
+test('present and absent are two labels, points in time one', () => {
+    const r = { t0: 1, t1: 1, class: 'x' };
+    assert.equal(sameKey({ ...r, polarity: 'present' }), sameKey({ start: 1, end: 1, scientificName: 'x' }));
+    assert.notEqual(sameKey({ ...r, polarity: 'absent' }), sameKey(r));
+});
