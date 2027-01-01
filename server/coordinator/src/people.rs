@@ -119,8 +119,13 @@ pub async fn renew_token(_: Admin, State(app): State<App>, Path(id): Path<i64>) 
 }
 
 pub async fn delete_token(Admin(who): Admin, State(app): State<App>, Path(id): Path<i64>) -> ApiResult<StatusCode> {
-    // So there is always an administrator left.
+    // So there is always an administrator left: the one who asks, if nobody has removed them meanwhile.
     if id == who.id { return Err(ApiError::Conflict("this is your own access: another administrator can remove it".into())); }
-    if app.pool.get().await?.execute("DELETE FROM api_token WHERE id = $1", &[&id]).await? == 0 { return Err(ApiError::NotFound("access")); }
+    let mut c = app.pool.get().await?;
+    let tx = c.transaction().await?;
+    let admins = tx.query("SELECT id FROM api_token WHERE role = 'admin' ORDER BY id FOR UPDATE", &[]).await?;
+    if !admins.iter().any(|r| r.get::<_, i64>(0) == who.id) { return Err(ApiError::Unauthorized); }
+    if tx.execute("DELETE FROM api_token WHERE id = $1", &[&id]).await? == 0 { return Err(ApiError::NotFound("access")); }
+    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }

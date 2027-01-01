@@ -26,8 +26,14 @@ pub async fn folders(_: Admin, State(app): State<App>, Query(q): Query<FolderQue
     let dir = data::resolve(&app.data_dir, &path).await?;
     if !dir.is_dir() { return Err(ApiError::BadRequest("path: not a folder".into())); }
     let mut names = tokio::task::spawn_blocking(move || -> std::io::Result<Vec<String>> {
-        Ok(std::fs::read_dir(dir)?.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).filter_map(|e| e.file_name().into_string().ok())
-            .filter(|n| !n.starts_with(['.', '@', '#'])).collect())   // hidden, and what a NAS keeps for itself (@eaDir, #recycle)
+        let mut names = Vec::new();
+        for e in std::fs::read_dir(dir)? {
+            let e = e?;   // half a list would look like a whole one
+            let is_dir = match e.file_type() { Ok(t) => t.is_dir(), Err(e) if e.kind() == std::io::ErrorKind::NotFound => false, Err(e) => return Err(e) };
+            if let Some(n) = e.file_name().into_string().ok().filter(|_| is_dir) { names.push(n); }
+        }
+        names.retain(|n| !n.starts_with(['.', '@', '#']));   // hidden, and what a NAS keeps for itself (@eaDir, #recycle)
+        Ok(names)
     }).await?.map_err(|e| ApiError::Unavailable(format!("{path}: {e}")))?;
     names.sort_by_cached_key(|n| n.to_lowercase());
     let more = names.len() > MAX_FOLDERS;
@@ -39,6 +45,7 @@ pub async fn folders(_: Admin, State(app): State<App>, Query(q): Query<FolderQue
 pub struct Look { path: String, profile: Option<ProfileSpec> }
 
 /// How the audio files of a folder are named: patterns that would fit, and what a profile makes of them.
+/// `unreadable`: folders and files that could not be looked at.
 pub async fn look(_: Admin, State(app): State<App>, Json(l): Json<Look>) -> ApiResult<Json<Value>> {
     let bad = |e: aw_catalog::pattern::PatternError| ApiError::BadRequest(format!("profile: {e}"));
     let dir = data::resolve(&app.data_dir, &below(&l.path)?).await?;
@@ -47,6 +54,6 @@ pub async fn look(_: Admin, State(app): State<App>, Json(l): Json<Look>) -> ApiR
     let options = ScanOptions { max_audio: LOOK_AT, ..l.profile.as_ref().map(ProfileSpec::scan_options).transpose().map_err(bad)?.unwrap_or_default() };
     Ok(Json(tokio::task::spawn_blocking(move || {
         let found = scan(&dir, &options);
-        json!({ "files": found.audio.len(), "more": found.stopped, "suggestions": suggest_for_scan(&found, SUGGESTIONS), "preview": profile.map(|p| preview(&found, &p, SAMPLES)) })
+        json!({ "files": found.audio.len(), "more": found.stopped, "unreadable": found.errors.len(), "suggestions": suggest_for_scan(&found, SUGGESTIONS), "preview": profile.map(|p| preview(&found, &p, SAMPLES)) })
     }).await?))
 }

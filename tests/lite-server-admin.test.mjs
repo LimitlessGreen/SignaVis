@@ -43,6 +43,8 @@ test('folders on the server', () => {
         { text: 'The first 5 000 audio files, 2 sites, 3 with other names, for which nothing is read, 1 without a time.', bad: true });
     assert.deepEqual(lookText(look(pv({ perPattern: [], unmatched: 10, groups: [] }))), { text: '10 audio files. No site and no time is read from the names.', bad: true });
     assert.equal(lookText(look(null, { files: 0 })).bad, true);
+    assert.deepEqual(lookText(look(null, { files: 0, unreadable: 1 })), { text: 'No audio found. 1 folder or file could not be read by the server.', bad: true });
+    assert.deepEqual(lookText(look(pv(), { unreadable: 2 })), { text: '10 audio files, 2 sites. 2 folders or files could not be read by the server.', bad: true });
     assert.deepEqual([namesOnly(60).patterns, namesOnly(60).utcOffsetMin], [[], 60]);
 });
 
@@ -51,6 +53,7 @@ test('an invitation holds all that is needed', () => {
     for (const s of ['https://x.org', 'sv_1', 'Owls']) assert.ok(t.includes(s), s);
     assert.equal(inviteText('https://x.org', { id: 1, name: 'pc-1', role: 'worker', token: 'sv_1' }), 'SIGNAVIS_TOKEN=sv_1 signavis-worker --server https://x.org --name pc-1');
     assert.ok(inviteText('https://x.org', { id: 1, name: "a'; rm b", role: 'worker', token: 'sv_1' }).endsWith("--name 'a'\\''; rm b'"));
+    assert.ok(inviteText('https://x.org/a&b(1)', { id: 1, name: 'pc', role: 'worker', token: 'sv_1' }).endsWith("--server 'https://x.org/a&b(1)' --name pc"));
 });
 
 test('the site is guessed from the first folder, by its whole name', () => {
@@ -65,4 +68,59 @@ test('the site is guessed from the first folder, by its whole name', () => {
     const q = p([`SK{sk}/${T}`], ['sk', 'site', 'Skog {}'], start);
     assert.deepEqual(withMeaning(q, 'sk', 'device').mappings[0], { field: 'sk', role: 'device', format: 'Skog {}' });
     assert.deepEqual(withMeaning(q, 'sk', 'meta').mappings[0], { field: 'sk', role: 'meta:sk' });
+});
+
+// ── The dialog, on the little of a page that it needs ────────────────────
+
+async function dialog(answer) {
+    const on = {}, asked = [], before = { document: globalThis.document, window: globalThis.window };
+    const el = { className: '', innerHTML: '', isConnected: true, addEventListener: (type, f) => { on[type] = f; }, querySelector: () => null };
+    globalThis.document = { createElement: () => el };
+    globalThis.window = { __TAURI_INTERNALS__: { invoke: async (cmd, a) => {
+        if (cmd === 'server_login') return { address: 'https://x', me: root, remembered: true };
+        if (cmd === 'catalog_profiles') return [];
+        asked.push(a);
+        return answer(a);
+    } } };
+    const wait = () => new Promise((r) => { setTimeout(r, 20); });
+    const { ServerAdmin } = await import('../src/ui/panels/library/server-admin-dialog.ts');
+    const d = new ServerAdmin({ projectRoot: '/p', address: 'https://x', token: null, project: null, onBack() {} });
+    await wait();
+    return {
+        el, asked,
+        click: (act, data = {}) => { on.click({ target: { closest: () => ({ dataset: { act, ...data } }) } }); return wait(); },
+        change: (k, value) => { on.change({ target: { dataset: { k }, value } }); return wait(); },
+        end: () => { d.dispose(); Object.assign(globalThis, before); },
+    };
+}
+
+test('a folder is only added with the profile whose result was shown', async () => {
+    let away = false;
+    const d = await dialog(({ method, path, body }) => {
+        if (path === '/projects') return [as('admin')];
+        if (path.startsWith('/folders?')) return { path: 'rec', folders: [], more: false };
+        if (path === '/folders/look') {
+            if (away) throw 'server away';
+            return { files: 2, more: false, unreadable: 0, preview: body.profile ? { perPattern: [2], unmatched: 0, groups: [{ site: 'A' }], issues: [], samples: [] } : null,
+                suggestions: [{ pattern: '{site}/{start:%Y%m%d_%H%M%S}.wav', mappings: [{ field: 'site', role: 'site' }, { field: 'start', role: 'start' }], matches: 2 }] };
+        }
+        return method === 'POST' ? { id: 5 } : [];
+    });
+    try {
+        const added = () => d.asked.filter((a) => a.method === 'POST' && a.path.endsWith('/roots')).map((a) => a.body.profile.patterns.length);
+        await d.click('adm-folder');
+        away = true;
+        await d.click('adm-folder-look');
+        assert.match(d.el.innerHTML, /server away/);
+        await d.click('adm-folder-add');
+        assert.deepEqual(added(), [], 'nothing was shown yet');
+        away = false;
+        await d.click('adm-folder-look');
+        away = true;
+        await d.change('folder-how', 'names');
+        assert.match(d.el.innerHTML, /server away/);
+        assert.match(d.el.innerHTML, /value="suggested" selected/, 'still what the table shows');
+        await d.click('adm-folder-add');
+        assert.deepEqual(added(), [1]);
+    } finally { d.end(); }
 });

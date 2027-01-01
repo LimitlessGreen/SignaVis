@@ -18,7 +18,7 @@ const esc = (s: unknown) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&
 const num = (x: number) => x.toLocaleString();
 const POLL_MS = 5000;
 /** Fields that are only read when their button is pressed. */
-const FORM = ['new-project', 'access-name', 'access-role', 'access-project', 'candidate', 'candidate-role'];
+const FORM = ['new-project', 'access-name', 'access-role', 'access-project', 'candidate', 'candidate-role', 'folder-path'];
 
 export interface ServerAdminOptions {
     projectRoot: string; address: string;
@@ -221,6 +221,11 @@ export class ServerAdmin {
                 await this.#browse('');
             }); return;
             case 'adm-folder-go': await this.#run('Opening…', () => this.#browse(d.path ?? '')); return;
+            case 'adm-folder-path': {
+                const a = this.#adding, name = this.#value('folder-path').trim();
+                if (a && name) await this.#run('Opening…', () => this.#browse(join(a.at.path, name)));
+                return;
+            }
             case 'adm-folder-close': this.#adding = null; this.#say(''); this.#render(); return;
             case 'adm-folder-look': await this.#run('Reading how the files are named…', () => this.#look()); return;
             case 'adm-folder-load': this.#loadProfile(); return;
@@ -237,7 +242,12 @@ export class ServerAdmin {
                 break;
             }
             case 'folder-name': if (a) a.name = t.value; break;
-            case 'folder-how': if (a) { a.how = t.value; await this.#run('Reading how the files are named…', () => this.#preview(this.#profileFor(a))); } break;
+            case 'folder-how': if (a) await this.#run('Reading how the files are named…', async () => {
+                // what is chosen and what is added must stay the same, also if this fails
+                const was = a.how;
+                a.how = t.value;
+                try { await this.#preview(this.#profileFor(a)); } catch (e) { a.how = was; throw e; }
+            }); break;
             case 'folder-clock':
                 if (!a) break;
                 a.profile.tz = t.value === 'zone' ? Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC' : null;
@@ -276,27 +286,29 @@ export class ServerAdmin {
         this.#adding = { at, name: path.split('/').pop() || 'Recordings', look: null, profile: namesOnly(this.#adding?.profile.utcOffsetMin ?? -new Date().getTimezoneOffset()), how: 'suggested', loaded: null };
     }
 
-    #profileFor(a: Adding): ProfileSpec {
+    #profileFor(a: Adding, look = a.look): ProfileSpec {
         const clock = { utcOffsetMin: a.profile.utcOffsetMin, tz: a.profile.tz };
         if (a.how === 'loaded' && a.loaded) return structuredClone(a.loaded);
         if (a.how.startsWith('saved:')) return structuredClone(this.#saved[Number(a.how.slice(6))]);
         const none = { ...namesOnly(clock.utcOffsetMin), tz: clock.tz };
-        return a.how === 'suggested' && a.look?.suggestions.length ? guessSite(profileFromSuggestions({ ...none, name: a.name || 'profile' }, a.look.suggestions)) : none;
+        return a.how === 'suggested' && look?.suggestions.length ? guessSite(profileFromSuggestions({ ...none, name: a.name || 'profile' }, look.suggestions)) : none;
     }
 
     async #look() {
         const a = this.#adding;
         if (!a) return;
-        a.look = await this.#ask<Look>('POST', '/folders/look', { path: a.at.path });
-        if (a.look.files) await this.#preview(this.#profileFor(a));
+        const look = await this.#ask<Look>('POST', '/folders/look', { path: a.at.path });
+        if (look.files) await this.#preview(this.#profileFor(a, look), look);
+        else a.look = look;
     }
 
-    async #preview(profile: ProfileSpec) {
+    /** Sets the profile together with what it reads: nothing is added with one whose result was not shown. */
+    async #preview(profile: ProfileSpec, look = this.#adding?.look) {
         const a = this.#adding;
-        if (!a?.look) return;
+        if (!a || !look) return;
         const seen = await this.#ask<Look>('POST', '/folders/look', { path: a.at.path, profile });
         // the suggestions are those of the first look: a profile may leave out folders
-        a.look = { ...seen, suggestions: a.look.suggestions };
+        a.look = { ...seen, suggestions: look.suggestions };
         a.profile = profile;
     }
 
@@ -318,7 +330,7 @@ export class ServerAdmin {
 
     async #addFolder(p: AdminProject) {
         const a = this.#adding;
-        if (!a?.look?.files) return;
+        if (!a?.look?.files || !a.look.preview) return;
         await this.#run('Adding the folder…', async () => {
             const root = await this.#ask<Root>('POST', `/projects/${p.id}/roots`, { name: a.name, path: a.at.path, profile: a.profile });
             this.#adding = null;
@@ -368,7 +380,8 @@ export class ServerAdmin {
           <div class="lib-row">${crumbs}<span class="lib-spacer"></span><button class="btn btn--sm btn--ghost" data-act="adm-folder-close" title="Do not add a folder">✕</button></div>
           ${l ? '' : `<div class="lib-admin-folders">${path ? `<button class="btn btn--sm" data-act="adm-folder-go" data-path="${esc(parent(path))}">↑ Up</button>` : ''}
               ${a.at.folders.map((f) => `<button class="btn btn--sm" data-act="adm-folder-go" data-path="${esc(join(path, f))}">🗀 ${esc(f)}</button>`).join('') || '<span class="lib-hint">No folders in here.</span>'}
-              ${a.at.more ? '<span class="lib-hint">There are more than can be shown.</span>' : ''}</div>
+              </div>
+            ${a.at.more ? `<div class="lib-row"><span class="lib-hint">There are more than can be shown.</span><input class="input" data-k="folder-path" data-enter="adm-folder-path" placeholder="Name of a folder in here" aria-label="Name of a folder in here"><button class="btn btn--sm" data-act="adm-folder-path">Open</button></div>` : ''}
             <div class="lib-row"><button class="btn btn--primary" data-act="adm-folder-look"${off}>Use this folder</button><span class="lib-hint">With everything below it. Nothing on the server is moved or changed.</span></div>`}
           ${l ? `<p class="${said!.bad ? 'lib-warn' : ''}">${esc(said!.text)}</p>` : ''}
           ${l?.files ? `

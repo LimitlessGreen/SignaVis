@@ -1050,6 +1050,7 @@ async fn administrators_hand_out_and_take_back_access() {
     assert_eq!(s.ok(&second, get.clone(), "/projects", Value::Null).await.as_array().unwrap().len(), 1);
     // the command line replaces a token the same way
     let third = auth::create_token(&s.app.pool, "anna", Role::User).await.unwrap();
+    assert_eq!(row(s.ok(&s.admin, get.clone(), "/tokens", Value::Null).await)["lastSeen"], Value::Null, "the new one was never used");
     assert_eq!(s.ok(&third, get.clone(), "/projects", Value::Null).await.as_array().unwrap().len(), 1);
 
     assert_eq!(s.call(&s.admin, del.clone(), &format!("/tokens/{}", s.id_of("a").await), json!({})).await.0, 409, "not the own one");
@@ -1065,6 +1066,28 @@ async fn administrators_hand_out_and_take_back_access() {
     auth::join(&s.app.pool, "carl", "Owls").await.unwrap();
     assert_eq!(s.ok(&carl, Method::GET, "/projects", Value::Null).await[0]["role"], "manager", "a manager stays one");
     assert!(auth::join(&s.app.pool, "carl", "Bats").await.is_err());
+    s.done().await;
+}
+
+#[tokio::test]
+async fn administrators_who_remove_each_other_leave_one() {
+    let Some(s) = server().await else { return };
+    let other = auth::create_token(&s.app.pool, "b", Role::Admin).await.unwrap();
+    let (a, b) = (s.id_of("a").await, s.id_of("b").await);
+    for t in [&s.admin, &other] { s.ok(t, Method::GET, "/me", Value::Null).await; }   // last_seen is written now and not again below
+    // both are let in before either is gone
+    let mut c = s.app.pool.get().await.unwrap();
+    let tx = c.transaction().await.unwrap();
+    tx.execute("SELECT 1 FROM api_token FOR UPDATE", &[]).await.unwrap();
+    let hold = async { tokio::time::sleep(Duration::from_millis(500)).await; tx.commit().await.unwrap(); };
+    let (pa, pb) = (format!("/tokens/{a}"), format!("/tokens/{b}"));
+    let (_, x, y) = tokio::join!(hold, s.call(&s.admin, Method::DELETE, &pb, json!({})), s.call(&other, Method::DELETE, &pa, json!({})));
+    let mut said = [x.0.as_u16(), y.0.as_u16()];
+    said.sort_unstable();
+    assert_eq!(said, [204, 401]);
+    let n: i64 = s.app.pool.get().await.unwrap().query_one("SELECT COUNT(*) FROM api_token WHERE role = 'admin'", &[]).await.unwrap().get(0);
+    assert_eq!(n, 1);
+    drop(c);
     s.done().await;
 }
 
@@ -1102,7 +1125,19 @@ async fn a_folder_is_looked_at_before_it_is_added() {
 
     let look = |b| { let s = &s; async move { s.ok(&s.admin, Method::POST, "/folders/look", b).await } };
     let v = look(json!({"path": "nas/Owls 2026"})).await;
-    assert_eq!((&v["files"], &v["more"], &v["preview"]), (&json!(4), &json!(false), &Value::Null));
+    assert_eq!((&v["files"], &v["more"], &v["preview"], &v["unreadable"]), (&json!(4), &json!(false), &Value::Null, &json!(0)));
+    #[cfg(unix)] {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, mode) = (s.data.join("closed"), |m| std::fs::Permissions::from_mode(m));
+        s.write("closed/a.wav", 0.1);
+        std::fs::set_permissions(&dir, mode(0o000)).unwrap();
+        if std::fs::read_dir(&dir).is_err() {   // root may do everything
+            let v = look(json!({"path": "closed"})).await;
+            assert_eq!((&v["files"], &v["unreadable"]), (&json!(0), &json!(1)));
+            assert_eq!(s.call(&s.admin, Method::GET, "/folders?path=closed", Value::Null).await.0, 503);
+        }
+        std::fs::set_permissions(&dir, mode(0o755)).unwrap();
+    }
     let best = &v["suggestions"][0];
     assert_eq!(best["matches"], 4, "{v}");
     let profile = json!({"name": "p", "patterns": [best["pattern"]], "mappings": best["mappings"], "utcOffsetMin": 60});

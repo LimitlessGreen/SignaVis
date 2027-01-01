@@ -37,7 +37,7 @@ pub async fn create_token(pool: &Pool, name: &str, role: Role) -> Result<String>
     let (token, hash) = new_token()?;
     pool.get().await?.execute(
         "INSERT INTO api_token(name, role, hash, created_at) VALUES ($1, $2, $3, $4)
-         ON CONFLICT (name) DO UPDATE SET role = excluded.role, hash = excluded.hash, created_at = excluded.created_at",
+         ON CONFLICT (name) DO UPDATE SET role = excluded.role, hash = excluded.hash, created_at = excluded.created_at, last_seen = NULL",
         &[&name, &role.name(), &hash, &aw_catalog::now_ms()]).await?;
     Ok(token)
 }

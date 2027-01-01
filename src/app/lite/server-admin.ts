@@ -19,7 +19,7 @@ export interface Job {
 }
 export interface Worker { id: number; name: string; version: string; lastSeen: number; busy: boolean }
 export interface Folders { path: string; folders: string[]; more: boolean }
-export interface Look { files: number; more: boolean; suggestions: Suggestion[]; preview: Preview | null }
+export interface Look { files: number; more: boolean; /** Folders and files that could not be looked at. */ unreadable: number; suggestions: Suggestion[]; preview: Preview | null }
 
 export const ACCESS_NAMES: Record<Access['role'], string> = { user: 'Person', admin: 'Administrator', worker: 'Worker (computer)' };
 
@@ -96,20 +96,24 @@ export function guessSite(p: ProfileSpec): ProfileSpec {
 
 /** What will be read from the names, in one sentence; `bad`: worth a second look before adding. */
 export function lookText(l: Look): { text: string; bad: boolean } {
-    if (!l.files) return { text: 'There is no audio in this folder.', bad: true };
+    const closed = l.unreadable ? ` ${n(l.unreadable)} ${l.unreadable === 1 ? 'folder or file' : 'folders or files'} could not be read by the server.` : '';
+    if (!l.files) return { text: closed ? `No audio found.${closed}` : 'There is no audio in this folder.', bad: true };
     const files = `${l.more ? 'The first ' : ''}${many(l.files, 'audio file')}`;
     const p = l.preview;
-    if (!p) return { text: `${files}.`, bad: false };
-    if (!p.perPattern.length) return { text: `${files}. No site and no time is read from the names.`, bad: true };
+    if (!p) return { text: `${files}.${closed}`, bad: !!closed };
+    if (!p.perPattern.length) return { text: `${files}. No site and no time is read from the names.${closed}`, bad: true };
     const sites = new Set(p.groups.map((g) => g.site).filter(Boolean)).size;
     const untimed = p.issues.find((i) => i.kind === 'no-start')?.count ?? 0;
     const wrong = p.issues.find((i) => i.kind === 'implausible-time')?.count ?? 0;
     const parts = [files, sites ? many(sites, 'site') : 'no site',
         p.unmatched ? `${n(p.unmatched)} with other names, for which nothing is read` : '', untimed ? `${n(untimed)} without a time` : '', wrong ? `${n(wrong)} with an impossible time` : ''];
-    return { text: `${parts.filter(Boolean).join(', ')}.`, bad: !sites || p.unmatched + untimed + wrong > 0 };
+    return { text: `${parts.filter(Boolean).join(', ')}.${closed}`, bad: !!closed || !sites || p.unmatched + untimed + wrong > 0 };
 }
+
+/** One word of a shell command. */
+const shellWord = (s: string) => (/^[\w.:/-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`);
 
 /** What someone needs to connect, to be sent to them. */
 export const inviteText = (address: string, a: NewAccess, project?: string) => a.role === 'worker'
-    ? `SIGNAVIS_TOKEN=${a.token} signavis-worker --server ${address} --name ${/^[\w.-]+$/.test(a.name) ? a.name : `'${a.name.replace(/'/g, `'\\''`)}'`}`
+    ? `SIGNAVIS_TOKEN=${a.token} signavis-worker --server ${shellWord(address)} --name ${shellWord(a.name)}`
     : `SignaVis server: ${address}\nAccess token: ${a.token}\nIn SignaVis Lite: Browse, Add, From a SignaVis server${project ? `, project “${project}”` : ''}. The token is yours alone.`;
