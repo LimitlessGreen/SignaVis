@@ -24,6 +24,7 @@ pub struct FolderQuery { #[serde(default)] path: String }
 pub async fn folders(_: Admin, State(app): State<App>, Query(q): Query<FolderQuery>) -> ApiResult<Json<Value>> {
     let path = below(&q.path)?;
     let dir = data::resolve(&app.data_dir, &path).await?;
+    if !dir.is_dir() { return Err(ApiError::BadRequest("path: not a folder".into())); }
     let mut names = tokio::task::spawn_blocking(move || -> std::io::Result<Vec<String>> {
         Ok(std::fs::read_dir(dir)?.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).filter_map(|e| e.file_name().into_string().ok())
             .filter(|n| !n.starts_with(['.', '@', '#'])).collect())   // hidden, and what a NAS keeps for itself (@eaDir, #recycle)

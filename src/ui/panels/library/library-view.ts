@@ -1419,6 +1419,7 @@ export class LibraryView {
     /** Members, folders, jobs and access of a server. Few people do that: loaded when asked for. */
     async #manageServer(address: string, token: string | null, project: number | null) {
         const { ServerAdmin } = await import('./server-admin-dialog.ts');
+        if (this.#disposed) return;
         const dlg = new ServerAdmin({ projectRoot: this.#o.projectRoot, address, token, project, onBack: () => this.showServers() });
         this.#showHost('Manage server', dlg.el);
         this.#hostDispose = () => dlg.dispose();

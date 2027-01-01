@@ -17,6 +17,8 @@ import {
 const esc = (s: unknown) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
 const num = (x: number) => x.toLocaleString();
 const POLL_MS = 5000;
+/** Fields that are only read when their button is pressed. */
+const FORM = ['new-project', 'access-name', 'access-role', 'access-project', 'candidate', 'candidate-role'];
 
 export interface ServerAdminOptions {
     projectRoot: string; address: string;
@@ -83,7 +85,8 @@ export class ServerAdmin {
 
     #ask<T>(method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', path: string, body?: unknown) { return serverApi.admin<T>(this.#address, method, path, body); }
     #say(text: string, bad = false) { this.#status = text; this.#bad = bad; }
-    #value(k: string) { return this.el.querySelector<HTMLInputElement>(`[data-k="${k}"]`)?.value ?? ''; }
+    #input(k: string) { return this.el.querySelector<HTMLInputElement>(`[data-k="${k}"]`); }
+    #value(k: string) { return this.#input(k)?.value ?? ''; }
     get #admin() { return this.#me?.role === 'admin'; }
     get #project() { const v = this.#view; return v?.kind === 'project' ? this.#projects.find((p) => p.id === v.id) ?? null : null; }
 
@@ -93,9 +96,15 @@ export class ServerAdmin {
         this.#busy = true;
         this.#say(what);
         this.#showStatus();
-        try { await f(); if (this.#status === what) this.#say(''); } catch (e) { this.#say(`${(e as Error)?.message || e}`, true); }
+        let typed: [string, string][] = [];
+        try { await f(); if (this.#status === what) this.#say(''); } catch (e) {
+            this.#say(`${(e as Error)?.message || e}`, true);
+            typed = FORM.map((k) => [k, this.#value(k)]);
+        }
         this.#busy = false;
-        if (!this.#disposed) this.#render();
+        if (this.#disposed) return;
+        this.#render();
+        for (const [k, v] of typed) { const i = this.#input(k); if (i && v) i.value = v; }
     }
 
     async #open(v: View) {
@@ -203,7 +212,9 @@ export class ServerAdmin {
             }); return;
             case 'adm-errors': await this.#run('Asking the server…', async () => {
                 const list = await this.#ask<{ path: string; message: string }[]>('GET', `/jobs/${id}/errors`);
-                this.#say(list.slice(0, 5).map((e) => `${e.path}: ${e.message}`).join(' · ') + (list.length > 5 ? ` · and ${num(list.length - 5)} more` : ''), true);
+                // the server names the first 200
+                const all = Math.max(list.length, this.#jobs.find((j) => j.id === id)?.errors ?? 0);
+                this.#say(list.slice(0, 5).map((e) => `${e.path}: ${e.message}`).join(' · ') + (all > 5 ? ` · and ${num(all - 5)} more` : ''), true);
             }); return;
             case 'adm-folder': await this.#run('Asking the server…', async () => {
                 this.#saved = await catalogApi.profiles(this.#o.projectRoot).catch(() => []);
@@ -254,8 +265,7 @@ export class ServerAdmin {
             const project = role === 'user' ? this.#projects.find((x) => x.id === to) : undefined;
             // the token exists now: show it whatever happens next
             this.#showInvite(made, project?.name);
-            if (project) await this.#ask('PUT', `/projects/${project.id}/members/${made.id}`, { role: 'member' });
-            await this.#reload();
+            try { if (project) await this.#ask('PUT', `/projects/${project.id}/members/${made.id}`, { role: 'member' }); } finally { await this.#reload(); }
         });
     }
 
@@ -312,8 +322,8 @@ export class ServerAdmin {
         await this.#run('Adding the folder…', async () => {
             const root = await this.#ask<Root>('POST', `/projects/${p.id}/roots`, { name: a.name, path: a.at.path, profile: a.profile });
             this.#adding = null;
-            await this.#ask('POST', `/roots/${root.id}/scan`);
-            await this.#reload();
+            // the folder is in the project now, also if the scan cannot start
+            try { await this.#ask('POST', `/roots/${root.id}/scan`); } finally { await this.#reload(); }
         });
     }
 

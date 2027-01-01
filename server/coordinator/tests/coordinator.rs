@@ -1092,6 +1092,7 @@ async fn a_folder_is_looked_at_before_it_is_added() {
     assert_eq!(folders("nas/").await, json!({"path": "nas", "folders": ["bats", "Owls 2026"], "more": false}));
     assert_eq!(s.call(&s.admin, Method::GET, "/folders?path=../..", Value::Null).await.0, 400);
     assert_eq!(s.call(&s.admin, Method::GET, "/folders?path=gone", Value::Null).await.0, 404);
+    assert_eq!(s.call(&s.admin, Method::GET, "/folders?path=nas/loose.wav", Value::Null).await.0, 400);
     #[cfg(unix)] {
         std::os::unix::fs::symlink("/", s.data.join("nas/out")).unwrap();
         assert_eq!(folders("nas").await["folders"], json!(["bats", "Owls 2026"]));
