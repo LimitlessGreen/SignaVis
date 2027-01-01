@@ -9,6 +9,8 @@ All notable changes to this project will be documented in this file.
   recordings on a file server and queues BirdNET jobs, and workers on any number
   of machines that compute them with the same code and settings as SignaVis Lite.
   Used over HTTP for now; Lite cannot connect to it yet.
+- **Lite: menu bar inside the window** on Linux and Windows; panels can be closed,
+  maximised and kept as named layouts (menu View). The pages are at the bottom.
 - **Lite: hear what you decide.** Selecting a tile in Review plays it, Space plays
   or stops, and A / X / U go straight on to the next open one, which plays too.
   Decisions can be typed faster than they are stored; Ctrl Z takes them back one
@@ -45,8 +47,8 @@ All notable changes to this project will be documented in this file.
   details stand below it.
 - **Lite: one toolbar in Browse** instead of two; sites & recorders and checksums
   are under ⋯.
-- **Lite: no second menu bar** on Linux and Windows. Its entries moved to
-  Project ▾, ⚙ and ?, the shortcuts stay the same. A folder project no longer
+- **Lite: one menu bar** on Linux and Windows: the window's own replaces the
+  system's bright strip, the shortcuts stay the same. A folder project no longer
   offers "New session…", which deleted its labels: use Close project.
 - **Lite: map.** Dark in the dark theme; without positions it says so instead of
   showing Central Europe.
@@ -66,6 +68,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 - **Lite: side columns** lost 2 to 3 px on every start.
+- **Lite: dialogs in Browse** are no longer covered by the map.
 - **Rejected in Review, accepted in Annotate**: a rejected window next to open
   ones of the same species was joined with them and could be accepted along with
   them. It now stands on its own there.
