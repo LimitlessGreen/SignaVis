@@ -36,6 +36,8 @@ const KINDS: [DetectorKind, string, string][] = [
     ['template', 'Template', 'Looks like a call you marked: for calls that always sound the same'],
 ];
 
+const NO_RECORDING = 'Open a recording of the project to try the detector on.';
+
 /** What to try when nothing is found. */
 const NOTHING: Record<Detector['kind'], string> = {
     energy: 'Try a narrower band around the call, or fewer dB above the background.',
@@ -77,7 +79,10 @@ export class DetectorPanel {
         const id = (await this.#api.recording().catch(() => null))?.id ?? null;
         if (id === this.#shownFor || gen !== this.#gen) return;
         // the finds belong to the recording before, also those still being looked for
-        this.#clear(true);
+        this.#shownFor = null;
+        this.#clear(id != null);
+        // still loading, or none of the project: this is called again when it is there
+        if (id == null) { this.#msg = NO_RECORDING; this.#renderResult(); return; }
         if (this.#call && id !== this.#templateRec) this.#call = null;
         this.#later(0);
     }
@@ -193,7 +198,7 @@ export class DetectorPanel {
         this.el.classList.add('is-busy');
         try {
             const rec = await this.#api.recording();
-            if (!rec) throw new Error('Open a recording of the project to try the detector on.');
+            if (!rec) throw new Error(NO_RECORDING);
             this.#shownFor = rec.id;
             let finds: Find[] = [];
             if (this.#kind !== 'template') finds = await this.#api.detect(rec.id, this.#params());

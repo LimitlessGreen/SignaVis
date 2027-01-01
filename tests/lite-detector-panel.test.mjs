@@ -23,7 +23,7 @@ const find = (t0) => ({ t0, t1: t0 + 1, f0: 1000, f1: 2000, score: 1 });
 function panel() {
     const s = { rec: 1, shown: [], asked: [], labelled: [] };
     const p = new DetectorPanel({
-        recording: async () => ({ id: s.rec, name: `R${s.rec}` }), call: () => null, template: async () => { throw new Error(); },
+        recording: async () => (s.rec ? { id: s.rec, name: `R${s.rec}` } : null), call: () => null, template: async () => { throw new Error(); },
         detect: (id) => new Promise((done) => s.asked.push({ id, done })), show: (f) => { s.shown = f; }, goTo() {}, count: () => 3, run: async () => {},
         label: (f) => { s.labelled.push([s.rec, f.length]); return f.length; }, prefs: { get: () => null, set() {} },
     });
@@ -47,6 +47,25 @@ test('finds of a recording are not kept as labels of the next one', async () => 
     await wait(0);
     assert.ok(press('Keep 1'));
     assert.deepEqual(s.labelled, [[2, 1]]);
+});
+
+test('while a recording loads there is nothing to keep; the same one again is searched again', async () => {
+    const { p, s, press } = panel();
+    press('Try on this recording');
+    await wait(10);
+    s.asked[0].done([find(1)]);
+    await wait(0);
+    s.rec = null;
+    await p.changed();
+    assert.deepEqual([s.shown.length, press('Keep')], [0, false]);
+    await wait(10);
+    assert.equal(s.asked.length, 1);
+    s.rec = 1;
+    await p.changed();
+    await wait(10);
+    s.asked[1].done([find(1)]);
+    await wait(0);
+    assert.ok(press('Keep 1'));
 });
 
 test('a search that ends after the change of recording or after Hide shows nothing', async () => {

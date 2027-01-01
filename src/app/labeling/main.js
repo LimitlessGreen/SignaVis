@@ -2487,6 +2487,8 @@ function ensureOwnSource(preferredId = null) {
 ensureOwnSource(); // UI not ready yet — skip syncToPlayer
 setActiveSet(OWN_SOURCE_ID);
 
+/** Pages Analyse, Soundscape and Deliver (app/lite/workbench.ts). */
+let workbench = null;
 /**
  * Switch the player to a different RecordingEntry.
  * Saves current labels, loads the new entry's audio, restores its labels.
@@ -2520,6 +2522,7 @@ async function activateRecordingEntry(entry) {
 
   // 3. Mark new entry as active
   recordingManager.setActive(entry.id);
+  workbench?.recordingChanged();   // what was found in the one before must not be kept in this one
 
   // 4. Load audio
   await resolveProjectAudio(entry);
@@ -6806,8 +6809,6 @@ async function installTopMenus(shell) {
 
 // ── Lite: task queue ("Run BirdNET on view", phase 4) ──
 let runBirdnetOnView = null;
-/** Pages Analyse, Soundscape and Deliver (app/lite/workbench.ts). */
-let workbench = null;
 const WORKBENCH_SPACES = ['analyse', 'soundscape', 'deliver'];
 let _birdnetProgress = null;   // "BirdNET 34 / 160" while a run goes on
 let jobsAnchor = null;       // top-bar button the Tasks chip goes before
